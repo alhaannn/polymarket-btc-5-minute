@@ -181,6 +181,7 @@ def create_dashboard_app(
             trades=recent_trades,
             session_shutdown_active=session_sd,
             session_shutdown_reason=session_sd_reason,
+            baseline_ts=getattr(state, "session_baseline_ts", None),
         )
         state_dict["schedule"] = sched
         state.update_schedule_state(sched)

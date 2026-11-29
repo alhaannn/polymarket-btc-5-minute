@@ -34,6 +34,7 @@ def compute_schedule_state(
     ts: Optional[float] = None,
     session_shutdown_active: bool = False,
     session_shutdown_reason: str = "",
+    baseline_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Computes current operating schedule status (WORKING vs RESTING),
@@ -118,6 +119,7 @@ def compute_schedule_state(
 
     # Calculate Session PnL & Trade Metrics
     session_start_ts = session_start_dt.timestamp()
+    effective_start_ts = max(session_start_ts, float(baseline_ts)) if baseline_ts is not None else session_start_ts
     session_pnl_usd = 0.0
     session_trades_count = 0
     session_wins = 0
@@ -126,7 +128,7 @@ def compute_schedule_state(
     if trades:
         for t in trades:
             exec_ts = t.get("exec_ts") or 0.0
-            if exec_ts >= session_start_ts:
+            if exec_ts >= effective_start_ts:
                 session_trades_count += 1
                 if t.get("status") == "SETTLED" and t.get("pnl_usd") is not None:
                     pnl = float(t["pnl_usd"])

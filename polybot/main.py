@@ -87,7 +87,7 @@ async def run_paper(
     from polybot.risk import RiskManager
     from polybot.session import MarketSessionManager
     from polybot.sizing import PositionSizer
-    from polybot.strategy import EdgeStrategy, LegacyStrategy, ReversalStrategy
+    from polybot.strategy import EdgeStrategy, InitialRecoveryTracker, LegacyStrategy, ReversalStrategy
 
     sizing_mode = os.getenv("SIZING_MODE", "canonical")
     exec_mode = (mode or os.getenv("EXECUTION_MODE", "paper")).lower()
@@ -171,9 +171,19 @@ async def run_paper(
     client = PolymarketClient(config.feeds.gamma_rest_url, config.feeds.clob_rest_url)
     health = FeedHealthTracker(config.feeds.max_feed_staleness_sec, max_divergence_pct=config.feeds.max_divergence_pct)
     risk = RiskManager(config.risk)
-    risk.hydrate_session_trades(ledger.get_recent_trades(limit=500))
+    reset_ts = capital_mgr.ledger.get_latest_equity_reset_ts()
+    recent_trades = ledger.get_recent_trades(limit=500)
+    risk.hydrate_session_trades(recent_trades, min_ts=reset_ts)
+    dash_state.session_baseline_ts = reset_ts
     dash_state.session_shutdown_active = risk.session_shutdown_active
     dash_state.session_shutdown_reason = risk.session_shutdown_reason
+    initial_recovery = InitialRecoveryTracker(
+        base_stake_usd=config.strategy.initial_stake_usd,
+        recovery_multiplier=getattr(config.strategy, "initial_recovery_multiplier", 1.0),
+        max_wins=getattr(config.strategy, "initial_recovery_max_wins", 2),
+    )
+    if not is_live:
+        initial_recovery.hydrate_trades(recent_trades, min_ts=reset_ts)
     sizer = PositionSizer(config.risk, default_stake_usd=config.strategy.stake_usd)
     session_mgr = MarketSessionManager(
         window_duration_sec=300.0,
@@ -198,7 +208,11 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    init_b, rev_b = capital_mgr.get_trade_budgets(today)
+    if not is_live and sizing_mode == "fixed":
+        init_b = initial_recovery.current_stake(available_capital_usd=capital_mgr.state.active_capital)
+        rev_b = float(config.strategy.reversal_stake_usd)
+    else:
+        init_b, rev_b = capital_mgr.get_trade_budgets(today)
     dash_cap = capital_mgr.state.to_dict()
     dash_cap.update({
         "current_initial_budget": init_b,
@@ -252,7 +266,14 @@ async def run_paper(
 
     from polybot.multi_market import MultiMarketOrchestrator
     from polybot.capital.cell import CellStatus, MarketCellManager
-    init_cell_cents = int(round(starting_equity_usd * 100)) if len(monitored_assets) == 1 else 1200
+    if len(monitored_assets) == 1:
+        init_cell_cents = (
+            capital_mgr.state.active_capital_cents
+            if capital_mgr.state.active_capital_cents > 0
+            else int(round(starting_equity_usd * 100))
+        )
+    else:
+        init_cell_cents = 1200
     multi_orch = MultiMarketOrchestrator(
         assets=monitored_assets,
         cell_manager=MarketCellManager(assets=monitored_assets, initial_cell_capital_cents=init_cell_cents),
@@ -394,9 +415,10 @@ async def run_paper(
                 discovered_markets.clear()
                 discovered_tokens.clear()
                 for a in monitored_assets:
-                    cur_k = multi_orch.trackers[a].strike_k or multi_orch.trackers[a].spot_p
-                    if a == "btc" and health.chainlink.last_price:
-                        cur_k = health.chainlink.last_price
+                    multi_orch.trackers[a].strike_k = None
+                    cur_k = (health.chainlink.last_price if a == "btc" else None) or multi_orch.trackers[a].spot_p
+                    if cur_k and cur_k > 0:
+                        multi_orch.trackers[a].strike_k = cur_k
                     strategies[a].reset_window(window_start, cur_k)
 
             # Market discovery (demo or live)
@@ -838,7 +860,11 @@ async def run_paper(
                             continue
 
                         if sizing_mode == "fixed":
-                            init_b = float(config.strategy.initial_stake_usd)
+                            init_b = initial_recovery.current_stake(
+                                available_capital_usd=capital_mgr.state.active_capital
+                            )
+                            if init_b < 1.0:
+                                continue
                             rev_b = float(config.strategy.reversal_stake_usd)
                         else:
                             init_b = cell_a.get_initial_budget()
@@ -1049,9 +1075,24 @@ async def run_paper(
                             except Exception:
                                 pass
 
+                            initial_recovery.record_trade_settled(
+                                settled_pos.realized_pnl_usd,
+                                signal_type=settled_pos.signal_type,
+                            )
+
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
+                            if sizing_mode == "fixed":
+                                next_init_b = initial_recovery.current_stake(
+                                    available_capital_usd=capital_mgr.state.active_capital
+                                )
+                                next_rev_b = float(config.strategy.reversal_stake_usd)
+                            else:
+                                next_init_b = cell.get_initial_budget()
+                                next_rev_b = cell.get_reversal_budget()
                             dash_cap.update({
+                                "current_initial_budget": next_init_b,
+                                "current_reversal_budget": next_rev_b,
                                 "open_exposure": round(open_exp, 2),
                                 "spendable_active_funds": max(0.0, round(capital_mgr.state.active_capital - open_exp, 2)),
                                 "active_funds_reserved": round(open_exp, 2),

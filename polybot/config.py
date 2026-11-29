@@ -159,6 +159,10 @@ class StrategyConfig:
     recovery_max_balance_pct: float = 0.80
     recovery_stop_loss_p: float = 0.50
 
+    # Initial recovery sizing (sequential Initial-Only step-up, e.g. 1x -> 4x for up to N wins)
+    initial_recovery_multiplier: float = 1.0
+    initial_recovery_max_wins: int = 2
+
     # High-Equity Orderbook Safeguards (Century Tier >$100 Total Equity / >$50 Active)
     enable_high_equity_transition: bool = True
     century_active_threshold_usd: float = 50.0
@@ -223,6 +227,8 @@ class StrategyConfig:
             recovery_max_time_sec=_get_env_val("RECOVERY_MAX_TIME_SEC", 280.0, float),
             recovery_max_balance_pct=_get_env_val("RECOVERY_MAX_BALANCE_PCT", 0.80, float),
             recovery_stop_loss_p=_get_env_val("RECOVERY_STOP_LOSS_P", 0.50, float),
+            initial_recovery_multiplier=_get_env_val("INITIAL_RECOVERY_MULTIPLIER", 1.0, float),
+            initial_recovery_max_wins=_get_env_val("INITIAL_RECOVERY_MAX_WINS", 2, int),
             enable_high_equity_transition=_get_env_val("ENABLE_HIGH_EQUITY_TRANSITION", True, bool),
             century_active_threshold_usd=_get_env_val("CENTURY_ACTIVE_THRESHOLD_USD", 50.0, float),
             max_initial_stake_usd=_get_env_val("MAX_INITIAL_STAKE_USD", 20.0, float),

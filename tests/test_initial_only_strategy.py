@@ -3,10 +3,11 @@ import pytest
 from pathlib import Path
 from polybot.capital.manager import CapitalManager
 from polybot.config import RiskConfig, StrategyConfig
+from polybot.execution.ledger import TradeLedger
 from polybot.feeds.clob_ws import TokenOrderBook
 from polybot.risk import RiskManager
-from polybot.strategy import ReversalStrategy
-from polybot.tz import IST_TZ, session_day_key
+from polybot.strategy import InitialRecoveryTracker, ReversalStrategy
+from polybot.tz import IST_TZ, compute_schedule_state, session_day_key
 
 
 def create_mock_books(up_ask: float, down_ask: float):
@@ -227,3 +228,133 @@ def test_fixed_mode_disables_milestone_split(tmp_path: Path):
     assert not cm.state.milestone_44_activated
     assert cm.state.protected_capital_cents == 0
     assert cm.state.active_capital_cents == 5061
+
+
+def test_option_a_089_only_and_slippage_headroom_no_cp_filter():
+    """Option A accepts 0.89 even with wide cp > 0.13, rejects 0.90/0.91, and respects 0.905 ceiling."""
+    cfg = StrategyConfig(
+        strategy_name="reversal",
+        initial_stake_usd=5.00,
+        reversal_stake_usd=0.00,
+        initial_prob_min=0.89,
+        initial_prob_max=0.89,
+        price_ceiling=0.905,
+        max_initial_counterpart_prob=None,
+        early_exit=False,
+        enable_reversals=False,
+        max_reversal_stages=0,
+        prime_hours_only=False,
+        entry_start_sec=180.0,
+        entry_end_sec=210.0,
+    )
+    strat = ReversalStrategy(cfg)
+    strat.set_dynamic_budgets(initial_usd=5.0, reversal_usd=0.0)
+    strat.reset_window(window_start=1000, strike_price_K=65000.0)
+
+    # 0.90 rejected by initial_prob_max=0.89
+    assert strat.on_tick(65100.0, 1190.0, create_mock_books(0.90, 0.10)) is None
+
+    # 0.89 with cp=0.18 accepted (failed cp filter removed)
+    sig = strat.on_tick(65100.0, 1191.0, create_mock_books(0.89, 0.18))
+    assert sig is not None
+    assert sig.side == "Up"
+    assert pytest.approx(sig.price, abs=1e-3) == 0.89
+
+
+def test_initial_recovery_tracker_2_win_cap_and_abort():
+    """$2/$8 2-Win Cap arms on 1x loss, recovers on 2 consecutive 4x wins, and aborts on 4x loss."""
+    rec = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    assert rec.current_stake(20.0) == 2.0
+
+    # Win at 1x -> stays 1x
+    rec.record_trade_settled(0.24, "INITIAL")
+    assert rec.current_stake(20.0) == 2.0
+
+    # Loss at 1x -> enters 4x recovery with 2 wins remaining
+    rec.record_trade_settled(-2.002, "INITIAL")
+    assert rec.recovery_active is True
+    assert rec.wins_remaining == 2
+    assert rec.current_stake(18.0) == 8.0
+
+    # 1st recovery win -> still 4x, 1 win remaining
+    rec.record_trade_settled(0.98, "INITIAL")
+    assert rec.recovery_active is True
+    assert rec.wins_remaining == 1
+    assert rec.current_stake(19.0) == 8.0
+
+    # 2nd recovery win -> completed, reset to 1x
+    rec.record_trade_settled(0.98, "INITIAL")
+    assert rec.recovery_active is False
+    assert rec.wins_remaining == 0
+    assert rec.current_stake(20.0) == 2.0
+
+    # Re-arm on loss, then lose 4x -> immediate abort back to 1x
+    rec.record_trade_settled(-2.002, "INITIAL")
+    assert rec.current_stake(18.0) == 8.0
+    rec.record_trade_settled(-8.008, "INITIAL")
+    assert rec.recovery_active is False
+    assert rec.current_stake(10.0) == 2.0
+    # Available capital clamp when equity drops below stake
+    rec.record_trade_settled(-2.002, "INITIAL")
+    assert rec.current_stake(6.5) == 6.5
+
+    # Hydrate post-reset trades only
+    trades = [
+        {"exec_ts": 100.0, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.0},
+        {"exec_ts": 250.0, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.0},
+        {"exec_ts": 300.0, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": 0.98},
+    ]
+    rec2 = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    rec2.hydrate_trades(trades, min_ts=200.0)
+    assert rec2.recovery_active is True
+    assert rec2.wins_remaining == 1
+    assert rec2.current_stake(20.0) == 8.0
+
+
+def test_non_destructive_equity_reset_preserves_history_and_resets_session(tmp_path: Path):
+    """Resetting equity to $20 keeps trade history intact while clearing session drawdown and schedule baseline."""
+    db_file = tmp_path / "paper_preserve.db"
+    tl = TradeLedger(db_file)
+    cm = CapitalManager(db_path=db_file, starting_equity_usd=50.0, sizing_mode="fixed", disable_daily_shutdown=True, enable_milestone_split=False)
+
+    t_old = datetime.datetime(2026, 11, 29, 14, 30, 0, tzinfo=IST_TZ).timestamp()
+    tl.record_trade(
+        order_id="old-1", slug="btc-updown-5m-100", side="Up", action="BUY",
+        order_type="taker", signal_type="INITIAL", stake_usd=5.0, shares=5.5556,
+        avg_price=0.90, fee_usd=0.005, exec_ts=t_old, trigger_prob=0.90,
+        counterpart_prob=0.10, data_receipt_ts=t_old, signal_detection_ts=t_old, latency_ms=400.0,
+    )
+    tl.settle_order("old-1", winner="Down", payout_usd=0.0, pnl_usd=-5.005, settled_at_ts=t_old + 120)
+    cm.process_settlement("s-old", net_pnl_usd=-5.005, fee_usd=0.005, trading_day="2026-11-29", signal_type="INITIAL")
+
+    cm.reset_equity_preserve_history(20.0)
+    assert cm.state.total_equity_cents == 2000
+    assert cm.state.active_capital_cents == 2000
+    assert cm.state.protected_capital_cents == 0
+
+    # Trade history still contains old-1!
+    recent = tl.get_recent_trades(limit=50)
+    assert len(recent) == 1
+    assert recent[0]["order_id"] == "old-1"
+
+    reset_ts = cm.ledger.get_latest_equity_reset_ts()
+    assert reset_ts is not None
+
+    # RiskManager and schedule baseline ignore pre-reset trades
+    rc = RiskConfig(
+        disable_daily_shutdown=True, daily_loss_limit_usd=0.0,
+        session_aligned_reset=True, prime_hours_only=True, session_max_loss_usd=15.0,
+    )
+    risk = RiskManager(rc)
+    risk.hydrate_session_trades(recent, current_ts=reset_ts + 10, min_ts=reset_ts)
+    assert risk.daily_pnl == 0.0
+    assert risk.daily_trades == 0
+
+    sched = compute_schedule_state(
+        prime_hours_only=True,
+        trades=recent,
+        ts=datetime.datetime(2026, 11, 29, 23, 0, 0, tzinfo=IST_TZ).timestamp(),
+        baseline_ts=reset_ts,
+    )
+    assert sched["session_pnl_usd"] == 0.0
+    assert sched["session_trades_count"] == 0

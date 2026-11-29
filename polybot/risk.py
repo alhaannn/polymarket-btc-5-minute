@@ -96,7 +96,12 @@ class RiskManager:
                 )
                 log.warning("[SESSION_SHUTDOWN] %s", self.session_shutdown_reason)
 
-    def hydrate_session_trades(self, trades: List[Dict[str, Any]], current_ts: Optional[float] = None) -> None:
+    def hydrate_session_trades(
+        self,
+        trades: List[Dict[str, Any]],
+        current_ts: Optional[float] = None,
+        min_ts: Optional[float] = None,
+    ) -> None:
         """Replays settled trades for the active period from ledger DB so restarts preserve session PnL and locks."""
         self._check_day_rollover(current_ts)
         target_key = self.current_day
@@ -104,6 +109,8 @@ class RiskManager:
         for t in trades or []:
             ts = t.get("exec_ts") or t.get("settled_at_ts")
             if ts is None:
+                continue
+            if min_ts is not None and float(ts) < float(min_ts):
                 continue
             if self._current_period_key(float(ts)) != target_key:
                 continue

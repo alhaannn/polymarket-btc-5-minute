@@ -459,6 +459,18 @@ class CapitalLedger:
             ).fetchone()
             return dict(row) if row else None
 
+    def get_latest_equity_reset_ts(self) -> Optional[float]:
+        """Returns timestamp of the most recent equity reset transaction, if any."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT MAX(created_at_ts) FROM capital_transactions
+                WHERE idempotency_key LIKE 'equity-reset-%'
+                   OR idempotency_key LIKE 'init-fresh-%'
+                """
+            ).fetchone()
+            return float(row[0]) if row and row[0] is not None else None
+
     def reset_ledger(
         self,
         starting_equity_usd: float = 11.0,

@@ -42,6 +42,100 @@ class TradeSignal:
     data_receipt_ts: float = 0.0
 
 
+class InitialRecoveryTracker:
+    """
+    Tracks 1x -> Mx capped recovery sizing across sequential Initial trades:
+    - Normal state: stake = base_stake_usd (1x).
+    - After a settled 1x loss: activates Mx (e.g. 4x) for up to max_wins wins.
+    - If a recovery win settles: decrements wins remaining; resets to 1x at 0.
+    - If a recovery (Mx) trade loses: aborts recovery immediately back to 1x.
+    """
+
+    def __init__(
+        self,
+        base_stake_usd: float,
+        recovery_multiplier: float = 1.0,
+        max_wins: int = 2,
+    ):
+        self.base_stake_usd = max(0.0, float(base_stake_usd))
+        self.recovery_multiplier = max(1.0, float(recovery_multiplier))
+        self.max_wins = max(1, int(max_wins))
+        self.recovery_active: bool = False
+        self.wins_remaining: int = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.recovery_multiplier > 1.0 + 1e-6
+
+    def current_stake(self, available_capital_usd: Optional[float] = None) -> float:
+        """Returns active stake (1x or Mx), clamped to available capital when positive."""
+        desired = self.base_stake_usd * (self.recovery_multiplier if (self.enabled and self.recovery_active) else 1.0)
+        desired = round(desired, 2)
+        if available_capital_usd is not None:
+            if available_capital_usd <= 0:
+                return 0.0
+            if desired > available_capital_usd:
+                return round(available_capital_usd, 2)
+        return desired
+
+    def record_trade_settled(self, pnl_usd: float, signal_type: str = "INITIAL") -> None:
+        """Updates 1x / Mx state machine upon INITIAL settlement."""
+        if not self.enabled or signal_type != "INITIAL":
+            return
+
+        if not self.recovery_active:
+            if pnl_usd < 0:
+                self.recovery_active = True
+                self.wins_remaining = self.max_wins
+                log.info(
+                    "[RECOVERY_ARMED] Initial loss ($%+.2f) -> next %d win(s) at %.1fx ($%.2f)",
+                    pnl_usd, self.wins_remaining, self.recovery_multiplier,
+                    round(self.base_stake_usd * self.recovery_multiplier, 2),
+                )
+        else:
+            if pnl_usd < 0:
+                self.recovery_active = False
+                self.wins_remaining = 0
+                log.warning(
+                    "[RECOVERY_ABORTED] Recovery loss ($%+.2f) -> resetting stake to 1x ($%.2f)",
+                    pnl_usd, self.base_stake_usd,
+                )
+            elif pnl_usd > 0:
+                self.wins_remaining = max(0, self.wins_remaining - 1)
+                if self.wins_remaining == 0:
+                    self.recovery_active = False
+                    log.info(
+                        "[RECOVERY_COMPLETE] %d-win recovery complete ($%+.2f) -> resetting stake to 1x ($%.2f)",
+                        self.max_wins, pnl_usd, self.base_stake_usd,
+                    )
+                else:
+                    log.info(
+                        "[RECOVERY_PROGRESS] Recovery win ($%+.2f) -> %d win(s) remaining at %.1fx ($%.2f)",
+                        pnl_usd, self.wins_remaining, self.recovery_multiplier,
+                        round(self.base_stake_usd * self.recovery_multiplier, 2),
+                    )
+
+    def hydrate_trades(self, trades: List[Dict[str, Any]], min_ts: Optional[float] = None) -> None:
+        """Reconstructs recovery state chronologically from post-reset settled INITIAL trades."""
+        self.recovery_active = False
+        self.wins_remaining = 0
+        if not self.enabled or not trades:
+            return
+        eligible = []
+        for t in trades:
+            if t.get("status") != "SETTLED" or t.get("pnl_usd") is None:
+                continue
+            if t.get("signal_type", "INITIAL") != "INITIAL":
+                continue
+            ts = t.get("exec_ts") or t.get("settled_at_ts")
+            if min_ts is not None and (ts is None or float(ts) < float(min_ts)):
+                continue
+            eligible.append(t)
+        eligible.sort(key=lambda x: (x.get("exec_ts") or 0.0, x.get("settled_at_ts") or 0.0))
+        for t in eligible:
+            self.record_trade_settled(float(t["pnl_usd"]), signal_type="INITIAL")
+
+
 class BaseStrategy(ABC):
     """Abstract base class for trading strategies."""
 

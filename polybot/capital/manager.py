@@ -82,6 +82,60 @@ class CapitalManager:
         self.state = self.ledger.get_state()
         log.info("[CAPITAL_RESET] CapitalManager state reset to $%.2f starting equity", starting_equity_usd)
 
+    def reset_equity_preserve_history(self, starting_equity_usd: float = 20.0) -> CapitalState:
+        """
+        Resets spendable total/active equity to starting_equity_usd without deleting
+        historical paper_trades or capital_transactions rows, and clears lockouts.
+        """
+        from polybot.tz import ist_today_str
+        now_ts = time.time()
+        today = ist_today_str(now_ts)
+        new_cents = max(0, int(round(starting_equity_usd * 100)))
+
+        active_before = self.state.active_capital_cents
+        prot_before = self.state.protected_capital_cents
+        tot_before = self.state.total_equity_cents
+
+        self.state.total_equity_cents = new_cents
+        self.state.active_capital_cents = new_cents
+        self.state.protected_capital_cents = 0
+        self.state.active_shortfall_cents = 0
+        self.state.milestone_44_activated = False
+        self.state.daily_shutdown_status = False
+        self.state.daily_shutdown_reason = ""
+        self.state.daily_shutdown_trading_day = ""
+        self.state.daily_failed_initial_count = 0
+        self.state.daily_failed_reversal_count = 0
+        self.state.daily_failure_trading_day = today
+        self.state.next_day_activation_eligible = False
+        self.state.shutdown_until_ts = None
+        self.state.reconciliation_blocked = False
+        self.state.last_reconciliation_diff_cents = 0
+        self.state.last_reconciliation_status = "OK"
+
+        tx = CapitalTransaction(
+            tx_id=f"tx-eqrst-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+            event_type=TransactionType.RECONCILIATION_ADJUSTMENT,
+            amount_cents=new_cents - tot_before,
+            active_before_cents=active_before,
+            active_after_cents=new_cents,
+            protected_before_cents=prot_before,
+            protected_after_cents=0,
+            total_before_cents=tot_before,
+            total_after_cents=new_cents,
+            fee_cents=0,
+            trading_day=today,
+            reason=f"Non-destructive equity reset to ${starting_equity_usd:.2f} (history preserved)",
+            idempotency_key=f"equity-reset-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+        )
+        self.verify_invariants()
+        self.ledger.save_state_and_transaction(self.state, tx)
+        log.info(
+            "[EQUITY_RESET_KEEP_HISTORY] Equity reset $%.2f -> $%.2f (Active=$%.2f, Prot=$0.00, history intact)",
+            tot_before / 100.0, self.state.total_equity, self.state.active_capital,
+        )
+        return self.state
+
     def sync_live_wallet_balance(self, live_balance_usd: float, auto_rebalance: bool = True) -> bool:
         """
         Synchronizes CapitalManager state with the real-time live wallet balance from Polymarket CLOB.
