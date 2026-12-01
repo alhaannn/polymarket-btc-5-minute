@@ -62,6 +62,8 @@ class InitialRecoveryTracker:
         self.max_wins = max(1, int(max_wins))
         self.recovery_active: bool = False
         self.wins_remaining: int = 0
+        self.last_recovery_failed: bool = False
+        self.last_failure_ts: Optional[float] = None
 
     @property
     def enabled(self) -> bool:
@@ -78,10 +80,16 @@ class InitialRecoveryTracker:
                 return round(available_capital_usd, 2)
         return desired
 
-    def record_trade_settled(self, pnl_usd: float, signal_type: str = "INITIAL") -> None:
-        """Updates 1x / Mx state machine upon INITIAL settlement."""
+    def record_trade_settled(
+        self,
+        pnl_usd: float,
+        signal_type: str = "INITIAL",
+        trade_ts: Optional[float] = None,
+    ) -> bool:
+        """Updates 1x / Mx state machine upon INITIAL settlement. Returns True if an Mx recovery trade lost."""
+        self.last_recovery_failed = False
         if not self.enabled or signal_type != "INITIAL":
-            return
+            return False
 
         if not self.recovery_active:
             if pnl_usd < 0:
@@ -96,10 +104,13 @@ class InitialRecoveryTracker:
             if pnl_usd < 0:
                 self.recovery_active = False
                 self.wins_remaining = 0
+                self.last_recovery_failed = True
+                self.last_failure_ts = trade_ts if trade_ts is not None else time.time()
                 log.warning(
                     "[RECOVERY_ABORTED] Recovery loss ($%+.2f) -> resetting stake to 1x ($%.2f)",
                     pnl_usd, self.base_stake_usd,
                 )
+                return True
             elif pnl_usd > 0:
                 self.wins_remaining = max(0, self.wins_remaining - 1)
                 if self.wins_remaining == 0:
@@ -114,11 +125,14 @@ class InitialRecoveryTracker:
                         pnl_usd, self.wins_remaining, self.recovery_multiplier,
                         round(self.base_stake_usd * self.recovery_multiplier, 2),
                     )
+        return False
 
     def hydrate_trades(self, trades: List[Dict[str, Any]], min_ts: Optional[float] = None) -> None:
         """Reconstructs recovery state chronologically from post-reset settled INITIAL trades."""
         self.recovery_active = False
         self.wins_remaining = 0
+        self.last_recovery_failed = False
+        self.last_failure_ts = None
         if not self.enabled or not trades:
             return
         eligible = []
@@ -133,7 +147,8 @@ class InitialRecoveryTracker:
             eligible.append(t)
         eligible.sort(key=lambda x: (x.get("exec_ts") or 0.0, x.get("settled_at_ts") or 0.0))
         for t in eligible:
-            self.record_trade_settled(float(t["pnl_usd"]), signal_type="INITIAL")
+            t_ts = float(t.get("settled_at_ts") or t.get("exec_ts") or 0.0)
+            self.record_trade_settled(float(t["pnl_usd"]), signal_type="INITIAL", trade_ts=t_ts)
 
 
 class BaseStrategy(ABC):

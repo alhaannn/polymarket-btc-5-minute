@@ -358,3 +358,80 @@ def test_non_destructive_equity_reset_preserves_history_and_resets_session(tmp_p
     )
     assert sched["session_pnl_usd"] == 0.0
     assert sched["session_trades_count"] == 0
+
+
+def test_stop_on_recovery_loss_88_91_and_session_halt():
+    """0.88-0.91 entry zone and consecutive 1x + 4x loss halt trading until next 13:30 IST session."""
+    cfg = StrategyConfig(
+        strategy_name="reversal",
+        initial_stake_usd=2.00,
+        reversal_stake_usd=0.00,
+        initial_prob_min=0.88,
+        initial_prob_max=0.91,
+        price_ceiling=0.910,
+        max_initial_counterpart_prob=None,
+        early_exit=False,
+        enable_reversals=False,
+        max_reversal_stages=0,
+        prime_hours_only=False,
+        entry_start_sec=180.0,
+        entry_end_sec=210.0,
+        initial_recovery_multiplier=4.0,
+        initial_recovery_max_wins=2,
+        stop_on_recovery_loss=True,
+    )
+    strat = ReversalStrategy(cfg)
+    strat.set_dynamic_budgets(initial_usd=2.0, reversal_usd=0.0)
+    strat.reset_window(window_start=1000, strike_price_K=65000.0)
+    sig_88 = strat.on_tick(65100.0, 1190.0, create_mock_books(0.88, 0.14))
+    assert sig_88 is not None and pytest.approx(sig_88.price, abs=1e-3) == 0.88
+
+    strat.reset_window(window_start=2000, strike_price_K=65000.0)
+    sig_91 = strat.on_tick(65100.0, 2190.0, create_mock_books(0.91, 0.11))
+    assert sig_91 is not None and pytest.approx(sig_91.price, abs=1e-3) == 0.91
+
+    t_sess = datetime.datetime(2026, 12, 1, 14, 0, 0, tzinfo=IST_TZ).timestamp()
+    t_midnight = datetime.datetime(2026, 12, 2, 0, 15, 0, tzinfo=IST_TZ).timestamp()
+    t_next = datetime.datetime(2026, 12, 2, 13, 35, 0, tzinfo=IST_TZ).timestamp()
+
+    rc = RiskConfig(
+        disable_daily_shutdown=True, daily_loss_limit_usd=0.0,
+        session_aligned_reset=True, prime_hours_only=True, session_max_loss_usd=15.0,
+        pause_consecutive_losses=100,
+    )
+    risk = RiskManager(rc)
+    rec = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+
+    # 1x initial loss -> should NOT trigger session shutdown
+    failed = rec.record_trade_settled(-2.002, "INITIAL", trade_ts=t_sess)
+    assert failed is False
+    ok, _ = risk.check_trade_allowed(8.0, 10, current_ts=t_sess + 300)
+    assert ok is True
+
+    # Next 4x recovery trade ALSO fails -> must halt for the rest of session!
+    failed = rec.record_trade_settled(-8.008, "INITIAL", trade_ts=t_sess + 600)
+    assert failed is True
+    risk.trigger_session_shutdown("4x initial recovery failed", current_ts=t_sess + 600)
+    ok_after, reason = risk.check_trade_allowed(2.0, 12, current_ts=t_sess + 900)
+    assert ok_after is False
+    assert "4x initial recovery failed" in reason
+
+    # Stays halted past midnight 00:15 IST, resets cleanly at 13:30 IST next session
+    ok_mid, _ = risk.check_trade_allowed(2.0, 20, current_ts=t_midnight)
+    assert ok_mid is False
+    ok_next, _ = risk.check_trade_allowed(2.0, 30, current_ts=t_next)
+    assert ok_next is True
+
+    # Restart hydration preserves halt if 4x failed in same session
+    hist = [
+        {"exec_ts": t_sess, "settled_at_ts": t_sess + 100, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.002, "stake_usd": 2.0},
+        {"exec_ts": t_sess + 300, "settled_at_ts": t_sess + 400, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -8.008, "stake_usd": 8.0},
+    ]
+    rec2 = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    rec2.hydrate_trades(hist, min_ts=t_sess - 10)
+    risk2 = RiskManager(rc)
+    risk2.hydrate_session_trades(hist, current_ts=t_sess + 500, min_ts=t_sess - 10)
+    assert rec2.last_failure_ts is not None
+    assert risk2._current_period_key(rec2.last_failure_ts) == risk2.current_day
+    risk2.trigger_session_shutdown("4x initial recovery failed", current_ts=t_sess + 500)
+    assert risk2.session_shutdown_active is True

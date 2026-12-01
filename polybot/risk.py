@@ -96,6 +96,14 @@ class RiskManager:
                 )
                 log.warning("[SESSION_SHUTDOWN] %s", self.session_shutdown_reason)
 
+    def trigger_session_shutdown(self, reason: str, current_ts: Optional[float] = None) -> None:
+        """Activates session shutdown immediately (e.g., on consecutive 1x + 4x recovery failure)."""
+        self._check_day_rollover(current_ts)
+        if not self.session_shutdown_active:
+            self.session_shutdown_active = True
+            self.session_shutdown_reason = reason
+            log.warning("[SESSION_SHUTDOWN] %s", self.session_shutdown_reason)
+
     def hydrate_session_trades(
         self,
         trades: List[Dict[str, Any]],

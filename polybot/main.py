@@ -184,6 +184,16 @@ async def run_paper(
     )
     if not is_live:
         initial_recovery.hydrate_trades(recent_trades, min_ts=reset_ts)
+        if (
+            getattr(config.strategy, "stop_on_recovery_loss", False)
+            and initial_recovery.last_failure_ts is not None
+            and risk._current_period_key(initial_recovery.last_failure_ts) == risk.current_day
+        ):
+            risk.trigger_session_shutdown(
+                "4x initial recovery failed (1x + 4x loss) — stopped for session"
+            )
+            dash_state.session_shutdown_active = risk.session_shutdown_active
+            dash_state.session_shutdown_reason = risk.session_shutdown_reason
     sizer = PositionSizer(config.risk, default_stake_usd=config.strategy.stake_usd)
     session_mgr = MarketSessionManager(
         window_duration_sec=300.0,
@@ -1075,10 +1085,19 @@ async def run_paper(
                             except Exception:
                                 pass
 
-                            initial_recovery.record_trade_settled(
+                            recovery_failed = initial_recovery.record_trade_settled(
                                 settled_pos.realized_pnl_usd,
                                 signal_type=settled_pos.signal_type,
+                                trade_ts=settled_pos.settled_at_ts or now,
                             )
+                            if recovery_failed and getattr(config.strategy, "stop_on_recovery_loss", False):
+                                risk.trigger_session_shutdown(
+                                    f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) — stopped for session",
+                                    current_ts=now,
+                                )
+                                dash_state.session_shutdown_active = risk.session_shutdown_active
+                                dash_state.session_shutdown_reason = risk.session_shutdown_reason
+                                dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
 
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
