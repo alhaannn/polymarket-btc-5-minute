@@ -184,7 +184,17 @@ async def run_paper(
     )
     if not is_live:
         initial_recovery.hydrate_trades(recent_trades, min_ts=reset_ts)
-        if (
+        cd_sec = float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0)
+        if cd_sec > 0 and initial_recovery.last_failure_ts is not None:
+            now_boot = time.time()
+            until_ts = initial_recovery.last_failure_ts + cd_sec
+            if now_boot < until_ts:
+                from polybot.tz import ist_time_str
+                reason = f"4x initial recovery failed — paused until {ist_time_str(until_ts)} IST"
+                risk.trigger_timed_cooldown(until_ts - now_boot, reason=reason, current_ts=now_boot)
+                dash_state.cooldown_until_ts = risk.cooldown_until_ts
+                dash_state.cooldown_reason = risk.cooldown_reason
+        elif (
             getattr(config.strategy, "stop_on_recovery_loss", False)
             and initial_recovery.last_failure_ts is not None
             and risk._current_period_key(initial_recovery.last_failure_ts) == risk.current_day
@@ -371,6 +381,9 @@ async def run_paper(
                 is_paused = False
                 if capital_mgr:
                     capital_mgr.reset_daily_shutdown()
+                risk.clear_timed_cooldown()
+                dash_state.cooldown_until_ts = None
+                dash_state.cooldown_reason = ""
                 dash_state.set_bot_status("RUNNING")
                 dash_state.add_log("CONTROL", f"{mode_label} RESUMED & UNHALTED via dashboard control")
                 log.info("%s RESUMED & UNHALTED via dashboard control", mode_label)
@@ -722,6 +735,8 @@ async def run_paper(
                 risk._check_day_rollover(now)
                 dash_state.session_shutdown_active = risk.session_shutdown_active
                 dash_state.session_shutdown_reason = risk.session_shutdown_reason
+                dash_state.cooldown_until_ts = risk.cooldown_until_ts
+                dash_state.cooldown_reason = risk.cooldown_reason
                 today = ist_today_str()
                 # Check Option B Reserve Release for new trading day (Roadmap Phase 6)
                 activated, released_usd, _ = capital_mgr.check_and_activate_next_day_reserve(today)
@@ -922,6 +937,8 @@ async def run_paper(
                                 or getattr(config.risk, "session_max_loss_usd", None) is not None
                                 or getattr(config.risk, "session_profit_target_usd", None) is not None
                                 or getattr(config.risk, "trailing_arm_usd", None) is not None
+                                or float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0) > 0
+                                or getattr(config.strategy, "stop_on_recovery_loss", False)
                             )
                             if enforce_paper_risk:
                                 risk.sync_open_exposure(engine.get_open_exposure())
@@ -936,7 +953,9 @@ async def run_paper(
                                         strat_a.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
                                     dash_state.session_shutdown_active = risk.session_shutdown_active
                                     dash_state.session_shutdown_reason = risk.session_shutdown_reason
-                                    dash_state.add_log("SHUTDOWN" if risk.session_shutdown_active else "REJECTED", f"[{a.upper()}] Trade blocked: {reason}")
+                                    dash_state.cooldown_until_ts = risk.cooldown_until_ts
+                                    dash_state.cooldown_reason = risk.cooldown_reason
+                                    dash_state.add_log("SHUTDOWN" if risk.session_shutdown_active else ("COOLDOWN" if risk.cooldown_until_ts else "REJECTED"), f"[{a.upper()}] Trade blocked: {reason}")
                                     continue
 
                             fleet_equity = multi_orch.cell_manager.total_fleet_equity_usd
@@ -1090,14 +1109,27 @@ async def run_paper(
                                 signal_type=settled_pos.signal_type,
                                 trade_ts=settled_pos.settled_at_ts or now,
                             )
-                            if recovery_failed and getattr(config.strategy, "stop_on_recovery_loss", False):
-                                risk.trigger_session_shutdown(
-                                    f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) — stopped for session",
-                                    current_ts=now,
-                                )
-                                dash_state.session_shutdown_active = risk.session_shutdown_active
-                                dash_state.session_shutdown_reason = risk.session_shutdown_reason
-                                dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
+                            if recovery_failed:
+                                cd_sec = float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0)
+                                if cd_sec > 0:
+                                    from polybot.tz import ist_time_str
+                                    until_ts = now + cd_sec
+                                    reason = (
+                                        f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) "
+                                        f"— paused {cd_sec / 3600.0:.1f}h until {ist_time_str(until_ts)} IST"
+                                    )
+                                    risk.trigger_timed_cooldown(cd_sec, reason=reason, current_ts=now)
+                                    dash_state.cooldown_until_ts = risk.cooldown_until_ts
+                                    dash_state.cooldown_reason = risk.cooldown_reason
+                                    dash_state.add_log("COOLDOWN", reason)
+                                elif getattr(config.strategy, "stop_on_recovery_loss", False):
+                                    risk.trigger_session_shutdown(
+                                        f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) — stopped for session",
+                                        current_ts=now,
+                                    )
+                                    dash_state.session_shutdown_active = risk.session_shutdown_active
+                                    dash_state.session_shutdown_reason = risk.session_shutdown_reason
+                                    dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
 
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()

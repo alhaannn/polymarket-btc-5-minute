@@ -35,6 +35,8 @@ class RiskManager:
         self.session_peak_pnl: float = 0.0
         self.session_shutdown_active: bool = False
         self.session_shutdown_reason: str = ""
+        self.cooldown_until_ts: Optional[float] = None
+        self.cooldown_reason: str = ""
         self.consecutive_losses: int = 0
         self.pause_until_window_idx: int = 0
         self.consecutive_api_errors: int = 0
@@ -64,6 +66,12 @@ class RiskManager:
             self.session_peak_pnl = 0.0
             self.session_shutdown_active = False
             self.session_shutdown_reason = ""
+        if self.cooldown_until_ts is not None:
+            now_chk = float(current_ts) if current_ts is not None else time.time()
+            if now_chk >= self.cooldown_until_ts:
+                log.info("[COOLDOWN_EXPIRED] Recovery cooldown elapsed (%s). Resuming trading.", self.cooldown_reason)
+                self.cooldown_until_ts = None
+                self.cooldown_reason = ""
 
     def _evaluate_session_shutdown(self) -> None:
         """Checks independent session max-loss, profit-target, and trailing profit-lock triggers."""
@@ -103,6 +111,28 @@ class RiskManager:
             self.session_shutdown_active = True
             self.session_shutdown_reason = reason
             log.warning("[SESSION_SHUTDOWN] %s", self.session_shutdown_reason)
+
+    def trigger_timed_cooldown(
+        self,
+        duration_sec: float,
+        reason: str = "4x recovery cooldown active",
+        current_ts: Optional[float] = None,
+    ) -> float:
+        """Pauses trading for duration_sec seconds (persists across 00:00 IST rollover)."""
+        now_ts = float(current_ts) if current_ts is not None else time.time()
+        until_ts = now_ts + max(0.0, float(duration_sec))
+        self.cooldown_until_ts = until_ts
+        self.cooldown_reason = reason
+        log.warning(
+            "[RECOVERY_COOLDOWN] %s (paused for %.1fh)",
+            reason, max(0.0, float(duration_sec)) / 3600.0,
+        )
+        return until_ts
+
+    def clear_timed_cooldown(self) -> None:
+        """Clears an active timed cooldown."""
+        self.cooldown_until_ts = None
+        self.cooldown_reason = ""
 
     def hydrate_session_trades(
         self,
@@ -208,9 +238,19 @@ class RiskManager:
         """
         self._check_day_rollover(current_ts)
 
-        # 0. Session shutdown check (Session Max Loss / Profit Target / Trailing Lock)
+        # 0. Session shutdown & timed recovery cooldown check
         if self.session_shutdown_active:
             return False, self.session_shutdown_reason or "Session shutdown active"
+
+        now_chk = float(current_ts) if current_ts is not None else time.time()
+        if self.cooldown_until_ts is not None and now_chk < self.cooldown_until_ts:
+            rem_sec = max(0.0, self.cooldown_until_ts - now_chk)
+            mins = int(rem_sec // 60)
+            hrs, rem_m = divmod(mins, 60)
+            return False, (
+                f"{self.cooldown_reason or '4x recovery cooldown active'} "
+                f"({hrs}h {rem_m:02d}m remaining)"
+            )
 
         # 1. Kill switch check
         if self.is_kill_switch_active():

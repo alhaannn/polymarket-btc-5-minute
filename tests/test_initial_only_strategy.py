@@ -435,3 +435,52 @@ def test_stop_on_recovery_loss_88_91_and_session_halt():
     assert risk2._current_period_key(rec2.last_failure_ts) == risk2.current_day
     risk2.trigger_session_shutdown("4x initial recovery failed", current_ts=t_sess + 500)
     assert risk2.session_shutdown_active is True
+
+
+def test_4h_recovery_cooldown_in_24_7_mode_crosses_midnight_and_resumes():
+    """24/7 mode pauses exactly 4 hours on 1x + 4x failure, persists across 00:00 IST, and resumes automatically."""
+    t_fail = datetime.datetime(2026, 12, 1, 22, 30, 0, tzinfo=IST_TZ).timestamp()
+    t_midnight = datetime.datetime(2026, 12, 2, 0, 15, 0, tzinfo=IST_TZ).timestamp()
+    t_before_resume = datetime.datetime(2026, 12, 2, 2, 29, 0, tzinfo=IST_TZ).timestamp()
+    t_after_resume = datetime.datetime(2026, 12, 2, 2, 30, 5, tzinfo=IST_TZ).timestamp()
+
+    rc = RiskConfig(
+        disable_daily_shutdown=True, daily_loss_limit_usd=0.0,
+        session_aligned_reset=True, prime_hours_only=False, session_max_loss_usd=20.0,
+        pause_consecutive_losses=100,
+    )
+    risk = RiskManager(rc)
+    cooldown_sec = 4 * 3600.0
+    risk.trigger_timed_cooldown(cooldown_sec, reason="4x initial recovery failed", current_ts=t_fail)
+
+    # Blocked immediately and past midnight (22:30 -> 00:15 IST -> 02:29 IST)
+    ok1, r1 = risk.check_trade_allowed(2.0, 10, current_ts=t_fail + 60)
+    assert ok1 is False and "remaining" in r1
+    ok2, r2 = risk.check_trade_allowed(2.0, 20, current_ts=t_midnight)
+    assert ok2 is False and "remaining" in r2
+    ok3, _ = risk.check_trade_allowed(2.0, 30, current_ts=t_before_resume)
+    assert ok3 is False
+
+    # Dashboard schedule reflects RESTING / RECOVERY_COOLDOWN countdown
+    sched = compute_schedule_state(
+        prime_hours_only=False,
+        ts=t_midnight,
+        cooldown_until_ts=risk.cooldown_until_ts,
+        cooldown_reason=risk.cooldown_reason,
+    )
+    assert sched["status"] == "RESTING"
+    assert sched["phase"] == "RECOVERY_COOLDOWN"
+    assert sched["is_working"] is False
+    assert sched["time_left_to_start_sec"] == pytest.approx(2 * 3600 + 15 * 60, abs=1.0)
+
+    # Resumes cleanly after full 4 hours (02:30:05 IST)
+    ok4, _ = risk.check_trade_allowed(2.0, 40, current_ts=t_after_resume)
+    assert ok4 is True
+    assert risk.cooldown_until_ts is None
+    sched2 = compute_schedule_state(
+        prime_hours_only=False,
+        ts=t_after_resume,
+        cooldown_until_ts=risk.cooldown_until_ts,
+    )
+    assert sched2["status"] == "WORKING"
+    assert sched2["phase"] == "24_7_ACTIVE"

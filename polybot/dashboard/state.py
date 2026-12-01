@@ -48,6 +48,8 @@ class DashboardState:
         self.schedule_state: Optional[Dict[str, Any]] = None
         self.session_shutdown_active: bool = False
         self.session_shutdown_reason: str = ""
+        self.cooldown_until_ts: Optional[float] = None
+        self.cooldown_reason: str = ""
         self.session_baseline_ts: Optional[float] = None
 
         # Feed & Latency
