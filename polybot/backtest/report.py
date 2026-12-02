@@ -173,7 +173,8 @@ class BacktestReporter:
 
         # Breakdown groupers
         ask_bucket = lambda t: (
-            "[0.85, 0.90)" if t.entry_price < 0.90
+            "[0.65, 0.85)" if t.entry_price < 0.85
+            else "[0.85, 0.90)" if t.entry_price < 0.90
             else "[0.90, 0.93)" if t.entry_price < 0.93
             else "[0.93, 0.96)" if t.entry_price < 0.96
             else "[0.96, 0.985]"

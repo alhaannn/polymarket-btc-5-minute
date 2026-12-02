@@ -42,12 +42,25 @@ class BacktestTrade:
     pnl_usd: float
 
 
+class _NullLedger:
+    """In-memory no-op ledger so offline backtests never write to data/paper_ledger.db."""
+
+    def record_trade(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def settle_order(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def settle_slug(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 class BacktestEngine:
     """Replays historical windows using the production strategy and execution engine."""
 
     def __init__(self, config: Optional[PolybotConfig] = None):
         self.config = config or PolybotConfig()
-        self.execution = PaperExecutionEngine(self.config.strategy)
+        self.execution = PaperExecutionEngine(self.config.strategy, ledger=_NullLedger())
 
     def run(
         self,
@@ -64,16 +77,39 @@ class BacktestEngine:
         completed_trades: List[BacktestTrade] = []
 
         for win in windows:
-            if not win.winner:
-                continue  # Skip windows without settlement resolution
+            if not win.winner or win.strike_price_K <= 0:
+                continue  # Skip windows without settlement resolution or valid strike K
 
             trades = self._run_window(win, strat)
             completed_trades.extend(trades)
 
         return completed_trades
 
+    @staticmethod
+    def _cancel_stale_maker_orders(
+        execution: PaperExecutionEngine,
+        strat: BaseStrategy,
+        spot: float,
+        ts: float,
+        health: FeedHealthTracker,
+    ) -> None:
+        """Cancels resting maker BUY bids if calibrated fair probability drops below bid + min_edge."""
+        if not execution.pending_orders or not isinstance(strat, EdgeStrategy):
+            return
+        eff_spot, locked_twap = strat._effective_spot_and_twap(spot, ts, health)
+        time_left = max(0.0, 300.0 - (ts - strat.window_start))
+        vol_per_sec = strat.ewma_vol.get_short_vol_per_sec()
+        req_edge = strat.get_dynamic_min_edge(time_left)
+        for order in list(execution.pending_orders):
+            if order.order_type == "maker" and order.action == "BUY":
+                m_out = strat._compute_side_model(eff_spot, time_left, vol_per_sec, order.side, locked_twap)
+                if m_out.p_calibrated < order.price + req_edge:
+                    execution.cancel_order(order.order_id)
+
     def _run_window(self, win: WindowData, strat: BaseStrategy) -> List[BacktestTrade]:
         window_trades: List[BacktestTrade] = []
+        self.execution.pending_orders.clear()
+        prev_settled_idx = len(self.execution.settled_positions)
 
         # Reset strategy and execution engine for this window
         strat.reset_window(win.window_start, win.strike_price_K)
@@ -100,29 +136,43 @@ class BacktestEngine:
 
         for event in win.events:
             ts = event.timestamp_sec
+            eval_tick = False
 
             if event.event_type == "chainlink":
                 price = float(event.payload.get("price", 0.0))
                 if price > 0:
                     current_btc_price = price
-                    health.record_tick("chainlink", price, int(ts * 1000))
+                    health.record_tick("chainlink", price, int(ts * 1000), now_ts=ts)
+                    eval_tick = True
+
+            elif event.event_type == "chainlink_twap":
+                pass  # Loaded for empirical calibration; live/TWAP model computes [240..300] running mean from spot
 
             elif event.event_type == "binance":
                 price = float(event.payload.get("price", 0.0))
                 if price > 0:
-                    health.record_tick("binance", price, int(ts * 1000))
+                    health.record_tick("binance", price, int(ts * 1000), now_ts=ts)
+                    if getattr(strat.config, "prefer_binance_spot", False):
+                        if current_btc_price <= 0:
+                            current_btc_price = price
+                        eval_tick = True
 
             elif event.event_type == "market":
-                self._apply_market_event(event.payload.get("raw", {}), books, token_to_side)
+                self._apply_market_event(event.payload.get("raw", {}), books, token_to_side, ts=ts)
+                eval_tick = True
+
+            if eval_tick and current_btc_price > 0:
+                self._cancel_stale_maker_orders(self.execution, strat, current_btc_price, ts, health)
 
             # Process pending simulated orders (fills after latency_ms)
-            fills = self.execution.process_pending_orders(ts, books)
+            self.execution.process_pending_orders(ts, books)
 
-            # Evaluate strategy on every tick
-            if current_btc_price > 0 and not strat.has_traded:
+            # Evaluate strategy on price/book ticks
+            if eval_tick and current_btc_price > 0 and (not getattr(strat, "has_traded", False) or getattr(strat.config, "early_exit", False)):
                 sig = strat.on_tick(current_btc_price, ts, books, health)
                 if sig:
-                    last_signal = sig
+                    if sig.action == "BUY":
+                        last_signal = sig
                     order = Order(
                         order_id=f"bt-{int(ts * 1000)}",
                         slug=win.slug,
@@ -130,18 +180,27 @@ class BacktestEngine:
                         action=sig.action,
                         order_type=sig.order_type,
                         price=sig.price,
-                        usd_amount=self.config.strategy.stake_usd,
+                        usd_amount=sig.cost_usd if sig.action == "BUY" else self.config.strategy.stake_usd,
                         shares=sig.shares,
                         created_at_ts=ts,
                         latency_ms=self.config.strategy.latency_ms,
+                        signal_type=sig.signal_type,
+                        trigger_prob=sig.trigger_prob,
+                        counterpart_prob=sig.counterpart_prob,
                     )
                     self.execution.submit_order(order)
 
-        # Process any remaining orders up to window end
+        # Process any remaining orders up to window end and clear any unfilled maker remnants
         self.execution.process_pending_orders(win.window_end, books)
+        self.execution.pending_orders.clear()
 
-        # Settle positions for this window
-        settled_pos = self.execution.settle_window(win.slug, winner=win.winner, settle_ts=win.window_end)
+        # Settle positions for this window (covers both held positions and early exits)
+        self.execution.settle_window(win.slug, winner=win.winner, settle_ts=win.window_end)
+        window_settled = [
+            p for p in self.execution.settled_positions[prev_settled_idx:]
+            if p.slug == win.slug
+        ]
+        settled_pos = window_settled[-1] if window_settled else None
         if settled_pos and last_signal:
             # Classify volatility regime
             vol_per_sec = getattr(strat, "ewma_vol", None)
@@ -153,7 +212,7 @@ class BacktestEngine:
             else:
                 vol_regime = "high"
 
-            is_win = (win.winner == settled_pos.side)
+            is_win = (settled_pos.realized_pnl_usd > 0) if settled_pos.status == "CLOSED_EARLY" else (win.winner == settled_pos.side)
             bt_trade = BacktestTrade(
                 slug=win.slug,
                 side=settled_pos.side,
@@ -183,15 +242,22 @@ class BacktestEngine:
         raw: Any,
         books: Dict[str, TokenOrderBook],
         token_to_side: Dict[str, str],
+        ts: Optional[float] = None,
     ) -> None:
         if isinstance(raw, list):
             # Snapshot
             for item in raw:
-                aid = item.get("asset_id")
+                if isinstance(item, dict):
+                    aid = item.get("asset_id")
+                    side = token_to_side.get(aid)
+                    if side and side in books:
+                        books[side].apply_snapshot(item.get("bids", []), item.get("asks", []), ts=ts)
+        elif isinstance(raw, dict):
+            if raw.get("event_type") == "book" or ("bids" in raw and "asks" in raw and raw.get("asset_id")):
+                aid = raw.get("asset_id")
                 side = token_to_side.get(aid)
                 if side and side in books:
-                    books[side].apply_snapshot(item.get("bids", []), item.get("asks", []))
-        elif isinstance(raw, dict):
+                    books[side].apply_snapshot(raw.get("bids", []), raw.get("asks", []), ts=ts)
             # Delta
             for chg in raw.get("price_changes", []):
                 aid = chg.get("asset_id")
@@ -199,4 +265,4 @@ class BacktestEngine:
                 if side and side in books:
                     p = float(chg.get("price", 0.0))
                     s = float(chg.get("size", 0.0))
-                    books[side].apply_delta(p, s, chg.get("side", ""))
+                    books[side].apply_delta(p, s, chg.get("side", ""), ts=ts)

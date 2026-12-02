@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import itertools
 import logging
-from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Optional, Tuple
 
 from polybot.backtest.engine import BacktestEngine, BacktestTrade
 from polybot.backtest.loader import WindowData
@@ -63,23 +63,18 @@ class ParameterSweeper:
 
         for combo in combos:
             params = dict(zip(keys, combo))
-            # Build strategy config
-            strat_cfg = StrategyConfig(
-                min_edge=params.get("min_edge", 0.02),
-                z_min=params.get("z_min", 1.0),
-                early_exit=params.get("early_exit", False),
-                order_style=params.get("order_style", "taker"),
-            )
+            # Merge sweep parameters atop base strategy config
+            strat_cfg = replace(self.config.strategy, **params)
 
             # 1. Run on Training Windows
             train_strat = EdgeStrategy(strat_cfg)
-            engine_train = BacktestEngine(PolybotConfig(strategy=strat_cfg))
+            engine_train = BacktestEngine(replace(self.config, strategy=strat_cfg))
             train_trades = engine_train.run(train_windows, strategy=train_strat)
             train_summary = BacktestReporter.compute_summary(train_trades)
 
             # 2. Run on Hold-Out Test Windows
             test_strat = EdgeStrategy(strat_cfg)
-            engine_test = BacktestEngine(PolybotConfig(strategy=strat_cfg))
+            engine_test = BacktestEngine(replace(self.config, strategy=strat_cfg))
             test_trades = engine_test.run(test_windows, strategy=test_strat)
             test_summary = BacktestReporter.compute_summary(test_trades)
 

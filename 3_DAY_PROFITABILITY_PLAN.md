@@ -46,9 +46,9 @@ Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance +
 
 ### Day 1 (`Hours 0–24`: Dec 2 Night $\to$ Dec 3 Night, Target `~288` Windows)
 - [x] Fix Gamma resolution timeout & deploy `polybot-recorder` (`a83b97a` $\to$ `eb76ccc`) with live PolyBolt Chainlink Spot + 60s TWAP + `priceToBeat`/`finalPrice`.
-- [ ] Fix simulated clock in `polybot/filters.py:88` and `polybot/feeds/health.py` so `BacktestEngine` uses replay `ts` instead of `time.time()`.
-- [ ] Extend `BacktestEngine` (`polybot/backtest/engine.py`) to expose Binance spot and `chainlink_twap` alongside `chainlink` spot, and implement a TWAP-aware probability estimator.
-- [ ] Write calibration script (`scripts/calibrate_edge.py` or module tool) to measure empirical win rates vs. `z_score`, `twap_lead`, `t_left`, `binance_cl_gap`, and spread.
+- [x] Fix simulated clock in `TokenOrderBook`, `FeedHealthTracker`, `FilterEngine`, and `EdgeStrategy` so `BacktestEngine` uses replay `ts` instead of `time.time()`.
+- [x] Extend `BacktestEngine` + `EdgeStrategy` + `ProbabilityModel` for multi-feed Binance/Chainlink replay, 60s-TWAP lock-in probability, dynamic maker cancel, and post-latency adverse-drop filtering.
+- [x] Build empirical calibration & out-of-sample harness (`polybot/backtest/calibrate.py`) measuring win rates, Binance–Chainlink basis, Platt `(a, b)`, and all 5 Path-A strategies.
 - [ ] Check EC2 disk (`df -h`) at ~24h (expect ~`2.1–2.5 GB` in `data/raw` out of `15 GB` free).
 
 ### Day 2 (`Hours 24–48`: Dec 3 Night $\to$ Dec 4 Night, Target `~576` Windows)

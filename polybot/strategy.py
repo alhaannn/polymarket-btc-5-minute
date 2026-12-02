@@ -40,6 +40,7 @@ class TradeSignal:
     trigger_prob: float = 0.0
     counterpart_prob: float = 0.0
     data_receipt_ts: float = 0.0
+    z_score: float = 0.0
 
 
 class InitialRecoveryTracker:
@@ -266,13 +267,16 @@ class LegacyStrategy(BaseStrategy):
 class EdgeStrategy(BaseStrategy):
     """
     Probabilistic Edge Strategy.
-    Continuously evaluates Brownian probability, EWMA volatility, pre-trade filters,
-    and expected edge: P_calibrated - Ask - Fee >= MIN_EDGE.
+    Continuously evaluates Brownian / 60s-TWAP probability, EWMA volatility, pre-trade filters,
+    and expected edge: P_calibrated - FillPrice - Fee >= MIN_EDGE.
     """
 
     def __init__(self, config: Optional[StrategyConfig] = None):
         super().__init__(config or StrategyConfig())
-        self.model = ProbabilityModel()
+        self.model = ProbabilityModel(
+            platt_a=float(getattr(self.config, "platt_a", 1.0) or 1.0),
+            platt_b=float(getattr(self.config, "platt_b", 0.0) or 0.0),
+        )
         self.ewma_vol = RollingEWMAVol(short_span=30, long_span=180)
         self.filter_engine = FilterEngine(self.config)
 
@@ -280,6 +284,11 @@ class EdgeStrategy(BaseStrategy):
         self.strike_price_K: Optional[float] = None
         self.has_traded: bool = False
         self.active_position: Optional[TradeSignal] = None
+        self._twap_sum: float = 0.0
+        self._twap_count: int = 0
+        self._twap_last_ts: float = 0.0
+        self._cl_bn_basis: float = 0.0
+        self._last_cl_price: Optional[float] = None
 
     def reset_window(self, window_start: int, strike_price_K: Optional[float]) -> None:
         self.window_start = window_start
@@ -287,6 +296,71 @@ class EdgeStrategy(BaseStrategy):
         self.has_traded = False
         self.active_position = None
         self.filter_engine = FilterEngine(self.config)
+        self._twap_sum = 0.0
+        self._twap_count = 0
+        self._twap_last_ts = 0.0
+        self._last_cl_price = None
+
+    def _effective_spot_and_twap(
+        self,
+        current_price: float,
+        timestamp_sec: float,
+        health: Optional[FeedHealthTracker],
+    ) -> Tuple[float, Optional[float]]:
+        """Resolves evaluation spot price (optionally Binance-led) and locked [240..300] TWAP mean."""
+        if health and health.chainlink.last_price and health.binance.last_price:
+            cl_p = health.chainlink.last_price
+            bn_p = health.binance.last_price
+            if self._last_cl_price != cl_p:
+                self._last_cl_price = cl_p
+                sample_basis = cl_p - bn_p
+                self._cl_bn_basis = sample_basis if self._cl_bn_basis == 0.0 else (0.9 * self._cl_bn_basis + 0.1 * sample_basis)
+
+        spot = current_price
+        if getattr(self.config, "prefer_binance_spot", False) and health and health.binance.last_price:
+            bn_ts = (health.binance.last_tick_ts_ms or 0)
+            cl_ts = (health.chainlink.last_tick_ts_ms or 0)
+            if bn_ts >= cl_ts:
+                spot = health.binance.last_price + self._cl_bn_basis
+
+        twap_w = float(getattr(self.config, "twap_window_sec", 60.0) or 60.0)
+        elapsed = timestamp_sec - self.window_start
+        locked_twap = None
+        if getattr(self.config, "use_twap_model", False) and elapsed >= (300.0 - twap_w):
+            twap_sample = (health.chainlink.last_price if health and health.chainlink.last_price else spot)
+            if twap_sample > 0 and (timestamp_sec - self._twap_last_ts) >= 0.5:
+                self._twap_sum += twap_sample
+                self._twap_count += 1
+                self._twap_last_ts = timestamp_sec
+            if self._twap_count > 0:
+                locked_twap = self._twap_sum / self._twap_count
+        return spot, locked_twap
+
+    def _compute_side_model(
+        self,
+        spot: float,
+        time_left: float,
+        vol_per_sec: float,
+        side: str,
+        locked_twap: Optional[float],
+    ) -> ModelOutput:
+        if getattr(self.config, "use_twap_model", False):
+            return self.model.compute_twap_probability(
+                current_price=spot,
+                strike_price_K=self.strike_price_K or 0.0,
+                time_left_sec=time_left,
+                vol_per_sec=vol_per_sec,
+                side=side,
+                twap_window_sec=float(getattr(self.config, "twap_window_sec", 60.0) or 60.0),
+                locked_twap_price=locked_twap,
+            )
+        return self.model.compute_probability(
+            current_price=spot,
+            strike_price_K=self.strike_price_K or 0.0,
+            time_left_sec=time_left,
+            vol_per_sec=vol_per_sec,
+            side=side,
+        )
 
     def get_dynamic_min_edge(self, time_left_sec: float) -> float:
         """
@@ -307,15 +381,17 @@ class EdgeStrategy(BaseStrategy):
         if self.strike_price_K is None or current_price <= 0:
             return None
 
+        spot, locked_twap = self._effective_spot_and_twap(current_price, timestamp_sec, health)
+
         # Update rolling volatility with current spot tick
-        self.ewma_vol.update(current_price, timestamp_sec)
+        self.ewma_vol.update(spot, timestamp_sec)
 
         elapsed = timestamp_sec - self.window_start
         time_left = max(0.0, 300.0 - elapsed)
 
         # 1. Check for Early Exit if currently holding an open trade
         if self.has_traded and self.active_position and self.config.early_exit:
-            exit_sig = self._check_early_exit(current_price, time_left, books, timestamp_sec)
+            exit_sig = self._check_early_exit(spot, time_left, books, timestamp_sec, locked_twap=locked_twap)
             if exit_sig:
                 return exit_sig
 
@@ -332,23 +408,18 @@ class EdgeStrategy(BaseStrategy):
         required_edge = self.get_dynamic_min_edge(time_left)
 
         for side in ("Up", "Down"):
+            opp_side = "Down" if side == "Up" else "Up"
             book = books.get(side)
             if not book:
                 continue
 
             # Compute calibrated probability
-            m_output = self.model.compute_probability(
-                current_price=current_price,
-                strike_price_K=self.strike_price_K,
-                time_left_sec=time_left,
-                vol_per_sec=vol_per_sec,
-                side=side,
-            )
+            m_output = self._compute_side_model(spot, time_left, vol_per_sec, side, locked_twap)
 
             # Record lead for adverse drift tracking
             self.filter_engine.record_lead(timestamp_sec, m_output.lead_usd)
 
-            # Evaluate pre-trade filter suite
+            # Evaluate pre-trade filter suite with simulated replay clock
             filter_res, fill = self.filter_engine.evaluate_entry(
                 side=side,
                 z_score=m_output.z_score,
@@ -357,32 +428,49 @@ class EdgeStrategy(BaseStrategy):
                 book=book,
                 stake_usd=self.config.stake_usd,
                 health=health,
+                current_ts=timestamp_sec,
             )
 
             if not filter_res.passed or fill is None:
                 continue
 
             avg_price, shares, spent = fill
+            best_ask = book.best_ask() or avg_price
+            best_bid = book.best_bid()
 
-            # Check price band: PRICE_MIN <= avg_price <= PRICE_MAX (default [0.85, 0.985])
-            if not (self.config.price_min <= avg_price <= self.config.price_max):
+            if self.config.order_style == "maker":
+                if best_bid is None:
+                    continue
+                entry_price = min(round(best_ask - 0.01, 2), round(best_bid + 0.01, 2)) if (best_ask - best_bid) >= 0.02 else best_bid
+                if entry_price <= 0:
+                    continue
+                shares = spent / entry_price
+                fee_rate = self.config.maker_fee_rate
+            else:
+                entry_price = avg_price
+                fee_rate = self.config.taker_fee_rate
+
+            # Check price band: PRICE_MIN <= entry_price <= PRICE_MAX
+            if not (self.config.price_min <= entry_price <= self.config.price_max):
                 continue
 
             # Calculate fees & expected edge
-            fee_per_share = avg_price * self.config.taker_fee_rate
-            edge = m_output.p_calibrated - avg_price - fee_per_share
+            fee_per_share = entry_price * fee_rate
+            edge = m_output.p_calibrated - entry_price - fee_per_share
 
             # Primary gate: edge >= MIN_EDGE
             if edge < required_edge:
                 continue
 
-            total_fee = spent * self.config.taker_fee_rate
+            total_fee = spent * fee_rate
+            opp_book = books.get(opp_side)
+            cp_prob = (opp_book.best_ask() or 0.0) if opp_book else 0.0
             sig = TradeSignal(
                 slug=f"btc-updown-5m-{self.window_start}",
                 side=side,
                 action="BUY",
                 order_type=self.config.order_style,
-                price=avg_price,
+                price=entry_price,
                 shares=shares,
                 cost_usd=spent,
                 fee_usd=total_fee,
@@ -390,13 +478,16 @@ class EdgeStrategy(BaseStrategy):
                 model_prob=m_output.p_calibrated,
                 expected_edge=edge,
                 timestamp_sec=timestamp_sec,
+                trigger_prob=best_ask,
+                counterpart_prob=cp_prob,
+                z_score=m_output.z_score,
             )
 
             self.has_traded = True
             self.active_position = sig
             log.info(
-                "EDGE BUY %s @ %.3f x %.2f shares ($%.2f) | P_cal=%.3f Edge=%.3f (t+%.1fs)",
-                side, avg_price, shares, spent, m_output.p_calibrated, edge, elapsed
+                "EDGE %s BUY %s @ %.3f x %.2f shares ($%.2f) | P_cal=%.3f Edge=%.3f z=%.2f (t+%.1fs)",
+                self.config.order_style.upper(), side, entry_price, shares, spent, m_output.p_calibrated, edge, m_output.z_score, elapsed
             )
             return sig
 
@@ -408,6 +499,7 @@ class EdgeStrategy(BaseStrategy):
         time_left_sec: float,
         books: Dict[str, TokenOrderBook],
         timestamp_sec: float,
+        locked_twap: Optional[float] = None,
     ) -> Optional[TradeSignal]:
         """Section 3.6: Sell position to bids if model probability drops below EXIT_P."""
         pos = self.active_position
@@ -415,13 +507,7 @@ class EdgeStrategy(BaseStrategy):
             return None
 
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
-        m_output = self.model.compute_probability(
-            current_price=current_price,
-            strike_price_K=self.strike_price_K,
-            time_left_sec=time_left_sec,
-            vol_per_sec=vol_per_sec,
-            side=pos.side,
-        )
+        m_output = self._compute_side_model(current_price, time_left_sec, vol_per_sec, pos.side, locked_twap)
 
         # Trigger exit if model probability collapses below EXIT_P or lead flips sign
         if m_output.p_calibrated < self.config.exit_p or m_output.lead_usd < 0:
@@ -504,6 +590,15 @@ class ReversalStrategy(BaseStrategy):
         """Sets capital-derived dynamic order budgets for the strategy."""
         self.dynamic_initial_usd = initial_usd
         self.dynamic_reversal_usd = reversal_usd
+
+    @property
+    def has_traded(self) -> bool:
+        """Marks window complete once initial entry placed (and reversals done if enabled)."""
+        if not self.initial_order_placed:
+            return False
+        if getattr(self.config, "enable_reversals", True) and self.reversal_stage < getattr(self.config, "max_reversal_stages", 2):
+            return False
+        return True
 
     def reset_window(self, window_start: int, strike_price_K: Optional[float] = None) -> None:
         self.window_start = window_start

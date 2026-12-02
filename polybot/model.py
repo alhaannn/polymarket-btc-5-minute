@@ -104,6 +104,14 @@ class ProbabilityModel:
         self.platt_b = platt_b
         self.fat_tail_multiplier = fat_tail_multiplier
 
+    def _calibrate(self, p_raw: float) -> float:
+        """Applies Platt scaling in log-odds space and clamps strictly to [0.001, 0.999]."""
+        p_safe = max(1e-7, min(1.0 - 1e-7, p_raw))
+        raw_logit = math.log(p_safe / (1.0 - p_safe))
+        calibrated_logit = max(-30.0, min(30.0, self.platt_a * raw_logit + self.platt_b))
+        p_calibrated = 1.0 / (1.0 + math.exp(-calibrated_logit))
+        return max(0.001, min(0.999, p_calibrated))
+
     def compute_probability(
         self,
         current_price: float,
@@ -145,20 +153,7 @@ class ProbabilityModel:
         if abs(raw_lead) < 1e-6 and side.lower() == "up":
             p_raw = max(p_raw, 0.50)
 
-        # Platt scaling on log-odds of p_raw:
-        # logit(p_raw) = ln(p_raw / (1 - p_raw))
-        # With default A=1.0, B=0.0, P_calibrated == p_raw
-        p_safe = max(1e-7, min(1.0 - 1e-7, p_raw))
-        raw_logit = math.log(p_safe / (1.0 - p_safe))
-        calibrated_logit = self.platt_a * raw_logit + self.platt_b
-
-        # Clamp logit to prevent math overflow
-        calibrated_logit = max(-30.0, min(30.0, calibrated_logit))
-        p_calibrated = 1.0 / (1.0 + math.exp(-calibrated_logit))
-
-        # Clamp probabilities strictly to [0.001, 0.999]
-        p_calibrated = max(0.001, min(0.999, p_calibrated))
-
+        p_calibrated = self._calibrate(p_raw)
         return ModelOutput(
             lead_usd=lead,
             time_left_sec=time_left_sec,
@@ -166,6 +161,63 @@ class ProbabilityModel:
             z_score=z,
             p_raw=p_raw,
             p_calibrated=p_calibrated,
+        )
+
+    def compute_twap_probability(
+        self,
+        current_price: float,
+        strike_price_K: float,
+        time_left_sec: float,
+        vol_per_sec: float,
+        side: str = "Up",
+        twap_window_sec: float = 60.0,
+        locked_twap_price: Optional[float] = None,
+    ) -> ModelOutput:
+        """
+        Computes win probability for 60s-TWAP settlement markets (P(TWAP_end >= K)).
+        When inside the final twap_window_sec, locked_twap_price anchors the already-elapsed portion.
+        """
+        if current_price <= 0 or strike_price_K <= 0 or time_left_sec <= 0:
+            p = 0.5
+            return ModelOutput(0.0, max(0.0, time_left_sec), vol_per_sec, 0.0, p, p)
+
+        W = max(1.0, float(twap_window_sec))
+        t_rem = max(0.0, float(time_left_sec))
+        effective_sigma = vol_per_sec * self.fat_tail_multiplier
+
+        if t_rem <= W and locked_twap_price is not None and locked_twap_price > 0:
+            # Past fraction (W - t_rem)/W is locked at locked_twap_price;
+            # Remaining fraction alpha = t_rem/W diffuses cleanly with std sqrt(t_rem / 3).
+            alpha = t_rem / W
+            expected_end_twap = (1.0 - alpha) * locked_twap_price + alpha * current_price
+            sigma_dollar = alpha * effective_sigma * current_price * math.sqrt(max(1e-6, t_rem) / 3.0)
+        else:
+            # Full TWAP interval is still ahead (or fallback before [240s, 300s]):
+            # Brownian variance over future [0, t_rem] averaged across final W seconds = (t_rem - 2*W/3)
+            expected_end_twap = current_price
+            eff_time = max(t_rem / 3.0, t_rem - (2.0 * W / 3.0))
+            sigma_dollar = effective_sigma * current_price * math.sqrt(eff_time)
+
+        raw_lead = expected_end_twap - strike_price_K
+        lead = raw_lead if side.lower() == "up" else -raw_lead
+
+        if sigma_dollar <= 1e-9:
+            z = 10.0 if (lead > 0 or (lead == 0 and side.lower() == "up")) else -10.0
+            p_raw = 1.0 if z > 0 else 0.0
+        else:
+            z = lead / sigma_dollar
+            p_raw = standard_normal_cdf(z)
+
+        if abs(raw_lead) < 1e-6 and side.lower() == "up":
+            p_raw = max(p_raw, 0.50)
+
+        return ModelOutput(
+            lead_usd=lead,
+            time_left_sec=t_rem,
+            vol_per_sec=vol_per_sec,
+            z_score=z,
+            p_raw=p_raw,
+            p_calibrated=self._calibrate(p_raw),
         )
 
     @staticmethod

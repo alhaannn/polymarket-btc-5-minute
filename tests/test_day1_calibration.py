@@ -1,0 +1,173 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+import pytest
+
+from polybot.backtest.calibrate import evaluate_path_a, format_report
+from polybot.backtest.engine import BacktestEngine
+from polybot.backtest.loader import BacktestEvent, WindowData
+from polybot.backtest.sweep import ParameterSweeper
+from polybot.config import PolybotConfig, StrategyConfig
+from polybot.execution.base import Order
+from polybot.execution.paper import PaperExecutionEngine
+from polybot.feeds.clob_ws import CLOBOrderBookFeed, TokenOrderBook
+from polybot.feeds.health import FeedHealthTracker
+from polybot.model import ProbabilityModel
+from polybot.strategy import EdgeStrategy
+
+
+def _make_historical_window(w_start: int, winner: str = "Up") -> WindowData:
+    k = 60000.0
+    target_price = k + 75.0 if winner == "Up" else k - 75.0
+    ask_up = "0.78" if winner == "Up" else "0.22"
+    bid_up = "0.76" if winner == "Up" else "0.20"
+    ask_dn = "0.24" if winner == "Up" else "0.80"
+    bid_dn = "0.22" if winner == "Up" else "0.78"
+
+    events = [
+        BacktestEvent(
+            float(w_start + 1),
+            "market",
+            {
+                "raw": {
+                    "event_type": "book",
+                    "asset_id": "tok-up",
+                    "bids": [{"price": bid_up, "size": "100"}],
+                    "asks": [{"price": ask_up, "size": "100"}],
+                }
+            },
+        ),
+        BacktestEvent(
+            float(w_start + 2),
+            "market",
+            {
+                "raw": {
+                    "event_type": "book",
+                    "asset_id": "tok-dn",
+                    "bids": [{"price": bid_dn, "size": "100"}],
+                    "asks": [{"price": ask_dn, "size": "100"}],
+                }
+            },
+        ),
+    ]
+    for dt in range(5, 290, 5):
+        p = k + (dt / 290.0) * (target_price - k)
+        events.append(BacktestEvent(float(w_start + dt), "binance", {"price": p + 4.0}))
+        events.append(BacktestEvent(float(w_start + dt), "chainlink", {"price": p}))
+        # Keep book updates fresh against simulated historical clock (e.g. from year 2020)
+        events.append(
+            BacktestEvent(
+                float(w_start + dt + 0.1),
+                "market",
+                {
+                    "raw": {
+                        "price_changes": [
+                            {"asset_id": "tok-up", "price": ask_up, "size": "100", "side": "SELL"},
+                            {"asset_id": "tok-dn", "price": ask_dn, "size": "100", "side": "SELL"},
+                        ]
+                    }
+                },
+            )
+        )
+
+    events.sort(key=lambda e: e.timestamp_sec)
+    return WindowData(
+        slug=f"btc-updown-5m-{w_start}",
+        window_start=w_start,
+        window_end=w_start + 300,
+        tokens={"Up": "tok-up", "Down": "tok-dn"},
+        strike_price_K=k,
+        winner=winner,
+        events=events,
+    )
+
+
+def test_simulated_clock_handles_historical_books_and_dict_snapshots():
+    """BacktestEngine passes historical timestamps cleanly even for timestamps years in the past."""
+    old_start = 1580000100  # Jan 2020 timestamp
+    win = _make_historical_window(old_start, winner="Up")
+    cfg = PolybotConfig(
+        strategy=StrategyConfig(
+            strategy_name="edge",
+            stake_usd=5.0,
+            use_twap_model=True,
+            prefer_binance_spot=True,
+            entry_start_sec=120.0,
+            entry_end_sec=285.0,
+            price_min=0.65,
+            price_max=0.96,
+            min_edge=0.02,
+            z_min=0.5,
+        )
+    )
+    trades = BacktestEngine(cfg).run([win])
+    assert len(trades) == 1
+    assert trades[0].side == "Up"
+    assert trades[0].is_win is True
+    assert trades[0].z_score > 0
+
+
+def test_clob_dict_book_snapshot_and_twap_lock_in():
+    """CLOBOrderBookFeed parses dict book events and TWAP tightens confidence inside final 60s."""
+    feed = CLOBOrderBookFeed()
+    feed.track_tokens({"Up": "u1", "Down": "d1"})
+    feed._process_message(
+        json.dumps({
+            "event_type": "book",
+            "asset_id": "u1",
+            "bids": [{"price": "0.87", "size": "50"}],
+            "asks": [{"price": "0.89", "size": "50"}],
+        })
+    )
+    assert feed.get_book("Up").best_ask() == 0.89
+
+    model = ProbabilityModel()
+    spot_out = model.compute_probability(60040.0, 60000.0, time_left_sec=20.0, vol_per_sec=0.00015, side="Up")
+    twap_out = model.compute_twap_probability(
+        60040.0, 60000.0, time_left_sec=20.0, vol_per_sec=0.00015, side="Up", locked_twap_price=60050.0
+    )
+    assert twap_out.p_calibrated > spot_out.p_calibrated
+
+
+def test_adverse_price_drop_guard_and_sweeper_isolation(tmp_path: Path):
+    """Rejects toxic post-latency fill drops and sweeper merges custom params cleanly without DB leaks."""
+    from polybot.execution.ledger import TradeLedger
+    cfg = StrategyConfig(reject_adverse_price_drop=0.005, max_slippage=0.05, stake_usd=5.0)
+    engine = PaperExecutionEngine(cfg, ledger=TradeLedger(tmp_path / "tmp_test.db"))
+
+    book = TokenOrderBook("tok-up")
+    book.apply_snapshot([{"price": "0.85", "size": "100"}], [{"price": "0.86", "size": "100"}], ts=1000.0)
+    order = Order(
+        order_id="o1",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.89,
+        usd_amount=5.0,
+        shares=5.6,
+        created_at_ts=999.0,
+        latency_ms=400,
+        trigger_prob=0.89,
+    )
+    engine.submit_order(order)
+    fills = engine.process_pending_orders(1000.0, {"Up": book})
+    assert fills == []
+    assert order.status == "REJECTED"
+    assert "adverse drop" in getattr(order, "reject_reason", "")
+
+    # Sweeper & calibrate end-to-end across synthetic windows
+    windows = [_make_historical_window(1700000000 + i * 300, winner="Up" if i % 4 != 3 else "Down") for i in range(10)]
+    sweeper = ParameterSweeper(PolybotConfig(strategy=replace(cfg, use_twap_model=True, price_min=0.65, price_max=0.95)))
+    sweep_res = sweeper.run_sweep(
+        windows,
+        train_ratio=0.7,
+        param_grid={"min_edge": [0.02], "z_min": [0.5], "use_twap_model": [False, True]},
+    )
+    assert len(sweep_res) == 2
+
+    cal_res = evaluate_path_a(windows, train_ratio=0.7)
+    rep = format_report(cal_res)
+    assert cal_res["valid_windows"] == 10
+    assert len(cal_res["hypotheses"]) == 5
+    assert "PATH-A CALIBRATION" in rep

@@ -27,7 +27,12 @@ class TokenOrderBook:
         self.asks: Dict[float, float] = {}
         self.last_update_ts: float = 0.0
 
-    def apply_snapshot(self, bids: List[Dict[str, Any]], asks: List[Dict[str, Any]]) -> None:
+    def apply_snapshot(
+        self,
+        bids: List[Dict[str, Any]],
+        asks: List[Dict[str, Any]],
+        ts: Optional[float] = None,
+    ) -> None:
         self.bids.clear()
         self.asks.clear()
         for b in bids:
@@ -40,15 +45,21 @@ class TokenOrderBook:
             size = float(a["size"])
             if size > 0:
                 self.asks[price] = size
-        self.last_update_ts = time.time()
+        self.last_update_ts = float(ts) if ts is not None else time.time()
 
-    def apply_delta(self, price: float, size: float, side: str) -> None:
+    def apply_delta(
+        self,
+        price: float,
+        size: float,
+        side: str,
+        ts: Optional[float] = None,
+    ) -> None:
         book = self.bids if side.upper() == "BUY" else self.asks
         if size <= 1e-9:
             book.pop(price, None)
         else:
             book[price] = size
-        self.last_update_ts = time.time()
+        self.last_update_ts = float(ts) if ts is not None else time.time()
 
     def get_sorted_bids(self) -> List[Tuple[float, float]]:
         """Returns bids sorted highest price first: [(price, size), ...]"""
@@ -336,15 +347,18 @@ class CLOBOrderBookFeed:
             # Handle initial snapshot (list of book objects)
             if isinstance(data, list):
                 for item in data:
-                    asset_id = item.get("asset_id")
-                    if asset_id and asset_id in self.books:
-                        bids = item.get("bids", [])
-                        asks = item.get("asks", [])
-                        self.books[asset_id].apply_snapshot(bids, asks)
+                    if isinstance(item, dict):
+                        asset_id = item.get("asset_id")
+                        if asset_id and asset_id in self.books:
+                            self.books[asset_id].apply_snapshot(item.get("bids", []), item.get("asks", []))
                 return
 
-            # Handle delta price changes
+            # Handle dict book snapshots and delta price changes
             if isinstance(data, dict):
+                if data.get("event_type") == "book" or ("bids" in data and "asks" in data and data.get("asset_id")):
+                    asset_id = data.get("asset_id")
+                    if asset_id and asset_id in self.books:
+                        self.books[asset_id].apply_snapshot(data.get("bids", []), data.get("asks", []))
                 price_changes = data.get("price_changes", [])
                 for chg in price_changes:
                     asset_id = chg.get("asset_id")

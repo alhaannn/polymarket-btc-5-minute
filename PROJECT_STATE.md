@@ -41,13 +41,12 @@ Latest commits on branch `feature/new-5m-strategy`:
 
 ---
 
-## 4. Known Code Gaps to Fix Before Running Backtests
+## 4. Day-1 Backtest & Calibration Readiness (Verified Dec 2)
 
-1. **Wall-Clock `time.time()` Bug in Historical Replay:**
-   - `polybot/filters.py:88`: `check_order_book()` checks `time.time() - book.last_update_ts > 5.0`. If a backtest pauses or doesn't refresh `last_update_ts` with wall clock, valid books fail as stale. Needs optional `current_ts` parameter threaded from `BacktestEngine` / strategy ticks.
-   - `polybot/feeds/health.py:49,82`: `record_tick()` and `get_staleness_sec()` track `time.time()` instead of simulated tick time during backtesting.
-2. **Passing Multi-Feed State Into `BacktestEngine`:**
-   - `polybot/backtest/engine.py:104-125`: currently feeds only Chainlink spot into `strat.on_tick(current_btc_price, ts, books, health)` and does not forward `chainlink_twap` events loaded by `WindowDataLoader` or expose a Binance-lead trigger to strategies.
+All offline replay blockers are now resolved and covered by `tests/test_day1_calibration.py`:
+1. **Simulated Event Clock Fix:** `TokenOrderBook`, `FeedHealthTracker`, `FilterEngine`, and `EdgeStrategy` accept simulated `current_ts` / `now_ts`, plus `dict` `event_type="book"` CLOB snapshots are applied cleanly.
+2. **60s TWAP Settlement & Multi-Feed Support:** `ProbabilityModel.compute_twap_probability()`, `EdgeStrategy` (`use_twap_model`, `prefer_binance_spot`, `reject_adverse_price_drop`, `maker`/`taker` edge logic), `PaperExecutionEngine` post-latency price-drop guard, and `BacktestEngine` isolated `_NullLedger` (never touches `data/paper_ledger.db`) + dynamic maker cancellation.
+3. **Empirical Calibration Tooling:** Run `python -m polybot.backtest.calibrate --data data/raw` to measure Binance–Chainlink basis, fit Platt `(a, b)` on the training split, and compare all 5 Path-A strategies out-of-sample.
 
 ---
 
@@ -59,8 +58,8 @@ Latest commits on branch `feature/new-5m-strategy`:
 | Feeds | `polybot/feeds/rtds.py` | PolyBolt WebSocket client (`price.crypto` + `price.crypto.twap`) + legacy RTDS compatibility |
 | | `polybot/feeds/binance.py`, `clob_ws.py`, `health.py` | Binance trade stream, L2 CLOB orderbook reconstruction (`TokenOrderBook`), feed staleness/divergence |
 | Gamma | `polybot/gamma.py` | Market discovery & resolution (`get_resolution_details` captures `winner`, `priceToBeat`, `finalPrice`) |
-| Strategy | `polybot/strategy.py` | `LegacyStrategy`, `EdgeStrategy` (Brownian + filters), `ReversalStrategy`, `InitialRecoveryTracker` |
-| Math & Risk | `polybot/model.py`, `filters.py`, `risk.py`, `tz.py` | `ProbabilityModel`, `RollingEWMAVol`, `FilterEngine`, `RiskManager` (cooldowns & session limits), IST schedule |
+| Strategy | `polybot/strategy.py` | `LegacyStrategy`, `EdgeStrategy` (Brownian + TWAP + filters), `ReversalStrategy`, `InitialRecoveryTracker` |
+| Math & Risk | `polybot/model.py`, `filters.py`, `risk.py`, `tz.py` | `ProbabilityModel` (`compute_probability` & `compute_twap_probability`), `RollingEWMAVol`, `FilterEngine`, `RiskManager`, IST schedule |
 | Recording | `polybot/recorder.py` | 24/7 JSONL writer (`WindowWriter`), non-blocking Gamma resolution poller, `.tar.gz` archiving |
-| Backtesting | `polybot/backtest/loader.py`, `engine.py`, `sweep.py`, `report.py` | Parses raw/tar windows, replays ticks via `PaperExecutionEngine`, runs grid sweeps with train/test split |
+| Backtesting | `polybot/backtest/loader.py`, `engine.py`, `sweep.py`, `report.py`, `calibrate.py` | Parses raw/tar windows, replays ticks via `PaperExecutionEngine` (`_NullLedger`), fits Platt `(a, b)` & evaluates Path-A hypotheses |
 | Runtime | `polybot/main.py`, `polybot/execution/paper.py`, `live.py` | Async loops, UI state sync, `apply_initial_loss_protection`, execution engines & SQLite ledgers |

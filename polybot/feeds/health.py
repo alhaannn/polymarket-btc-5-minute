@@ -44,9 +44,15 @@ class FeedHealthTracker:
         self.chainlink = FeedState()
         self.binance = FeedState()
 
-    def record_tick(self, feed: str, price: float, timestamp_ms: int) -> Optional[FeedGap]:
+    def record_tick(
+        self,
+        feed: str,
+        price: float,
+        timestamp_ms: int,
+        now_ts: Optional[float] = None,
+    ) -> Optional[FeedGap]:
         """Record an incoming tick and detect gaps."""
-        now = time.time()
+        now = float(now_ts) if now_ts is not None else time.time()
         state = self.chainlink if feed == "chainlink" else self.binance
 
         detected_gap: Optional[FeedGap] = None
@@ -74,16 +80,17 @@ class FeedHealthTracker:
         state.tick_count += 1
         return detected_gap
 
-    def get_staleness_sec(self, feed: str) -> float:
+    def get_staleness_sec(self, feed: str, now_ts: Optional[float] = None) -> float:
         """Returns seconds since the last tick was received locally."""
         state = self.chainlink if feed == "chainlink" else self.binance
         if state.last_received_local_ts is None:
             return float("inf")
-        return max(0.0, time.time() - state.last_received_local_ts)
+        ref_ts = float(now_ts) if now_ts is not None else time.time()
+        return max(0.0, ref_ts - state.last_received_local_ts)
 
-    def is_chainlink_stale(self) -> bool:
+    def is_chainlink_stale(self, now_ts: Optional[float] = None) -> bool:
         """Rule 3.3: If Chainlink feed is stale (> max_staleness_sec), trading must halt."""
-        return self.get_staleness_sec("chainlink") > self.max_staleness_sec
+        return self.get_staleness_sec("chainlink", now_ts=now_ts) > self.max_staleness_sec
 
     def get_divergence(self) -> Tuple[Optional[float], bool]:
         """
@@ -108,11 +115,11 @@ class FeedHealthTracker:
             )
         return div, is_divergent
 
-    def is_healthy(self) -> Tuple[bool, str]:
+    def is_healthy(self, now_ts: Optional[float] = None) -> Tuple[bool, str]:
         """
         Returns (True, 'OK') if safe to trade, or (False, reason) if feed issues exist.
         """
-        cl_age = self.get_staleness_sec("chainlink")
+        cl_age = self.get_staleness_sec("chainlink", now_ts=now_ts)
         if cl_age > self.max_staleness_sec:
             return False, f"Chainlink stale: {cl_age:.2f}s > {self.max_staleness_sec:.2f}s"
 

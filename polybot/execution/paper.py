@@ -156,6 +156,15 @@ class PaperExecutionEngine(ExecutionEngine):
                 )
                 return None
 
+            drop_limit = float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0)
+            if drop_limit > 0 and order.trigger_prob > 0 and (order.trigger_prob - avg_price) > drop_limit + 1e-6:
+                order.status = "REJECTED"
+                order.reject_reason = (
+                    f"adverse drop: fill {avg_price:.3f} < trigger {order.trigger_prob:.3f} - {drop_limit:.3f}"
+                )
+                log.warning("Taker BUY rejected: %s", order.reject_reason)
+                return None
+
             # Hard Price Ceiling enforcement at fill time (Option B safeguard for reversal strategy)
             if getattr(self.config, "strategy_name", "") == "reversal":
                 if order.signal_type == "REVERSAL":

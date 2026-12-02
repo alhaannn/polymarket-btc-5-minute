@@ -174,6 +174,14 @@ class StrategyConfig:
     high_equity_reversal_multiplier: float = 4.0
     high_equity_initial_ratio: float = 0.08
 
+    # Edge / TWAP Calibration & Anti-Adverse-Selection Parameters
+    use_twap_model: bool = False
+    prefer_binance_spot: bool = False
+    platt_a: float = 1.0
+    platt_b: float = 0.0
+    twap_window_sec: float = 60.0
+    reject_adverse_price_drop: float = 0.0
+
     @classmethod
     def from_env(cls) -> StrategyConfig:
         return cls(
@@ -241,6 +249,12 @@ class StrategyConfig:
             max_reversal_stake_usd=_get_env_val("MAX_REVERSAL_STAKE_USD", 75.0, float),
             high_equity_reversal_multiplier=_get_env_val("HIGH_EQUITY_REVERSAL_MULTIPLIER", 4.0, float),
             high_equity_initial_ratio=_get_env_val("HIGH_EQUITY_INITIAL_RATIO", 0.08, float),
+            use_twap_model=_get_env_val("USE_TWAP_MODEL", False, bool),
+            prefer_binance_spot=_get_env_val("PREFER_BINANCE_SPOT", False, bool),
+            platt_a=_get_env_val("PLATT_A", 1.0, float),
+            platt_b=_get_env_val("PLATT_B", 0.0, float),
+            twap_window_sec=_get_env_val("TWAP_WINDOW_SEC", 60.0, float),
+            reject_adverse_price_drop=_get_env_val("REJECT_ADVERSE_PRICE_DROP", 0.0, float),
         )
 
 

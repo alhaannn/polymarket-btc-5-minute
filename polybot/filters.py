@@ -80,12 +80,18 @@ class FilterEngine:
             return f"Vol spike: short/long ratio {vol_spike_ratio:.2f} > {self.config.vol_spike_ratio_max:.2f}"
         return None
 
-    def check_order_book(self, book: Optional[TokenOrderBook], stake_usd: float) -> Tuple[Optional[str], Optional[Tuple[float, float, float]]]:
+    def check_order_book(
+        self,
+        book: Optional[TokenOrderBook],
+        stake_usd: float,
+        current_ts: Optional[float] = None,
+    ) -> Tuple[Optional[str], Optional[Tuple[float, float, float]]]:
         if book is None:
             return "Order book not initialized", None
 
         # Check staleness
-        book_age = time.time() - book.last_update_ts if book.last_update_ts > 0 else float("inf")
+        ref_ts = float(current_ts) if current_ts is not None else time.time()
+        book_age = ref_ts - book.last_update_ts if book.last_update_ts > 0 else float("inf")
         if book_age > 5.0:
             return f"Order book stale: {book_age:.1f}s > 5.0s", None
 
@@ -108,10 +114,14 @@ class FilterEngine:
 
         return None, fill
 
-    def check_feed_health(self, health: Optional[FeedHealthTracker]) -> Optional[str]:
+    def check_feed_health(
+        self,
+        health: Optional[FeedHealthTracker],
+        current_ts: Optional[float] = None,
+    ) -> Optional[str]:
         if health is None:
             return None
-        is_healthy, reason = health.is_healthy()
+        is_healthy, reason = health.is_healthy(now_ts=current_ts)
         if not is_healthy:
             return f"Feed unhealthy: {reason}"
         return None
@@ -125,6 +135,7 @@ class FilterEngine:
         book: Optional[TokenOrderBook],
         stake_usd: float,
         health: Optional[FeedHealthTracker],
+        current_ts: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
@@ -145,12 +156,12 @@ class FilterEngine:
             res.add_failure(f_vol)
 
         # 4. Feed health
-        f_feed = self.check_feed_health(health)
+        f_feed = self.check_feed_health(health, current_ts=current_ts)
         if f_feed:
             res.add_failure(f_feed)
 
         # 5. Order book liquidity & depth
-        f_book, fill = self.check_order_book(book, stake_usd)
+        f_book, fill = self.check_order_book(book, stake_usd, current_ts=current_ts)
         if f_book:
             res.add_failure(f_book)
 
