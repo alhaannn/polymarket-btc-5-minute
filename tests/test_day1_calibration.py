@@ -3,9 +3,9 @@ from dataclasses import replace
 from pathlib import Path
 import pytest
 
-from polybot.backtest.calibrate import evaluate_path_a, format_report
+from polybot.backtest.calibrate import evaluate_path_a, evaluate_path_a_from_loader, format_report
 from polybot.backtest.engine import BacktestEngine
-from polybot.backtest.loader import BacktestEvent, WindowData
+from polybot.backtest.loader import BacktestEvent, WindowData, WindowDataLoader
 from polybot.backtest.sweep import ParameterSweeper
 from polybot.config import PolybotConfig, StrategyConfig
 from polybot.execution.base import Order
@@ -171,3 +171,35 @@ def test_adverse_price_drop_guard_and_sweeper_isolation(tmp_path: Path):
     assert cal_res["valid_windows"] == 10
     assert len(cal_res["hypotheses"]) == 5
     assert "PATH-A CALIBRATION" in rep
+
+    # Streaming loader path check on directory archives
+    raw_dir = tmp_path / "raw_stream"
+    raw_dir.mkdir()
+    for idx in range(4):
+        ws = 1700100000 + idx * 300
+        wdir = raw_dir / str(ws)
+        wdir.mkdir()
+        (wdir / "metadata.json").write_text(
+            json.dumps({"slug": f"btc-updown-5m-{ws}", "window_start": ws, "tokens": {"Up": "u1", "Down": "d1"}}),
+            encoding="utf-8",
+        )
+        (wdir / "resolution.json").write_text(
+            json.dumps({"winner": "Up", "priceToBeat": 60000.0, "finalPrice": 60040.0}),
+            encoding="utf-8",
+        )
+        (wdir / "chainlink.jsonl").write_text(
+            "\n".join([
+                json.dumps({"timestamp_ms": (ws + t) * 1000, "feed": "chainlink", "price": 60000.0 + t * 0.2})
+                for t in range(10, 290, 20)
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        (wdir / "market.jsonl").write_text(
+            json.dumps({"received_at_ms": (ws + 1) * 1000, "raw": {"event_type": "book", "asset_id": "u1", "bids": [{"price": "0.78", "size": "100"}], "asks": [{"price": "0.80", "size": "100"}]}}) + "\n",
+            encoding="utf-8",
+        )
+    loader = WindowDataLoader(raw_dir)
+    paths = loader.discover_windows()
+    stream_res = evaluate_path_a_from_loader(loader, paths, train_ratio=0.75)
+    assert stream_res["valid_windows"] == 4
+    assert len(stream_res["hypotheses"]) == 5

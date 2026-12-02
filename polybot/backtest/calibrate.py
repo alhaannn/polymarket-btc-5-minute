@@ -8,8 +8,9 @@ from __future__ import annotations
 import argparse
 import math
 from dataclasses import dataclass, replace
+import gc
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from polybot.backtest.engine import BacktestEngine
 from polybot.backtest.loader import WindowData, WindowDataLoader
@@ -84,7 +85,7 @@ def log_loss(probs: List[float], outcomes: List[int]) -> float:
 
 
 def extract_calibration_samples(
-    windows: List[WindowData],
+    windows: Iterable[WindowData],
     sample_elapsed_secs: Tuple[float, ...] = (180.0, 210.0, 240.0, 260.0, 275.0),
 ) -> Tuple[List[CalibrationSample], List[float]]:
     """Extracts point-in-time Spot & 60s-TWAP model samples plus Binance-Chainlink gaps."""
@@ -239,45 +240,128 @@ def build_hypothesis_configs(platt_a: float = 1.0, platt_b: float = 0.0) -> List
 
 
 def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dict[str, Any]:
-    """Runs empirical calibration + chronological train/test hypothesis evaluation."""
+    """Runs empirical calibration + chronological train/test hypothesis evaluation from in-memory windows."""
     valid = [w for w in windows if w.winner and w.strike_price_K > 0]
     split_idx = max(1, int(len(valid) * train_ratio))
     train_wins = valid[:split_idx]
     test_wins = valid[split_idx:] if split_idx < len(valid) else []
+    return _evaluate_streams(
+        discovered_count=len(windows),
+        valid_count=len(valid),
+        train_iter=train_wins,
+        test_iter=test_wins,
+        train_count=len(train_wins),
+        test_count=len(test_wins),
+    )
 
-    train_samples, train_gaps = extract_calibration_samples(train_wins)
-    test_samples, test_gaps = extract_calibration_samples(test_wins)
 
-    twap_probs = [s.p_twap_raw for s in train_samples]
-    twap_outs = [s.outcome for s in train_samples]
-    platt_a, platt_b = fit_platt_scaling(twap_probs, twap_outs)
+def evaluate_path_a_from_loader(loader: WindowDataLoader, paths: List[Path], train_ratio: float = 0.70) -> Dict[str, Any]:
+    """Memory-safe O(1)-RAM streaming evaluator releasing each window before loading the next."""
+    valid_paths = [p for p in paths if loader.has_valid_metadata(p)]
+
+    split_idx = max(1, int(len(valid_paths) * train_ratio)) if valid_paths else 0
+    tr_paths = valid_paths[:split_idx]
+    te_paths = valid_paths[split_idx:] if split_idx < len(valid_paths) else []
+
+    train_samples: List[CalibrationSample] = []
+    train_gaps: List[float] = []
+    for p in tr_paths:
+        w = loader.load_window(p)
+        if w is not None and w.winner and w.strike_price_K > 0:
+            s_list, g_list = extract_calibration_samples([w])
+            train_samples.extend(s_list)
+            train_gaps.extend(g_list)
+        del w
+        gc.collect()
+
+    platt_a, platt_b = fit_platt_scaling([s.p_twap_raw for s in train_samples], [s.outcome for s in train_samples])
     cal_model = ProbabilityModel(platt_a=platt_a, platt_b=platt_b)
 
+    hyps = build_hypothesis_configs(platt_a=platt_a, platt_b=platt_b)
+    train_engines = [
+        (BacktestEngine(PolybotConfig(strategy=scfg)), ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg))
+        for _, scfg in hyps
+    ]
+    test_engines = [
+        (BacktestEngine(PolybotConfig(strategy=scfg)), ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg))
+        for _, scfg in hyps
+    ]
+    train_trades_map: List[List[Any]] = [[] for _ in hyps]
+    test_trades_map: List[List[Any]] = [[] for _ in hyps]
+
+    for p in tr_paths:
+        w = loader.load_window(p)
+        if w is not None and w.winner and w.strike_price_K > 0:
+            for i, (eng, strat) in enumerate(train_engines):
+                train_trades_map[i].extend(eng.run([w], strategy=strat))
+        del w
+        gc.collect()
+
+    test_samples: List[CalibrationSample] = []
+    test_gaps: List[float] = []
+    for p in te_paths:
+        w = loader.load_window(p)
+        if w is not None and w.winner and w.strike_price_K > 0:
+            s_list, g_list = extract_calibration_samples([w])
+            test_samples.extend(s_list)
+            test_gaps.extend(g_list)
+            for i, (eng, strat) in enumerate(test_engines):
+                test_trades_map[i].extend(eng.run([w], strategy=strat))
+        del w
+        gc.collect()
+
+    return _finalize_evaluation_report(
+        discovered_count=len(paths),
+        valid_count=len(valid_paths),
+        train_count=len(tr_paths),
+        test_count=len(te_paths),
+        train_samples=train_samples,
+        test_samples=test_samples,
+        all_gaps=train_gaps + test_gaps,
+        platt_a=platt_a,
+        platt_b=platt_b,
+        cal_model=cal_model,
+        hyps=hyps,
+        train_trades_map=train_trades_map,
+        test_trades_map=test_trades_map,
+    )
+
+
+def _finalize_evaluation_report(
+    *,
+    discovered_count: int,
+    valid_count: int,
+    train_count: int,
+    test_count: int,
+    train_samples: List[CalibrationSample],
+    test_samples: List[CalibrationSample],
+    all_gaps: List[float],
+    platt_a: float,
+    platt_b: float,
+    cal_model: ProbabilityModel,
+    hyps: List[Tuple[str, StrategyConfig]],
+    train_trades_map: List[List[Any]],
+    test_trades_map: List[List[Any]],
+) -> Dict[str, Any]:
     test_spot_probs = [s.p_spot_raw for s in test_samples]
     test_twap_probs = [s.p_twap_raw for s in test_samples]
     test_cal_probs = [cal_model._calibrate(p) for p in test_twap_probs]
     test_outs = [s.outcome for s in test_samples]
 
-    outcomes: List[HypothesisOutcome] = []
-    for name, scfg in build_hypothesis_configs(platt_a=platt_a, platt_b=platt_b):
-        cfg = PolybotConfig(strategy=scfg)
-        strat_tr = ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg)
-        tr_trades = BacktestEngine(cfg).run(train_wins, strategy=strat_tr)
-        tr_sum = BacktestReporter.compute_summary(tr_trades)
-
-        strat_te = ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg)
-        te_trades = BacktestEngine(cfg).run(test_wins, strategy=strat_te) if test_wins else []
-        te_sum = BacktestReporter.compute_summary(te_trades)
-        outcomes.append(HypothesisOutcome(name=name, train_summary=tr_sum, test_summary=te_sum))
-
-    all_gaps = train_gaps + test_gaps
+    outcomes = [
+        HypothesisOutcome(
+            name=hyps[i][0],
+            train_summary=BacktestReporter.compute_summary(train_trades_map[i]),
+            test_summary=BacktestReporter.compute_summary(test_trades_map[i]),
+        )
+        for i in range(len(hyps))
+    ]
     mean_gap = (sum(all_gaps) / len(all_gaps)) if all_gaps else 0.0
-
     return {
-        "discovered_windows": len(windows),
-        "valid_windows": len(valid),
-        "train_windows": len(train_wins),
-        "test_windows": len(test_wins),
+        "discovered_windows": discovered_count,
+        "valid_windows": valid_count,
+        "train_windows": train_count,
+        "test_windows": test_count,
         "train_samples": len(train_samples),
         "test_samples": len(test_samples),
         "mean_binance_cl_gap_usd": round(mean_gap, 2),
@@ -290,6 +374,51 @@ def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dic
         "oos_cal_logloss": log_loss(test_cal_probs, test_outs) if test_samples else None,
         "hypotheses": outcomes,
     }
+
+
+def _evaluate_streams(
+    *,
+    discovered_count: int,
+    valid_count: int,
+    train_iter: Iterable[WindowData],
+    test_iter: Iterable[WindowData],
+    train_count: int,
+    test_count: int,
+) -> Dict[str, Any]:
+    train_list = list(train_iter)
+    test_list = list(test_iter)
+
+    train_samples, train_gaps = extract_calibration_samples(train_list)
+    test_samples, test_gaps = extract_calibration_samples(test_list)
+
+    platt_a, platt_b = fit_platt_scaling([s.p_twap_raw for s in train_samples], [s.outcome for s in train_samples])
+    cal_model = ProbabilityModel(platt_a=platt_a, platt_b=platt_b)
+
+    hyps = build_hypothesis_configs(platt_a=platt_a, platt_b=platt_b)
+    train_trades_map: List[List[Any]] = []
+    test_trades_map: List[List[Any]] = []
+    for _, scfg in hyps:
+        cfg = PolybotConfig(strategy=scfg)
+        s_tr = ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg)
+        train_trades_map.append(BacktestEngine(cfg).run(train_list, strategy=s_tr))
+        s_te = ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg)
+        test_trades_map.append(BacktestEngine(cfg).run(test_list, strategy=s_te) if test_list else [])
+
+    return _finalize_evaluation_report(
+        discovered_count=discovered_count,
+        valid_count=valid_count,
+        train_count=train_count,
+        test_count=test_count,
+        train_samples=train_samples,
+        test_samples=test_samples,
+        all_gaps=train_gaps + test_gaps,
+        platt_a=platt_a,
+        platt_b=platt_b,
+        cal_model=cal_model,
+        hyps=hyps,
+        train_trades_map=train_trades_map,
+        test_trades_map=test_trades_map,
+    )
 
 
 def format_report(res: Dict[str, Any]) -> str:
@@ -336,8 +465,7 @@ def main() -> None:
 
     loader = WindowDataLoader(args.data)
     paths = loader.discover_windows()
-    windows = [w for w in (loader.load_window(p) for p in paths) if w is not None]
-    res = evaluate_path_a(windows, train_ratio=args.train_ratio)
+    res = evaluate_path_a_from_loader(loader, paths, train_ratio=args.train_ratio)
     print(format_report(res))
 
 

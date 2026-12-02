@@ -57,6 +57,81 @@ class WindowDataLoader:
         entries.sort(key=lambda x: x[0])
         return [p for _, p in entries]
 
+    @staticmethod
+    def _compact_market_raw(raw: Any) -> Any:
+        """Retains only orderbook snapshot/delta fields required by BacktestEngine to keep RAM minimal."""
+        if isinstance(raw, list):
+            items = [
+                {
+                    "asset_id": item["asset_id"],
+                    "bids": item.get("bids", []),
+                    "asks": item.get("asks", []),
+                }
+                for item in raw
+                if isinstance(item, dict) and item.get("asset_id")
+            ]
+            return items if items else None
+        if isinstance(raw, dict):
+            if raw.get("event_type") == "book" or ("bids" in raw and "asks" in raw and raw.get("asset_id")):
+                return {
+                    "event_type": "book",
+                    "asset_id": raw["asset_id"],
+                    "bids": raw.get("bids", []),
+                    "asks": raw.get("asks", []),
+                }
+            chgs = raw.get("price_changes")
+            if chgs:
+                compact_chgs = [
+                    {
+                        "asset_id": c["asset_id"],
+                        "price": c["price"],
+                        "size": c["size"],
+                        "side": c.get("side", ""),
+                    }
+                    for c in chgs
+                    if isinstance(c, dict) and c.get("asset_id")
+                ]
+                if compact_chgs:
+                    return {"price_changes": compact_chgs}
+        return None
+
+    def has_valid_metadata(self, path: Path) -> bool:
+        """Lightweight metadata/resolution check (reads only JSON metadata without parsing tick streams)."""
+        try:
+            meta, res = {}, {}
+            if path.is_dir():
+                mf, rf = path / "metadata.json", path / "resolution.json"
+                if mf.exists():
+                    meta = json.loads(mf.read_text(encoding="utf-8"))
+                if rf.exists():
+                    res = json.loads(rf.read_text(encoding="utf-8"))
+            elif path.is_file() and path.name.endswith(".tar.gz"):
+                with tarfile.open(path, "r:gz") as tar:
+                    for m in tar.getmembers():
+                        if m.name.endswith("metadata.json"):
+                            f = tar.extractfile(m)
+                            if f:
+                                meta = json.load(f)
+                        elif m.name.endswith("resolution.json"):
+                            f = tar.extractfile(m)
+                            if f:
+                                res = json.load(f)
+            else:
+                return False
+            if not res.get("winner"):
+                return False
+            k_val = float(res.get("priceToBeat") or meta.get("K") or 0.0)
+            if k_val > 0:
+                return True
+            # Fallback: allow if chainlink stream exists (for windows recorded without K metadata)
+            if path.is_dir():
+                cf = path / "chainlink.jsonl"
+                return cf.exists() and cf.stat().st_size > 0
+            with tarfile.open(path, "r:gz") as tar:
+                return any(m.name.endswith("chainlink.jsonl") and m.size > 0 for m in tar.getmembers())
+        except Exception:
+            return False
+
     def load_window(self, path: Path) -> Optional[WindowData]:
         """Loads a single window from an uncompressed directory or .tar.gz archive."""
         if path.is_dir():
@@ -113,7 +188,7 @@ class WindowDataLoader:
                         events.append(BacktestEvent(
                             timestamp_sec=ts_ms / 1000.0,
                             event_type=ev_type,
-                            payload={"price": price, "raw": data},
+                            payload={"price": price},
                         ))
                     except Exception:
                         continue
@@ -132,7 +207,7 @@ class WindowDataLoader:
                         events.append(BacktestEvent(
                             timestamp_sec=ts_ms / 1000.0,
                             event_type="binance",
-                            payload={"price": price, "raw": data},
+                            payload={"price": price},
                         ))
                     except Exception:
                         continue
@@ -146,12 +221,15 @@ class WindowDataLoader:
                         continue
                     try:
                         data = json.loads(line)
-                        raw = data.get("raw", data)
+                        raw = self._compact_market_raw(data.get("raw", data))
+                        if raw is None:
+                            continue
+                        orig_raw = data.get("raw", data)
                         ts_val = None
-                        if isinstance(raw, list) and raw and isinstance(raw[0], dict):
-                            ts_val = raw[0].get("timestamp")
-                        elif isinstance(raw, dict):
-                            ts_val = raw.get("timestamp")
+                        if isinstance(orig_raw, list) and orig_raw and isinstance(orig_raw[0], dict):
+                            ts_val = orig_raw[0].get("timestamp")
+                        elif isinstance(orig_raw, dict):
+                            ts_val = orig_raw.get("timestamp")
                         ts_ms = int(data.get("received_at_ms") or ts_val or (window_start * 1000))
                         events.append(BacktestEvent(
                             timestamp_sec=ts_ms / 1000.0,
@@ -216,7 +294,7 @@ class WindowDataLoader:
                                 if ev_type == "chainlink" and price > 0 and first_cl_price is None:
                                     first_cl_price = price
                                 ts = int(d.get("timestamp_ms") or d.get("received_at_ms") or 0)
-                                events.append(BacktestEvent(ts / 1000.0, ev_type, {"price": price, "raw": d}))
+                                events.append(BacktestEvent(ts / 1000.0, ev_type, {"price": price}))
                     elif member.name.endswith("binance.jsonl"):
                         f = tar.extractfile(member)
                         if f:
@@ -227,7 +305,7 @@ class WindowDataLoader:
                                 d = json.loads(line_str)
                                 price = float(d.get("price") or d.get("p") or 0.0)
                                 ts = int(d.get("timestamp_ms") or d.get("received_at_ms") or d.get("T") or 0)
-                                events.append(BacktestEvent(ts / 1000.0, "binance", {"price": price, "raw": d}))
+                                events.append(BacktestEvent(ts / 1000.0, "binance", {"price": price}))
                     elif member.name.endswith("market.jsonl"):
                         f = tar.extractfile(member)
                         if f:
@@ -236,12 +314,15 @@ class WindowDataLoader:
                                 if not line_str:
                                     continue
                                 d = json.loads(line_str)
-                                raw = d.get("raw", d)
+                                orig_raw = d.get("raw", d)
+                                raw = self._compact_market_raw(orig_raw)
+                                if raw is None:
+                                    continue
                                 ts_val = None
-                                if isinstance(raw, list) and raw and isinstance(raw[0], dict):
-                                    ts_val = raw[0].get("timestamp")
-                                elif isinstance(raw, dict):
-                                    ts_val = raw.get("timestamp")
+                                if isinstance(orig_raw, list) and orig_raw and isinstance(orig_raw[0], dict):
+                                    ts_val = orig_raw[0].get("timestamp")
+                                elif isinstance(orig_raw, dict):
+                                    ts_val = orig_raw.get("timestamp")
                                 ts = int(d.get("received_at_ms") or ts_val or (window_start * 1000))
                                 events.append(BacktestEvent(ts / 1000.0, "market", {"raw": raw}))
 
