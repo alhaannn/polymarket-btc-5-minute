@@ -88,3 +88,66 @@ def test_clob_ws_message_processing():
     }
     feed._process_message(json.dumps(delta))
     assert up_book.best_bid() == 0.50
+
+
+def test_polybolt_spot_and_twap_processing():
+    spot_ticks = []
+    twap_ticks = []
+    feed = RTDSFeed(
+        ws_url="wss://ws-live-v2.polymarket.com/ws",
+        on_tick=lambda t: spot_ticks.append(t),
+        on_twap_tick=lambda t: twap_ticks.append(t),
+    )
+
+    snapshot_msg = {
+        "v": 1,
+        "channel": "price.crypto",
+        "seq": 1,
+        "ts": 1796232773000,
+        "snapshot": True,
+        "payload": {
+            "data": [
+                {"full_accuracy_value": "59466.10", "timestamp": 1796232655000, "value": 59466.1},
+                {"full_accuracy_value": "59466.45", "timestamp": 1796232656000, "value": 59466.45},
+            ]
+        },
+    }
+    delta_spot = {
+        "v": 1,
+        "channel": "price.crypto",
+        "seq": 2,
+        "ts": 1796232774000,
+        "payload": {
+            "full_accuracy_value": "59497.6162",
+            "source": "chainlink",
+            "symbol": "btcusd",
+            "timestamp": 1796232774000,
+            "value": 59497.6162,
+        },
+    }
+    delta_twap = {
+        "v": 1,
+        "channel": "price.crypto.twap",
+        "seq": 2,
+        "ts": 1796232774000,
+        "payload": {
+            "full_accuracy_value": "59485.0719",
+            "source": "chainlink",
+            "symbol": "btcusd",
+            "timestamp": 1796232774000,
+            "value": 59485.0719,
+            "window_seconds": 60,
+        },
+    }
+
+    feed._process_message(json.dumps(snapshot_msg))
+    feed._process_message(json.dumps(delta_spot))
+    feed._process_message(json.dumps(delta_twap))
+
+    assert len(spot_ticks) == 2
+    assert spot_ticks[0]["price"] == 59466.45
+    assert spot_ticks[1]["feed"] == "chainlink"
+    assert spot_ticks[1]["price"] == 59497.6162
+    assert len(twap_ticks) == 1
+    assert twap_ticks[0]["feed"] == "chainlink_twap"
+    assert twap_ticks[0]["price"] == 59485.0719

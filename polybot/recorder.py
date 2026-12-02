@@ -141,6 +141,8 @@ class MarketRecorder:
             ws_url=self.config.feeds.rtds_ws_url,
             ping_interval_sec=self.config.feeds.rtds_ping_interval_sec,
             on_tick=self._on_chainlink_tick,
+            on_twap_tick=self._on_chainlink_twap_tick,
+            clob_rest_url=self.config.feeds.clob_rest_url,
         )
         self.binance_feed = BinanceFeed(
             ws_url=self.config.feeds.binance_ws_url,
@@ -180,6 +182,10 @@ class MarketRecorder:
                 self.current_metadata["K"] = price
                 self.current_writer.write_metadata(self.current_metadata)
 
+        if self.current_writer:
+            self.current_writer.write_chainlink(tick)
+
+    def _on_chainlink_twap_tick(self, tick: Dict[str, Any]) -> None:
         if self.current_writer:
             self.current_writer.write_chainlink(tick)
 
@@ -331,16 +337,22 @@ class MarketRecorder:
             item["check_count"] = int(item.get("check_count", 0)) + 1
             winner = await asyncio.to_thread(self.client.get_winner, slug)
             if winner:
-                log.info("Resolved %s -> Winner: %s", slug, winner)
+                details = self.client.get_last_resolution_details(slug) if hasattr(self.client, "get_last_resolution_details") else {}
+                log.info("Resolved %s -> Winner: %s (priceToBeat=%s, finalPrice=%s)", slug, winner, details.get("priceToBeat"), details.get("finalPrice"))
                 wdir = Path(item["window_dir"])
                 if wdir.exists():
                     res_path = wdir / "resolution.json"
+                    res_payload = {
+                        "slug": slug,
+                        "winner": winner,
+                        "resolved_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    }
+                    if details.get("priceToBeat") is not None:
+                        res_payload["priceToBeat"] = details["priceToBeat"]
+                    if details.get("finalPrice") is not None:
+                        res_payload["finalPrice"] = details["finalPrice"]
                     with open(res_path, "w", encoding="utf-8") as f:
-                        json.dump({
-                            "slug": slug,
-                            "winner": winner,
-                            "resolved_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        }, f, indent=2)
+                        json.dump(res_payload, f, indent=2)
                 self._pending_resolutions.remove(item)
                 # Rotate and compress
                 self._rotate_and_compress()

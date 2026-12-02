@@ -106,12 +106,13 @@ class WindowDataLoader:
                         if data.get("event_type") == "gap":
                             continue
                         price = float(data.get("price") or data.get("value") or 0.0)
-                        if price > 0 and first_cl_price is None:
+                        ev_type = "chainlink_twap" if data.get("feed") == "chainlink_twap" else "chainlink"
+                        if ev_type == "chainlink" and price > 0 and first_cl_price is None:
                             first_cl_price = price
                         ts_ms = int(data.get("timestamp_ms") or data.get("received_at_ms") or data.get("timestamp") or 0)
                         events.append(BacktestEvent(
                             timestamp_sec=ts_ms / 1000.0,
-                            event_type="chainlink",
+                            event_type=ev_type,
                             payload={"price": price, "raw": data},
                         ))
                     except Exception:
@@ -161,7 +162,7 @@ class WindowDataLoader:
                         continue
 
         events.sort(key=lambda e: e.timestamp_sec)
-        k_val = float(metadata.get("K") or first_cl_price or 0.0)
+        k_val = float(resolution.get("priceToBeat") or metadata.get("K") or first_cl_price or 0.0)
 
         return WindowData(
             slug=slug,
@@ -208,11 +209,14 @@ class WindowDataLoader:
                                 if not line_str:
                                     continue
                                 d = json.loads(line_str)
+                                if d.get("event_type") == "gap":
+                                    continue
                                 price = float(d.get("price") or d.get("value") or 0.0)
-                                if price > 0 and first_cl_price is None:
+                                ev_type = "chainlink_twap" if d.get("feed") == "chainlink_twap" else "chainlink"
+                                if ev_type == "chainlink" and price > 0 and first_cl_price is None:
                                     first_cl_price = price
                                 ts = int(d.get("timestamp_ms") or d.get("received_at_ms") or 0)
-                                events.append(BacktestEvent(ts / 1000.0, "chainlink", {"price": price, "raw": d}))
+                                events.append(BacktestEvent(ts / 1000.0, ev_type, {"price": price, "raw": d}))
                     elif member.name.endswith("binance.jsonl"):
                         f = tar.extractfile(member)
                         if f:
@@ -242,7 +246,7 @@ class WindowDataLoader:
                                 events.append(BacktestEvent(ts / 1000.0, "market", {"raw": raw}))
 
                 events.sort(key=lambda e: e.timestamp_sec)
-                k_val = float(meta_data.get("K") or first_cl_price or 0.0)
+                k_val = float(res_data.get("priceToBeat") or meta_data.get("K") or first_cl_price or 0.0)
 
                 return WindowData(
                     slug=slug,

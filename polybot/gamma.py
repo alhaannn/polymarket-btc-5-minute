@@ -145,28 +145,48 @@ class PolymarketClient:
             log.warning("Failed to fetch order book for token %s: %s", token_id, e)
             return {"bids": [], "asks": []}
 
-    def get_winner(self, slug: str) -> Optional[str]:
+    def get_resolution_details(self, slug: str) -> Dict[str, Any]:
         """
-        Check outcome prices for resolution:
-        Returns 'Up', 'Down', or None if unresolved.
+        Check outcome prices and Chainlink priceToBeat/finalPrice metadata for resolution.
+        Returns {'winner': Optional[str], 'priceToBeat': Optional[float], 'finalPrice': Optional[float]}.
         """
+        out: Dict[str, Any] = {"winner": None, "priceToBeat": None, "finalPrice": None}
         try:
             ev = self.get_event(slug)
             if not ev or not ev.get("markets"):
-                return None
+                return out
+            meta = ev.get("eventMetadata")
+            if isinstance(meta, dict):
+                if meta.get("priceToBeat") is not None:
+                    out["priceToBeat"] = float(meta["priceToBeat"])
+                if meta.get("finalPrice") is not None:
+                    out["finalPrice"] = float(meta["finalPrice"])
+
             m = ev["markets"][0]
             prices_raw = m.get("outcomePrices")
             outcomes_raw = m.get("outcomes")
             if not prices_raw or not outcomes_raw:
-                return None
+                return out
 
             prices = json.loads(prices_raw) if isinstance(prices_raw, str) else prices_raw
             outcomes = json.loads(outcomes_raw) if isinstance(outcomes_raw, str) else outcomes_raw
 
             float_prices = [float(p) for p in prices]
             if len(float_prices) >= 2 and max(float_prices) >= 0.99 and min(float_prices) <= 0.01:
-                return outcomes[float_prices.index(max(float_prices))]
-            return None
+                out["winner"] = outcomes[float_prices.index(max(float_prices))]
         except Exception as e:
             log.debug("Resolution check error for %s: %s", slug, e)
-            return None
+        self._last_resolution_details = {**(getattr(self, "_last_resolution_details", {}) or {}), slug: out}
+        return out
+
+    def get_last_resolution_details(self, slug: str) -> Dict[str, Any]:
+        """Returns cached resolution details populated by the most recent get_winner call for slug."""
+        cache = getattr(self, "_last_resolution_details", None) or {}
+        return cache.get(slug, {})
+
+    def get_winner(self, slug: str) -> Optional[str]:
+        """
+        Check outcome prices for resolution:
+        Returns 'Up', 'Down', or None if unresolved.
+        """
+        return self.get_resolution_details(slug)["winner"]

@@ -47,7 +47,7 @@ def _get_opt_float(key: str) -> Optional[float]:
 
 @dataclass
 class FeedsConfig:
-    rtds_ws_url: str = "wss://ws-live-data.polymarket.com"
+    rtds_ws_url: str = "wss://ws-live-v2.polymarket.com/ws"
     binance_ws_url: str = "wss://stream.binance.com:9443/ws/btcusdt@trade"
     clob_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
     clob_rest_url: str = "https://clob.polymarket.com"
@@ -61,7 +61,7 @@ class FeedsConfig:
     @classmethod
     def from_env(cls) -> FeedsConfig:
         return cls(
-            rtds_ws_url=os.getenv("RTDS_WS_URL", "wss://ws-live-data.polymarket.com"),
+            rtds_ws_url=os.getenv("RTDS_WS_URL", "wss://ws-live-v2.polymarket.com/ws"),
             binance_ws_url=os.getenv("BINANCE_WS_URL", "wss://stream.binance.com:9443/ws/btcusdt@trade"),
             clob_ws_url=os.getenv("CLOB_WS_URL", "wss://ws-subscriptions-clob.polymarket.com/ws/market"),
             clob_rest_url=os.getenv("CLOB_REST_URL", "https://clob.polymarket.com"),
