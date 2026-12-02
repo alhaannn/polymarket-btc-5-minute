@@ -1,0 +1,65 @@
+# Strategy Forensic Audit & 3-Day Path A Profitability Plan
+
+## 1. Empirical Baseline: Why Prior Rules Lost (`327` Settled Trades)
+
+Auditing all persisted EC2 trades through `2026-12-02 22:35 IST` explains why every parameter variation (`0.88` vs `0.89`, `2/8` `4x`, prime hours, `1h`/`4h` cooldowns) still finished negative:
+
+| Dataset | Settled | Wins / Losses | Win Rate | Avg Entry Price (BE WR) | Net PnL |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `live_ledger.db` (all) | `91` | `82W / 9L` | `90.11%` | `0.898` (`89.82%`) | `-$17.35` *(1 `$23` reversal lost `-$23`)* |
+| `paper_ledger.db` (all) | `124` | `106W / 18L` | `85.48%` | `0.894` (`89.45%`) | `-$23.98` |
+| `paper1_ledger.db` (all) | `112` | `92W / 20L` | `82.14%` | `0.893` (`89.28%`) | `-$45.33` |
+| **Combined `INITIAL` (unique `(window, side)`)** | **`285`** | **`248W / 37L`** | **`87.02%`** | **`0.896` (`89.57%`)** | **`-$7.92` on flat `$1` (`-2.78%` ROI)** |
+
+### Key Structural Findings From Those `285` Unique Windows
+1. **Negative Mathematical EV on Blind `0.89–0.91` Asks:**
+   `ReversalStrategy` only checks `180s <= elapsed < 210s` and `initial_prob_min <= best_ask <= initial_prob_max` (`0.89–0.91`). It ignores BTC lead (`|spot - K|`), volatility (`sigma`), adverse drift, and settlement TWAP. Paying `0.896` for an event realizing `87.02%` wins loses `~2.8¢` per dollar before variance.
+2. **Martingale Amplifies Variance Without Creating Edge:**
+   In `paper` since the `$50` reset (`70` trades, `88.57%` WR vs `89.58%` BE): `1x` (`$2`) trades netted `+$0.38`, `4x` (`$8`) trades netted `-$8.28`, total `-$7.90` — whereas flat `$2` across all `70` trades would have been `-$1.69`. Wait cooldowns (`1h`/`4h`) and sizing multipliers (`2x`/`4x`) cannot convert negative-EV entries into `+EV`.
+3. **Adverse Selection & Spread Leaks (`-13.7%` to `-18.7%` ROI):**
+   - **Fill-drop adverse selection (`avg_price < trigger_prob - 0.005`, `n=29`):** **`75.9%` WR** vs `87.9%` BE $\rightarrow$ **`-13.70%` ROI** (the ask dropped during the 400ms latency window because BTC was actively reversing).
+   - **Wide low-mid books (`implied_mid < 0.875`, `n=18`):** **`72.2%` WR** vs `88.7%` BE $\rightarrow$ **`-18.70%` ROI**.
+   - **Tight ceiling (`implied_mid >= 0.905`, `n=38`):** **`84.2%` WR** vs `90.9%` BE $\rightarrow$ **`-7.40%` ROI**.
+
+---
+
+## 2. The Positive-EV Formula & What We Will Test on Real Archives
+
+Any replacement strategy must satisfy on **flat `$1` stakes**:
+
+$$\text{EV} = \frac{P_{\text{true}}}{\text{FillPrice}} - 1 - \text{FeeRate} > +0.02\text{ (+2\% ROI min)}$$
+
+Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance + CLOB dataset:
+
+1. **60s TWAP Settlement Physics (`220s–285s` Late Window):**
+   Since Polymarket resolves using the `[240s, 300s]` Chainlink 60s TWAP against `priceToBeat`, by `t = 255s–280s` a substantial share of `finalPrice` is already locked in. Model exact remaining-TWAP win probability $P_{\text{twap}}$ and test late-window entries where CLOB asks underprice TWAP certainty.
+2. **Binance Spot Lead vs. PolyBolt/CLOB Repricing Lag (`0.65–0.85` Band):**
+   Measure millisecond-level lead-lag between `binance.jsonl`, `chainlink.jsonl`, and `market.jsonl`. Test whether fast breakouts (`z_score >= threshold`, `vol_spike_ratio` normal, `adverse_drift` clear) create transient `+4%` to `+10%` edge in the `0.65–0.85` ask zone before market makers reprice above `0.88`.
+3. **High-Confidence Late Band (`0.92–0.96`, `220s–275s`) + Anti-Adverse-Selection Guard:**
+   Test strict `Z >= 2.0` late confirmation **plus** a hard check rejecting post-latency price drops (`avg_price < trigger_prob - 0.005`) and spread distortion.
+4. **Execution Comparison (`Selective Taker` vs. `Dynamic Maker`):**
+   Compare crossing asks (`taker` + fee) against posting zero-fee maker bids (`ORDER_STYLE=maker`) anchored below fair value and cancelled dynamically on any spot/TWAP reversal.
+
+---
+
+## 3. 72-Hour Execution Plan (`Dec 2 – Dec 5, 2026`)
+
+### Day 1 (`Hours 0–24`: Dec 2 Night $\to$ Dec 3 Night, Target `~288` Windows)
+- [x] Fix Gamma resolution timeout & deploy `polybot-recorder` (`a83b97a` $\to$ `eb76ccc`) with live PolyBolt Chainlink Spot + 60s TWAP + `priceToBeat`/`finalPrice`.
+- [ ] Fix simulated clock in `polybot/filters.py:88` and `polybot/feeds/health.py` so `BacktestEngine` uses replay `ts` instead of `time.time()`.
+- [ ] Extend `BacktestEngine` (`polybot/backtest/engine.py`) to expose Binance spot and `chainlink_twap` alongside `chainlink` spot, and implement a TWAP-aware probability estimator.
+- [ ] Write calibration script (`scripts/calibrate_edge.py` or module tool) to measure empirical win rates vs. `z_score`, `twap_lead`, `t_left`, `binance_cl_gap`, and spread.
+- [ ] Check EC2 disk (`df -h`) at ~24h (expect ~`2.1–2.5 GB` in `data/raw` out of `15 GB` free).
+
+### Day 2 (`Hours 24–48`: Dec 3 Night $\to$ Dec 4 Night, Target `~576` Windows)
+- [ ] Inspect first `~250–300` complete recorded windows: verify zero missing `K`/`priceToBeat`/`resolution.json`.
+- [ ] Fit empirical calibration (`ProbabilityModel` Platt `(a, b)` + `twap` weighting) strictly on Day-1 windows (`train` split only).
+- [ ] Run `ParameterSweeper` (`EdgeStrategy` variants across `0.65–0.85`, `0.92–0.96`, `[220s–285s]`, maker vs. taker, `400ms` latency, taker/maker fees).
+- [ ] Freeze top 1–2 candidate configurations (do **not** tune on Day-2/3 hold-out windows).
+
+### Day 3 (`Hours 48–72`: Dec 4 Night $\to$ Dec 5 Night, Target `~864` Windows)
+- [ ] Evaluate frozen candidates strictly out-of-sample on the untouched final 24h–36h archive windows.
+- [ ] Deploy the passing candidate (if any) on `polybot-paper` with **flat `$2.00` sizing** (`INITIAL_RECOVERY_MULTIPLIER=1.0`) and PolyBolt live feeds for forward sanity check.
+- [ ] **Go / No-Go Decision Gate (Protect Real Capital):**
+  - **GO:** Out-of-sample backtest clears **`> +2–3%` ROI after fees and `400ms` slippage/latency across `>= 150` trades** and flat forward paper matches empirical win-rate expectations.
+  - **NO-GO:** If no tested candidate clears `+2%` out-of-sample on `~864` clean windows, do **not** deploy real money on Polymarket BTC 5m; pivot markets or execution model rather than forcing losses.
