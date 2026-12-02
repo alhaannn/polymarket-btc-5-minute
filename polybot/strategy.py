@@ -64,6 +64,8 @@ class InitialRecoveryTracker:
         self.wins_remaining: int = 0
         self.last_recovery_failed: bool = False
         self.last_failure_ts: Optional[float] = None
+        self.last_initial_loss: bool = False
+        self.last_initial_loss_ts: Optional[float] = None
 
     @property
     def enabled(self) -> bool:
@@ -88,7 +90,17 @@ class InitialRecoveryTracker:
     ) -> bool:
         """Updates 1x / Mx state machine upon INITIAL settlement. Returns True if an Mx recovery trade lost."""
         self.last_recovery_failed = False
-        if not self.enabled or signal_type != "INITIAL":
+        self.last_initial_loss = False
+        if signal_type != "INITIAL":
+            return False
+
+        if pnl_usd < 0:
+            self.last_initial_loss = True
+            self.last_initial_loss_ts = trade_ts if trade_ts is not None else time.time()
+        elif pnl_usd > 0:
+            self.last_initial_loss_ts = None
+
+        if not self.enabled:
             return False
 
         if not self.recovery_active:
@@ -133,6 +145,8 @@ class InitialRecoveryTracker:
         self.wins_remaining = 0
         self.last_recovery_failed = False
         self.last_failure_ts = None
+        self.last_initial_loss = False
+        self.last_initial_loss_ts = None
         if not self.enabled or not trades:
             return
         eligible = []

@@ -1,10 +1,12 @@
 import datetime
-import pytest
 from pathlib import Path
+from types import SimpleNamespace
+import pytest
 from polybot.capital.manager import CapitalManager
-from polybot.config import RiskConfig, StrategyConfig
+from polybot.config import PolybotConfig, RiskConfig, StrategyConfig
 from polybot.execution.ledger import TradeLedger
 from polybot.feeds.clob_ws import TokenOrderBook
+from polybot.main import apply_initial_loss_protection
 from polybot.risk import RiskManager
 from polybot.strategy import InitialRecoveryTracker, ReversalStrategy
 from polybot.tz import IST_TZ, compute_schedule_state, session_day_key
@@ -484,3 +486,135 @@ def test_4h_recovery_cooldown_in_24_7_mode_crosses_midnight_and_resumes():
     )
     assert sched2["status"] == "WORKING"
     assert sched2["phase"] == "24_7_ACTIVE"
+
+
+def test_1h_initial_loss_cooldown_arms_4x_and_no_4h_halt():
+    """Any INITIAL loss pauses 1h (not 4h): 1x loss arms 4x ($8) x2 wins after 1h; 4x loss pauses 1h and resets to 1x ($2)."""
+    t_fail1 = datetime.datetime(2026, 12, 2, 10, 0, 0, tzinfo=IST_TZ).timestamp()
+    t_during1 = t_fail1 + 1800.0
+    t_resume1 = t_fail1 + 3605.0
+    t_win1 = t_resume1 + 300.0
+    t_fail2 = t_win1 + 300.0
+    t_resume2 = t_fail2 + 3605.0
+
+    rc = RiskConfig(
+        disable_daily_shutdown=True, daily_loss_limit_usd=0.0,
+        session_aligned_reset=True, prime_hours_only=False, session_max_loss_usd=20.0,
+        pause_consecutive_losses=100,
+    )
+    sc = StrategyConfig(
+        strategy_name="reversal",
+        initial_stake_usd=2.0,
+        initial_recovery_multiplier=4.0,
+        initial_recovery_max_wins=2,
+        initial_loss_cooldown_sec=3600.0,
+        recovery_loss_cooldown_sec=0.0,
+        stop_on_recovery_loss=False,
+        prime_hours_only=False,
+    )
+    cfg = PolybotConfig(strategy=sc, risk=rc)
+    dash = SimpleNamespace(
+        cooldown_until_ts=None,
+        cooldown_reason="",
+        session_shutdown_active=False,
+        session_shutdown_reason="",
+        logs=[],
+        add_log=lambda tag, msg: None,
+    )
+    rec = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    risk = RiskManager(rc)
+
+    # 1. Initial 1x ($2) loss arms 4x ($8) x 2 wins AND pauses exactly 1 hour
+    rec.record_trade_settled(-2.00, signal_type="INITIAL", trade_ts=t_fail1)
+    assert rec.recovery_active is True
+    assert rec.wins_remaining == 2
+    assert rec.current_stake(50.0) == 8.0
+    assert rec.last_initial_loss is True
+    assert rec.last_recovery_failed is False
+
+    apply_initial_loss_protection(
+        config=cfg, risk=risk, initial_recovery=rec, dash_state=dash,
+        now_ts=t_fail1, pnl_usd=-2.00, is_hydration=False,
+    )
+    assert risk.session_shutdown_active is False
+    assert risk.cooldown_until_ts == pytest.approx(t_fail1 + 3600.0, abs=0.1)
+    assert "4x $8.00 for 2 win(s)" in risk.cooldown_reason
+
+    ok_mid, reason_mid = risk.check_trade_allowed(8.0, 10, current_ts=t_during1)
+    assert ok_mid is False and "0h 30m" in reason_mid
+
+    # 2. After 1 hour -> resumes with 4x ($8) stake
+    ok_res, _ = risk.check_trade_allowed(8.0, 22, current_ts=t_resume1)
+    assert ok_res is True
+    assert risk.cooldown_until_ts is None
+    assert rec.current_stake(50.0) == 8.0
+
+    # 3. 1st 4x recovery win -> no cooldown, stays armed for remaining 1 win
+    rec.record_trade_settled(0.88, signal_type="INITIAL", trade_ts=t_win1)
+    apply_initial_loss_protection(
+        config=cfg, risk=risk, initial_recovery=rec, dash_state=dash,
+        now_ts=t_win1, pnl_usd=0.88, is_hydration=False,
+    )
+    assert risk.cooldown_until_ts is None
+    assert rec.last_initial_loss_ts is None
+    assert rec.recovery_active is True and rec.wins_remaining == 1
+
+    # 4. If 4x recovery trade fails -> resets back to 1x ($2) and pauses ONLY 1 hour (no 4h halt)
+    rec.record_trade_settled(-8.01, signal_type="INITIAL", trade_ts=t_fail2)
+    assert rec.recovery_active is False
+    assert rec.current_stake(50.0) == 2.0
+    apply_initial_loss_protection(
+        config=cfg, risk=risk, initial_recovery=rec, dash_state=dash,
+        now_ts=t_fail2, pnl_usd=-8.01, is_hydration=False,
+    )
+    assert risk.session_shutdown_active is False
+    assert risk.cooldown_until_ts == pytest.approx(t_fail2 + 3600.0, abs=0.1)
+    assert "next: 1x $2.00" in risk.cooldown_reason
+
+    ok_res2, _ = risk.check_trade_allowed(2.0, 40, current_ts=t_resume2)
+    assert ok_res2 is True
+
+    # 5. Startup hydration: preserves remaining <1h pause on recent 1x loss, ignores >1h old 4x loss, and ignores prior loss cleared by a later win
+    hist_recent = [
+        {"exec_ts": t_fail1 - 10, "settled_at_ts": t_fail1, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.00, "stake_usd": 2.0},
+    ]
+    rec_h1 = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    rec_h1.hydrate_trades(hist_recent, min_ts=t_fail1 - 60)
+    risk_h1 = RiskManager(rc)
+    dash_h1 = SimpleNamespace(cooldown_until_ts=None, cooldown_reason="", session_shutdown_active=False, session_shutdown_reason="", add_log=lambda *a: None)
+    apply_initial_loss_protection(
+        config=cfg, risk=risk_h1, initial_recovery=rec_h1, dash_state=dash_h1,
+        now_ts=t_during1, is_hydration=True,
+    )
+    assert risk_h1.cooldown_until_ts == pytest.approx(t_fail1 + 3600.0, abs=0.1)
+    assert rec_h1.current_stake(50.0) == 8.0
+
+    # >1h since 4x loss -> no cooldown hydrated and stake is 1x ($2)
+    hist_old = [
+        {"exec_ts": t_fail1 - 10, "settled_at_ts": t_fail1, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.00, "stake_usd": 2.0},
+        {"exec_ts": t_fail2 - 10, "settled_at_ts": t_fail2, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -8.01, "stake_usd": 8.0},
+    ]
+    rec_h2 = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    rec_h2.hydrate_trades(hist_old, min_ts=t_fail1 - 60)
+    risk_h2 = RiskManager(rc)
+    apply_initial_loss_protection(
+        config=cfg, risk=risk_h2, initial_recovery=rec_h2, dash_state=dash_h1,
+        now_ts=t_fail2 + 4000.0, is_hydration=True,
+    )
+    assert risk_h2.cooldown_until_ts is None
+    assert rec_h2.current_stake(50.0) == 2.0
+
+    # Later win after manual unhalt clears cooldown hydration on subsequent restart
+    hist_unhalted_win = [
+        {"exec_ts": t_fail1 - 10, "settled_at_ts": t_fail1, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": -2.00, "stake_usd": 2.0},
+        {"exec_ts": t_fail1 + 600, "settled_at_ts": t_fail1 + 700, "status": "SETTLED", "signal_type": "INITIAL", "pnl_usd": 0.90, "stake_usd": 8.0},
+    ]
+    rec_h3 = InitialRecoveryTracker(base_stake_usd=2.0, recovery_multiplier=4.0, max_wins=2)
+    rec_h3.hydrate_trades(hist_unhalted_win, min_ts=t_fail1 - 60)
+    risk_h3 = RiskManager(rc)
+    apply_initial_loss_protection(
+        config=cfg, risk=risk_h3, initial_recovery=rec_h3, dash_state=dash_h1,
+        now_ts=t_fail1 + 900.0, is_hydration=True,
+    )
+    assert risk_h3.cooldown_until_ts is None
+    assert rec_h3.current_stake(50.0) == 8.0 and rec_h3.wins_remaining == 1

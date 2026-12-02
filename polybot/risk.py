@@ -115,7 +115,7 @@ class RiskManager:
     def trigger_timed_cooldown(
         self,
         duration_sec: float,
-        reason: str = "4x recovery cooldown active",
+        reason: str = "Loss cooldown active",
         current_ts: Optional[float] = None,
     ) -> float:
         """Pauses trading for duration_sec seconds (persists across 00:00 IST rollover)."""
@@ -248,7 +248,7 @@ class RiskManager:
             mins = int(rem_sec // 60)
             hrs, rem_m = divmod(mins, 60)
             return False, (
-                f"{self.cooldown_reason or '4x recovery cooldown active'} "
+                f"{self.cooldown_reason or 'Loss cooldown active'} "
                 f"({hrs}h {rem_m:02d}m remaining)"
             )
 

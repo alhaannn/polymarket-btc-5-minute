@@ -98,7 +98,7 @@ def compute_schedule_state(
         status = "RESTING"
         is_working = False
         phase = "RECOVERY_COOLDOWN"
-        reason = cooldown_reason or f"4h Recovery Cooldown Active (Resumes at {ist_time_str(cooldown_until_ts)} IST)"
+        reason = cooldown_reason or f"Loss Cooldown Active (Resumes at {ist_time_str(cooldown_until_ts)} IST)"
         time_left_to_start_sec = max(0.0, cooldown_until_ts - now_ts)
         working_elapsed_sec = 0.0
         working_remaining_sec = 0.0

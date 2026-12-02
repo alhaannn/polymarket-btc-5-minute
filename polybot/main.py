@@ -63,6 +63,88 @@ async def run_recorder(config: PolybotConfig) -> None:
         await recorder.stop()
         log.info("Recorder shut down complete.")
 
+def apply_initial_loss_protection(
+    *,
+    config: PolybotConfig,
+    risk: Any,
+    initial_recovery: Any,
+    dash_state: Any,
+    now_ts: float,
+    pnl_usd: Optional[float] = None,
+    is_hydration: bool = False,
+) -> None:
+    """Applies timed loss cooldowns or session shutdown after INITIAL settlement or startup hydration."""
+    from polybot.tz import ist_time_str
+
+    init_cd_sec = float(getattr(config.strategy, "initial_loss_cooldown_sec", 0.0) or 0.0)
+    rec_cd_sec = float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0)
+    stop_on_rec = bool(getattr(config.strategy, "stop_on_recovery_loss", False))
+
+    if init_cd_sec > 0:
+        loss_ts = initial_recovery.last_initial_loss_ts if is_hydration else now_ts
+        should_apply = (
+            initial_recovery.last_initial_loss_ts is not None
+            if is_hydration
+            else initial_recovery.last_initial_loss
+        )
+        if should_apply and loss_ts is not None:
+            until_ts = loss_ts + init_cd_sec
+            rem_sec = until_ts - now_ts
+            if rem_sec > 0:
+                if initial_recovery.recovery_active:
+                    next_note = (
+                        f"next: {initial_recovery.recovery_multiplier:.0f}x "
+                        f"${initial_recovery.current_stake():.2f} for {initial_recovery.wins_remaining} win(s)"
+                    )
+                else:
+                    next_note = f"next: 1x ${initial_recovery.base_stake_usd:.2f}"
+                pnl_part = f" (PnL ${pnl_usd:+.2f})" if pnl_usd is not None else ""
+                reason = (
+                    f"Initial loss{pnl_part} — paused {init_cd_sec / 3600.0:.1f}h "
+                    f"until {ist_time_str(until_ts)} IST ({next_note})"
+                )
+                risk.trigger_timed_cooldown(rem_sec, reason=reason, current_ts=now_ts)
+                dash_state.cooldown_until_ts = risk.cooldown_until_ts
+                dash_state.cooldown_reason = risk.cooldown_reason
+                if not is_hydration:
+                    dash_state.add_log("COOLDOWN", reason)
+        return
+
+    has_rec_failure = (
+        initial_recovery.last_failure_ts is not None
+        if is_hydration
+        else initial_recovery.last_recovery_failed
+    )
+    if not has_rec_failure:
+        return
+
+    if rec_cd_sec > 0 and initial_recovery.last_failure_ts is not None:
+        until_ts = (initial_recovery.last_failure_ts + rec_cd_sec) if is_hydration else (now_ts + rec_cd_sec)
+        rem_sec = until_ts - now_ts
+        if rem_sec > 0:
+            pnl_part = f" (PnL ${pnl_usd:+.2f})" if pnl_usd is not None else ""
+            reason = (
+                f"4x initial recovery failed{pnl_part} — paused "
+                f"{rec_cd_sec / 3600.0:.1f}h until {ist_time_str(until_ts)} IST"
+            )
+            risk.trigger_timed_cooldown(rem_sec, reason=reason, current_ts=now_ts)
+            dash_state.cooldown_until_ts = risk.cooldown_until_ts
+            dash_state.cooldown_reason = risk.cooldown_reason
+            if not is_hydration:
+                dash_state.add_log("COOLDOWN", reason)
+    elif stop_on_rec and initial_recovery.last_failure_ts is not None:
+        if (not is_hydration) or (risk._current_period_key(initial_recovery.last_failure_ts) == risk.current_day):
+            pnl_part = f" (PnL ${pnl_usd:+.2f})" if pnl_usd is not None else " (1x + 4x loss)"
+            risk.trigger_session_shutdown(
+                f"4x initial recovery failed{pnl_part} — stopped for session",
+                current_ts=now_ts,
+            )
+            dash_state.session_shutdown_active = risk.session_shutdown_active
+            dash_state.session_shutdown_reason = risk.session_shutdown_reason
+            if not is_hydration:
+                dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
+
+
 async def run_paper(
     config: PolybotConfig,
     demo: bool = False,
@@ -184,26 +266,14 @@ async def run_paper(
     )
     if not is_live:
         initial_recovery.hydrate_trades(recent_trades, min_ts=reset_ts)
-        cd_sec = float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0)
-        if cd_sec > 0 and initial_recovery.last_failure_ts is not None:
-            now_boot = time.time()
-            until_ts = initial_recovery.last_failure_ts + cd_sec
-            if now_boot < until_ts:
-                from polybot.tz import ist_time_str
-                reason = f"4x initial recovery failed — paused until {ist_time_str(until_ts)} IST"
-                risk.trigger_timed_cooldown(until_ts - now_boot, reason=reason, current_ts=now_boot)
-                dash_state.cooldown_until_ts = risk.cooldown_until_ts
-                dash_state.cooldown_reason = risk.cooldown_reason
-        elif (
-            getattr(config.strategy, "stop_on_recovery_loss", False)
-            and initial_recovery.last_failure_ts is not None
-            and risk._current_period_key(initial_recovery.last_failure_ts) == risk.current_day
-        ):
-            risk.trigger_session_shutdown(
-                "4x initial recovery failed (1x + 4x loss) — stopped for session"
-            )
-            dash_state.session_shutdown_active = risk.session_shutdown_active
-            dash_state.session_shutdown_reason = risk.session_shutdown_reason
+        apply_initial_loss_protection(
+            config=config,
+            risk=risk,
+            initial_recovery=initial_recovery,
+            dash_state=dash_state,
+            now_ts=time.time(),
+            is_hydration=True,
+        )
     sizer = PositionSizer(config.risk, default_stake_usd=config.strategy.stake_usd)
     session_mgr = MarketSessionManager(
         window_duration_sec=300.0,
@@ -937,6 +1007,7 @@ async def run_paper(
                                 or getattr(config.risk, "session_max_loss_usd", None) is not None
                                 or getattr(config.risk, "session_profit_target_usd", None) is not None
                                 or getattr(config.risk, "trailing_arm_usd", None) is not None
+                                or float(getattr(config.strategy, "initial_loss_cooldown_sec", 0.0) or 0.0) > 0
                                 or float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0) > 0
                                 or getattr(config.strategy, "stop_on_recovery_loss", False)
                             )
@@ -1104,32 +1175,20 @@ async def run_paper(
                             except Exception:
                                 pass
 
-                            recovery_failed = initial_recovery.record_trade_settled(
+                            initial_recovery.record_trade_settled(
                                 settled_pos.realized_pnl_usd,
                                 signal_type=settled_pos.signal_type,
                                 trade_ts=settled_pos.settled_at_ts or now,
                             )
-                            if recovery_failed:
-                                cd_sec = float(getattr(config.strategy, "recovery_loss_cooldown_sec", 0.0) or 0.0)
-                                if cd_sec > 0:
-                                    from polybot.tz import ist_time_str
-                                    until_ts = now + cd_sec
-                                    reason = (
-                                        f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) "
-                                        f"— paused {cd_sec / 3600.0:.1f}h until {ist_time_str(until_ts)} IST"
-                                    )
-                                    risk.trigger_timed_cooldown(cd_sec, reason=reason, current_ts=now)
-                                    dash_state.cooldown_until_ts = risk.cooldown_until_ts
-                                    dash_state.cooldown_reason = risk.cooldown_reason
-                                    dash_state.add_log("COOLDOWN", reason)
-                                elif getattr(config.strategy, "stop_on_recovery_loss", False):
-                                    risk.trigger_session_shutdown(
-                                        f"4x initial recovery failed (PnL ${settled_pos.realized_pnl_usd:+.2f}) — stopped for session",
-                                        current_ts=now,
-                                    )
-                                    dash_state.session_shutdown_active = risk.session_shutdown_active
-                                    dash_state.session_shutdown_reason = risk.session_shutdown_reason
-                                    dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
+                            apply_initial_loss_protection(
+                                config=config,
+                                risk=risk,
+                                initial_recovery=initial_recovery,
+                                dash_state=dash_state,
+                                now_ts=now,
+                                pnl_usd=settled_pos.realized_pnl_usd,
+                                is_hydration=False,
+                            )
 
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()

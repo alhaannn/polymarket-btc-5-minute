@@ -163,6 +163,7 @@ class StrategyConfig:
     initial_recovery_multiplier: float = 1.0
     initial_recovery_max_wins: int = 2
     stop_on_recovery_loss: bool = False
+    initial_loss_cooldown_sec: float = 0.0
     recovery_loss_cooldown_sec: float = 0.0
 
     # High-Equity Orderbook Safeguards (Century Tier >$100 Total Equity / >$50 Active)
@@ -232,6 +233,7 @@ class StrategyConfig:
             initial_recovery_multiplier=_get_env_val("INITIAL_RECOVERY_MULTIPLIER", 1.0, float),
             initial_recovery_max_wins=_get_env_val("INITIAL_RECOVERY_MAX_WINS", 2, int),
             stop_on_recovery_loss=_get_env_val("STOP_ON_RECOVERY_LOSS", False, bool),
+            initial_loss_cooldown_sec=_get_env_val("INITIAL_LOSS_COOLDOWN_SEC", 0.0, float),
             recovery_loss_cooldown_sec=_get_env_val("RECOVERY_LOSS_COOLDOWN_SEC", 0.0, float),
             enable_high_equity_transition=_get_env_val("ENABLE_HIGH_EQUITY_TRANSITION", True, bool),
             century_active_threshold_usd=_get_env_val("CENTURY_ACTIVE_THRESHOLD_USD", 50.0, float),
