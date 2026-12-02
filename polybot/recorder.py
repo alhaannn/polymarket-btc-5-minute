@@ -271,19 +271,23 @@ class MarketRecorder:
                     "window_start": self.current_window_start,
                     "window_dir": str(self.config.recorder.raw_dir / str(self.current_window_start)),
                     "check_count": 0,
+                    "added_ts": time.time(),
+                    "last_check_ts": 0.0,
                 })
 
         self.current_window_start = new_window_start
+        now_ts = time.time()
+        mid_window_join = (now_ts - new_window_start) > 5.0
         self.strike_price_K = self.health.chainlink.last_price
 
         window_dir = self.config.recorder.raw_dir / str(new_window_start)
         self.current_writer = WindowWriter(window_dir)
 
-        # Discover market metadata
+        # Discover market metadata without blocking WS event loop
         slug = f"btc-updown-5m-{new_window_start}"
         market_info = None
         for _ in range(5):
-            market_info = self.client.get_market(new_window_start)
+            market_info = await asyncio.to_thread(self.client.get_market, new_window_start)
             if market_info:
                 break
             await asyncio.sleep(1.5)
@@ -295,6 +299,7 @@ class MarketRecorder:
             "window_end": new_window_start + 300,
             "tokens": tokens,
             "K": self.strike_price_K,
+            "mid_window_join": mid_window_join,
             "created_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "discovered": bool(market_info),
         }
@@ -306,27 +311,39 @@ class MarketRecorder:
         else:
             log.warning("Market tokens not found yet for %s", slug)
 
-    async def _check_pending_resolutions(self) -> None:
-        """Poll Gamma for settlement outcomePrices of recently closed windows."""
+    async def _check_pending_resolutions(self, max_wait_sec: float = 1200.0, poll_interval_sec: float = 10.0) -> None:
+        """Poll Gamma every ~10s (up to 20 min) for settlement outcomePrices of recently closed windows."""
+        now_ts = time.time()
         for item in list(self._pending_resolutions):
             slug = item["slug"]
-            item["check_count"] += 1
-            winner = self.client.get_winner(slug)
+            added_ts = float(item.get("added_ts") or now_ts)
+            if (now_ts - added_ts) > max_wait_sec:
+                log.warning("Window %s resolution timed out after %.0fs", slug, now_ts - added_ts)
+                self._pending_resolutions.remove(item)
+                self._rotate_and_compress()
+                continue
+
+            last_chk = float(item.get("last_check_ts") or 0.0)
+            if (now_ts - last_chk) < poll_interval_sec:
+                continue
+
+            item["last_check_ts"] = now_ts
+            item["check_count"] = int(item.get("check_count", 0)) + 1
+            winner = await asyncio.to_thread(self.client.get_winner, slug)
             if winner:
                 log.info("Resolved %s -> Winner: %s", slug, winner)
-                res_path = Path(item["window_dir"]) / "resolution.json"
-                with open(res_path, "w", encoding="utf-8") as f:
-                    json.dump({
-                        "slug": slug,
-                        "winner": winner,
-                        "resolved_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    }, f, indent=2)
+                wdir = Path(item["window_dir"])
+                if wdir.exists():
+                    res_path = wdir / "resolution.json"
+                    with open(res_path, "w", encoding="utf-8") as f:
+                        json.dump({
+                            "slug": slug,
+                            "winner": winner,
+                            "resolved_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        }, f, indent=2)
                 self._pending_resolutions.remove(item)
                 # Rotate and compress
                 self._rotate_and_compress()
-            elif item["check_count"] > 60:  # ~10-15 minutes
-                log.warning("Window %s resolution timed out", slug)
-                self._pending_resolutions.remove(item)
 
     def _rotate_and_compress(self) -> None:
         """Compress older completed window folders into .tar.gz and update manifest."""
@@ -341,12 +358,18 @@ class MarketRecorder:
             except Exception:
                 pass
 
-        # Find window dirs that are completed
+        # Find completed window dirs (never compress active window or windows still awaiting resolution)
+        pending_names = {str(p.get("window_start")) for p in self._pending_resolutions}
+        if self.current_window_start is not None:
+            pending_names.add(str(self.current_window_start))
         subdirs = [d for d in raw_dir.iterdir() if d.is_dir() and d.name.isdigit()]
         subdirs.sort(key=lambda x: int(x.name))
 
         # Keep at least max_uncompressed_windows uncompressed
-        to_compress = subdirs[:-self.config.recorder.max_uncompressed_windows]
+        to_compress = [
+            d for d in subdirs[:-self.config.recorder.max_uncompressed_windows]
+            if d.name not in pending_names
+        ]
         for sdir in to_compress:
             w_start = sdir.name
             tar_path = raw_dir / f"{w_start}.tar.gz"
