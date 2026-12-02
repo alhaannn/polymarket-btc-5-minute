@@ -26,6 +26,16 @@ class TokenOrderBook:
         self.bids: Dict[float, float] = {}
         self.asks: Dict[float, float] = {}
         self.last_update_ts: float = 0.0
+        self._sorted_bids_cache: Optional[List[Tuple[float, float]]] = None
+        self._sorted_asks_cache: Optional[List[Tuple[float, float]]] = None
+        self._best_bid_cache: Optional[float] = None
+        self._best_ask_cache: Optional[float] = None
+
+    def _invalidate_caches(self) -> None:
+        self._sorted_bids_cache = None
+        self._sorted_asks_cache = None
+        self._best_bid_cache = None
+        self._best_ask_cache = None
 
     def apply_snapshot(
         self,
@@ -45,6 +55,7 @@ class TokenOrderBook:
             size = float(a["size"])
             if size > 0:
                 self.asks[price] = size
+        self._invalidate_caches()
         self.last_update_ts = float(ts) if ts is not None else time.time()
 
     def apply_delta(
@@ -59,21 +70,34 @@ class TokenOrderBook:
             book.pop(price, None)
         else:
             book[price] = size
+        self._invalidate_caches()
         self.last_update_ts = float(ts) if ts is not None else time.time()
 
     def get_sorted_bids(self) -> List[Tuple[float, float]]:
         """Returns bids sorted highest price first: [(price, size), ...]"""
-        return sorted(self.bids.items(), key=lambda x: x[0], reverse=True)
+        if self._sorted_bids_cache is None:
+            self._sorted_bids_cache = sorted(self.bids.items(), key=lambda x: x[0], reverse=True)
+        return self._sorted_bids_cache
 
     def get_sorted_asks(self) -> List[Tuple[float, float]]:
         """Returns asks sorted lowest price first: [(price, size), ...]"""
-        return sorted(self.asks.items(), key=lambda x: x[0])
+        if self._sorted_asks_cache is None:
+            self._sorted_asks_cache = sorted(self.asks.items(), key=lambda x: x[0])
+        return self._sorted_asks_cache
 
     def best_bid(self) -> Optional[float]:
-        return max(self.bids.keys()) if self.bids else None
+        if not self.bids:
+            return None
+        if self._best_bid_cache is None:
+            self._best_bid_cache = max(self.bids.keys())
+        return self._best_bid_cache
 
     def best_ask(self) -> Optional[float]:
-        return min(self.asks.keys()) if self.asks else None
+        if not self.asks:
+            return None
+        if self._best_ask_cache is None:
+            self._best_ask_cache = min(self.asks.keys())
+        return self._best_ask_cache
 
     def spread(self) -> Optional[float]:
         bb = self.best_bid()

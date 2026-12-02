@@ -256,17 +256,18 @@ def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dic
 
 
 def evaluate_path_a_from_loader(loader: WindowDataLoader, paths: List[Path], train_ratio: float = 0.70) -> Dict[str, Any]:
-    """Memory-safe O(1)-RAM streaming evaluator releasing each window before loading the next."""
+    """Memory-safe fast streaming evaluator: Pass 1 reads prices only, Pass 2 replays all 5 strategies in 1 pass."""
     valid_paths = [p for p in paths if loader.has_valid_metadata(p)]
 
     split_idx = max(1, int(len(valid_paths) * train_ratio)) if valid_paths else 0
     tr_paths = valid_paths[:split_idx]
     te_paths = valid_paths[split_idx:] if split_idx < len(valid_paths) else []
 
+    # Pass 1: fast price-only load (skips 100k+ market.jsonl lines/window)
     train_samples: List[CalibrationSample] = []
     train_gaps: List[float] = []
     for p in tr_paths:
-        w = loader.load_window(p)
+        w = loader.load_window(p, include_market=False)
         if w is not None and w.winner and w.strike_price_K > 0:
             s_list, g_list = extract_calibration_samples([w])
             train_samples.extend(s_list)
@@ -278,35 +279,38 @@ def evaluate_path_a_from_loader(loader: WindowDataLoader, paths: List[Path], tra
     cal_model = ProbabilityModel(platt_a=platt_a, platt_b=platt_b)
 
     hyps = build_hypothesis_configs(platt_a=platt_a, platt_b=platt_b)
-    train_engines = [
+    train_runs = [
         (BacktestEngine(PolybotConfig(strategy=scfg)), ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg))
         for _, scfg in hyps
     ]
-    test_engines = [
+    test_runs = [
         (BacktestEngine(PolybotConfig(strategy=scfg)), ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg))
         for _, scfg in hyps
     ]
     train_trades_map: List[List[Any]] = [[] for _ in hyps]
     test_trades_map: List[List[Any]] = [[] for _ in hyps]
 
+    # Pass 2: load full window once, run all 5 strategies in a single shared event pass
     for p in tr_paths:
-        w = loader.load_window(p)
+        w = loader.load_window(p, include_market=True)
         if w is not None and w.winner and w.strike_price_K > 0:
-            for i, (eng, strat) in enumerate(train_engines):
-                train_trades_map[i].extend(eng.run([w], strategy=strat))
+            batch_res = BacktestEngine.run_batch_window(w, train_runs)
+            for i, trs in enumerate(batch_res):
+                train_trades_map[i].extend(trs)
         del w
         gc.collect()
 
     test_samples: List[CalibrationSample] = []
     test_gaps: List[float] = []
     for p in te_paths:
-        w = loader.load_window(p)
+        w = loader.load_window(p, include_market=True)
         if w is not None and w.winner and w.strike_price_K > 0:
             s_list, g_list = extract_calibration_samples([w])
             test_samples.extend(s_list)
             test_gaps.extend(g_list)
-            for i, (eng, strat) in enumerate(test_engines):
-                test_trades_map[i].extend(eng.run([w], strategy=strat))
+            batch_res = BacktestEngine.run_batch_window(w, test_runs)
+            for i, trs in enumerate(batch_res):
+                test_trades_map[i].extend(trs)
         del w
         gc.collect()
 

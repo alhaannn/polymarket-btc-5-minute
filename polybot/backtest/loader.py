@@ -132,15 +132,15 @@ class WindowDataLoader:
         except Exception:
             return False
 
-    def load_window(self, path: Path) -> Optional[WindowData]:
+    def load_window(self, path: Path, include_market: bool = True) -> Optional[WindowData]:
         """Loads a single window from an uncompressed directory or .tar.gz archive."""
         if path.is_dir():
-            return self._load_from_directory(path)
+            return self._load_from_directory(path, include_market=include_market)
         elif path.is_file() and path.name.endswith(".tar.gz"):
-            return self._load_from_tar(path)
+            return self._load_from_tar(path, include_market=include_market)
         return None
 
-    def _load_from_directory(self, dir_path: Path) -> Optional[WindowData]:
+    def _load_from_directory(self, dir_path: Path, include_market: bool = True) -> Optional[WindowData]:
         meta_file = dir_path / "metadata.json"
         res_file = dir_path / "resolution.json"
 
@@ -214,7 +214,7 @@ class WindowDataLoader:
 
         # Load Market orderbook events
         mkt_file = dir_path / "market.jsonl"
-        if mkt_file.exists():
+        if include_market and mkt_file.exists():
             with open(mkt_file, "r", encoding="utf-8") as f:
                 for line in f:
                     if not line.strip():
@@ -252,7 +252,7 @@ class WindowDataLoader:
             events=events,
         )
 
-    def _load_from_tar(self, tar_path: Path) -> Optional[WindowData]:
+    def _load_from_tar(self, tar_path: Path, include_market: bool = True) -> Optional[WindowData]:
         """Extracts and parses archive directly in memory."""
         try:
             with tarfile.open(tar_path, "r:gz") as tar:
@@ -306,7 +306,7 @@ class WindowDataLoader:
                                 price = float(d.get("price") or d.get("p") or 0.0)
                                 ts = int(d.get("timestamp_ms") or d.get("received_at_ms") or d.get("T") or 0)
                                 events.append(BacktestEvent(ts / 1000.0, "binance", {"price": price}))
-                    elif member.name.endswith("market.jsonl"):
+                    elif include_market and member.name.endswith("market.jsonl"):
                         f = tar.extractfile(member)
                         if f:
                             for line in f:
