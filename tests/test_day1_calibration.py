@@ -203,3 +203,36 @@ def test_adverse_price_drop_guard_and_sweeper_isolation(tmp_path: Path):
     stream_res = evaluate_path_a_from_loader(loader, paths, train_ratio=0.75)
     assert stream_res["valid_windows"] == 4
     assert len(stream_res["hypotheses"]) == 5
+
+
+def test_window_manifest_cache_for_tar_archives(tmp_path: Path, monkeypatch):
+    """filter_valid_windows persists manifest.json for .tar.gz archives and invalidates on change."""
+    import tarfile
+
+    raw_dir = tmp_path / "raw_tar"
+    raw_dir.mkdir()
+    tar_path = raw_dir / "1700200000.tar.gz"
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "metadata.json").write_text(json.dumps({"window_start": 1700200000, "K": 60000.0}), encoding="utf-8")
+    (src_dir / "resolution.json").write_text(json.dumps({"winner": "Up", "priceToBeat": 60000.0}), encoding="utf-8")
+    with tarfile.open(tar_path, "w:gz") as tar:
+        tar.add(src_dir / "metadata.json", arcname="1700200000/metadata.json")
+        tar.add(src_dir / "resolution.json", arcname="1700200000/resolution.json")
+
+    loader = WindowDataLoader(raw_dir)
+    discovered = loader.discover_windows()
+    assert discovered == [tar_path]
+
+    valid1 = loader.filter_valid_windows(discovered)
+    assert valid1 == [tar_path]
+    assert (raw_dir / "manifest.json").exists()
+
+    # Second pass must hit manifest.json without calling has_valid_metadata
+    def _should_not_scan(_path: Path) -> bool:
+        raise AssertionError("Expected manifest.json hit without decompressing archive")
+
+    monkeypatch.setattr(loader, "has_valid_metadata", _should_not_scan)
+    assert loader.filter_valid_windows() == [tar_path]
+    # discover_windows must ignore manifest.json
+    assert loader.discover_windows() == [tar_path]

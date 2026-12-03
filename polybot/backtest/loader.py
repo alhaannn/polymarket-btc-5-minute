@@ -99,38 +99,106 @@ class WindowDataLoader:
         """Lightweight metadata/resolution check (reads only JSON metadata without parsing tick streams)."""
         try:
             meta, res = {}, {}
+            has_chainlink = False
             if path.is_dir():
                 mf, rf = path / "metadata.json", path / "resolution.json"
                 if mf.exists():
                     meta = json.loads(mf.read_text(encoding="utf-8"))
                 if rf.exists():
                     res = json.loads(rf.read_text(encoding="utf-8"))
+                cf = path / "chainlink.jsonl"
+                has_chainlink = cf.exists() and cf.stat().st_size > 0
             elif path.is_file() and path.name.endswith(".tar.gz"):
+                found_meta = False
+                found_res = False
                 with tarfile.open(path, "r:gz") as tar:
-                    for m in tar.getmembers():
+                    for m in tar:
                         if m.name.endswith("metadata.json"):
                             f = tar.extractfile(m)
                             if f:
                                 meta = json.load(f)
+                            found_meta = True
                         elif m.name.endswith("resolution.json"):
                             f = tar.extractfile(m)
                             if f:
                                 res = json.load(f)
+                            found_res = True
+                        elif m.name.endswith("chainlink.jsonl") and m.size > 0:
+                            has_chainlink = True
+                        if found_meta and found_res:
+                            k_early = float(res.get("priceToBeat") or meta.get("K") or 0.0)
+                            if not res.get("winner") or k_early > 0 or has_chainlink:
+                                break
             else:
                 return False
             if not res.get("winner"):
                 return False
             k_val = float(res.get("priceToBeat") or meta.get("K") or 0.0)
-            if k_val > 0:
-                return True
-            # Fallback: allow if chainlink stream exists (for windows recorded without K metadata)
-            if path.is_dir():
-                cf = path / "chainlink.jsonl"
-                return cf.exists() and cf.stat().st_size > 0
-            with tarfile.open(path, "r:gz") as tar:
-                return any(m.name.endswith("chainlink.jsonl") and m.size > 0 for m in tar.getmembers())
+            return k_val > 0 or has_chainlink
         except Exception:
             return False
+
+    def filter_valid_windows(self, paths: Optional[List[Path]] = None) -> List[Path]:
+        """Filters valid resolved windows using an incremental manifest.json cache for .tar.gz archives."""
+        target_paths = self.discover_windows() if paths is None else paths
+        manifest_path = self.raw_data_dir / "manifest.json"
+        cached_entries: Dict[str, Dict[str, Any]] = {}
+        if manifest_path.exists():
+            try:
+                raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(raw_manifest, dict) and isinstance(raw_manifest.get("entries"), dict):
+                    cached_entries = raw_manifest["entries"]
+            except Exception:
+                cached_entries = {}
+
+        valid_paths: List[Path] = []
+        dirty = False
+        for p in target_paths:
+            if p.is_file() and p.name.endswith(".tar.gz"):
+                try:
+                    st = p.stat()
+                    sig_size = int(st.st_size)
+                    sig_mtime = round(st.st_mtime, 3)
+                except OSError:
+                    continue
+                cached = cached_entries.get(p.name)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("size") == sig_size
+                    and cached.get("mtime") == sig_mtime
+                    and isinstance(cached.get("valid"), bool)
+                ):
+                    is_valid = cached["valid"]
+                else:
+                    is_valid = self.has_valid_metadata(p)
+                    cached_entries[p.name] = {
+                        "size": sig_size,
+                        "mtime": sig_mtime,
+                        "valid": is_valid,
+                    }
+                    dirty = True
+                if is_valid:
+                    valid_paths.append(p)
+            else:
+                if self.has_valid_metadata(p):
+                    valid_paths.append(p)
+
+        if dirty and self.raw_data_dir.exists():
+            tmp_path = manifest_path.with_suffix(".json.tmp")
+            try:
+                tmp_path.write_text(
+                    json.dumps({"entries": cached_entries}, indent=2, sort_keys=True),
+                    encoding="utf-8",
+                )
+                tmp_path.replace(manifest_path)
+            except Exception as e:
+                log.warning("Could not write window manifest %s: %s", manifest_path, e)
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+        return valid_paths
 
     def load_window(self, path: Path, include_market: bool = True) -> Optional[WindowData]:
         """Loads a single window from an uncompressed directory or .tar.gz archive."""
