@@ -41,12 +41,19 @@ Latest commits on branch `feature/new-5m-strategy`:
 
 ---
 
-## 4. Day-1 Backtest & Calibration Readiness (Verified Dec 2)
+## 4. Day-1 & Day-2 Calibration Findings (Updated `2026-12-03 22:30 IST`)
 
-All offline replay blockers are now resolved and covered by `tests/test_day1_calibration.py`:
-1. **Simulated Event Clock Fix:** `TokenOrderBook`, `FeedHealthTracker`, `FilterEngine`, and `EdgeStrategy` accept simulated `current_ts` / `now_ts`, plus `dict` `event_type="book"` CLOB snapshots are applied cleanly.
-2. **60s TWAP Settlement & Multi-Feed Support:** `ProbabilityModel.compute_twap_probability()`, `EdgeStrategy` (`use_twap_model`, `prefer_binance_spot`, `reject_adverse_price_drop`, `maker`/`taker` edge logic), `PaperExecutionEngine` post-latency price-drop guard, and `BacktestEngine` isolated `_NullLedger` (never touches `data/paper_ledger.db`) + dynamic maker cancellation.
-3. **Empirical Calibration Tooling:** Run `python -m polybot.backtest.calibrate --data data/raw` to measure Binance–Chainlink basis, fit Platt `(a, b)` on the training split, and compare all 5 Path-A strategies out-of-sample.
+1. **Streaming Calibration & Index Cache (`validity_index.json`):**
+   - `WindowDataLoader.filter_valid_windows()` uses `validity_index.json` (kept separate from `recorder.py`'s `manifest.json`) and streams 1 window at a time through `BacktestEngine.run_batch_window()` (`< 390 MB` peak RSS on EC2).
+   - 60s TWAP model materially beats raw Spot out-of-sample: `OOS LogLoss` dropped from `0.2123` $\to$ `0.1744` (`249/253` valid windows), with `Platt a=0.8727, b=0.0000`.
+2. **Day-2 19-Variant Sweep (`--max-windows 249`: `train=174, val=75` out of `282` discovered):**
+   - Only late Chainlink+TWAP (`220–285s`), `0.85–0.95/0.96`, `reject_adverse_price_drop=0.005` survived **both** the choppy `174`-window train split and the `75`-window validation split positively.
+   - **Frozen Candidates for Untouched Day-3 Hold-Out (`windows #250+`):**
+     - `B9_220_285_p85_95_e30_z15` (`0.85–0.95`, `min_edge=0.030`, `z_min=1.5`)
+     - `B11_220_285_p85_96_e40_z15` (`0.85–0.96`, `min_edge=0.040`, `z_min=1.5`)
+     - `B0_220_285_p85_96_e25_z12` (`0.85–0.96`, `min_edge=0.025`, `z_min=1.2`)
+   - **Day-3 Hold-Out Gate Command:**
+     `venv/bin/python -u -m polybot.backtest.calibrate --data data/raw --mode frozen --skip-windows 249 --train-ratio 0.0 --platt-a 0.8727 --platt-b 0.0`
 
 ---
 

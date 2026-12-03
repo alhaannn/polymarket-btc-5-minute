@@ -289,6 +289,18 @@ def build_day2_sweep_configs(platt_a: float = 1.0, platt_b: float = 0.0) -> List
     ]
 
 
+def build_day3_frozen_configs(platt_a: float = 0.8727, platt_b: float = 0.0) -> List[Tuple[str, StrategyConfig]]:
+    """Frozen Day-2 winners + benchmark for strictly untouched Day-3 out-of-sample verification."""
+    by_name = dict(build_day2_sweep_configs(platt_a=platt_a, platt_b=platt_b))
+    frozen_names = [
+        "A_bench_89_91",
+        "B9_220_285_p85_95_e30_z15",
+        "B11_220_285_p85_96_e40_z15",
+        "B0_220_285_p85_96_e25_z12",
+    ]
+    return [(n, by_name[n]) for n in frozen_names]
+
+
 def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dict[str, Any]:
     """Runs empirical calibration + chronological train/test hypothesis evaluation from in-memory windows."""
     valid = [w for w in windows if w.winner and w.strike_price_K > 0]
@@ -311,14 +323,22 @@ def evaluate_path_a_from_loader(
     train_ratio: float = 0.70,
     config_builder: Any = build_hypothesis_configs,
     max_windows: Optional[int] = None,
+    skip_windows: int = 0,
     platt_override: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     """Memory-safe fast streaming evaluator: Pass 1 reads prices only, Pass 2 replays strategies in 1 shared pass."""
     valid_paths = loader.filter_valid_windows(paths)
+    if skip_windows > 0:
+        valid_paths = valid_paths[skip_windows:]
     if max_windows is not None and max_windows > 0:
         valid_paths = valid_paths[:max_windows]
 
-    split_idx = max(1, int(len(valid_paths) * train_ratio)) if valid_paths else 0
+    if not valid_paths:
+        split_idx = 0
+    elif train_ratio <= 0.0 and platt_override is not None:
+        split_idx = 0
+    else:
+        split_idx = max(1, int(len(valid_paths) * train_ratio))
     tr_paths = valid_paths[:split_idx]
     te_paths = valid_paths[split_idx:] if split_idx < len(valid_paths) else []
     verbose = len(valid_paths) >= 10
@@ -539,7 +559,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Calibrate ProbabilityModel and evaluate Path-A hypotheses")
     parser.add_argument("--data", type=str, default="data/raw", help="Path to raw recorded windows directory")
     parser.add_argument("--train-ratio", type=float, default=0.70, help="Chronological train split ratio")
-    parser.add_argument("--mode", choices=["day1", "sweep"], default="day1", help="Evaluation grid: day1 (5 hypotheses) or sweep (Day-2 19-variant grid)")
+    parser.add_argument("--mode", choices=["day1", "sweep", "frozen"], default="day1", help="Evaluation grid: day1, sweep, or frozen Day-3 gate")
+    parser.add_argument("--skip-windows", type=int, default=0, help="Skip first N chronological valid windows (e.g. 249 for untouched Day-3 hold-out)")
     parser.add_argument("--max-windows", type=int, default=0, help="Optional cap on valid chronological windows (e.g. 249 to freeze Day-1 split)")
     parser.add_argument("--platt-a", type=float, default=None, help="Optional pre-fitted Platt scale a (skips Pass 1 if --platt-b is also set)")
     parser.add_argument("--platt-b", type=float, default=None, help="Optional pre-fitted Platt intercept b")
@@ -547,7 +568,12 @@ def main() -> None:
 
     loader = WindowDataLoader(args.data)
     paths = loader.discover_windows()
-    builder = build_day2_sweep_configs if args.mode == "sweep" else build_hypothesis_configs
+    builder_map = {
+        "day1": build_hypothesis_configs,
+        "sweep": build_day2_sweep_configs,
+        "frozen": build_day3_frozen_configs,
+    }
+    builder = builder_map[args.mode]
     platt_override = (args.platt_a, args.platt_b) if (args.platt_a is not None and args.platt_b is not None) else None
     res = evaluate_path_a_from_loader(
         loader,
@@ -555,6 +581,7 @@ def main() -> None:
         train_ratio=args.train_ratio,
         config_builder=builder,
         max_windows=(args.max_windows or None),
+        skip_windows=args.skip_windows,
         platt_override=platt_override,
     )
     print(format_report(res))

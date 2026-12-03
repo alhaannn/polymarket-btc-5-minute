@@ -48,17 +48,23 @@ Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance +
 - [x] Fix Gamma resolution timeout & deploy `polybot-recorder` (`a83b97a` $\to$ `eb76ccc`) with live PolyBolt Chainlink Spot + 60s TWAP + `priceToBeat`/`finalPrice`.
 - [x] Fix simulated clock in `TokenOrderBook`, `FeedHealthTracker`, `FilterEngine`, and `EdgeStrategy` so `BacktestEngine` uses replay `ts` instead of `time.time()`.
 - [x] Extend `BacktestEngine` + `EdgeStrategy` + `ProbabilityModel` for multi-feed Binance/Chainlink replay, 60s-TWAP lock-in probability, dynamic maker cancel, and post-latency adverse-drop filtering.
-- [x] Build empirical calibration & out-of-sample harness (`polybot/backtest/calibrate.py`) measuring win rates, Binance–Chainlink basis, Platt `(a, b)`, and all 5 Path-A strategies.
-- [ ] Check EC2 disk (`df -h`) at ~24h (expect ~`2.1–2.5 GB` in `data/raw` out of `15 GB` free).
+- [x] Build streaming low-RAM evaluator + `validity_index.json` cache (`dcccad1` $\to$ `6f486b2`), keeping EC2 peak RSS `< 390 MB`.
+- [x] Check EC2 disk (`df -h` on Dec 3 19:44 IST): `data/raw` at `2.5G`, `/` at `35%` (`13G` free).
 
 ### Day 2 (`Hours 24–48`: Dec 3 Night $\to$ Dec 4 Night, Target `~576` Windows)
-- [ ] Inspect first `~250–300` complete recorded windows: verify zero missing `K`/`priceToBeat`/`resolution.json`.
-- [ ] Fit empirical calibration (`ProbabilityModel` Platt `(a, b)` + `twap` weighting) strictly on Day-1 windows (`train` split only).
-- [ ] Run `ParameterSweeper` (`EdgeStrategy` variants across `0.65–0.85`, `0.92–0.96`, `[220s–285s]`, maker vs. taker, `400ms` latency, taker/maker fees).
-- [ ] Freeze top 1–2 candidate configurations (do **not** tune on Day-2/3 hold-out windows).
+- [x] Audited first **`249`** valid resolved windows (`249/253` valid): calibrated `Platt a=0.8727, b=0.0000` (`OOS LogLoss` improved `0.2123` $\to$ `0.1744`).
+- [x] Swept `19` variants strictly on the frozen first `249` windows (`train=174, val=75`; `Mean Binance - Chainlink basis = $+106.90`).
+  - Benchmark `A_bench_89_91`: Train `73.9%` (`-18.01%`), Val `92.9%` (`+3.35%`).
+  - Cheap bands (`0.75–0.84`), early Binance-led entries (`C1`/`C2`), and maker-at-bid (`E1–E3`) all lost `-1.45%` to `-14.18%` in choppy Train windows.
+- [x] **Frozen Day-3 Candidates** (positive in *both* choppy Train and calm Val; pure Chainlink + 60s TWAP, `220–285s`, `reject_adverse_price_drop=0.005`):
+  - **`B9_220_285_p85_95_e30_z15`**: `price 0.85–0.95`, `min_edge 0.030`, `z_min 1.5` (`Tr 100.0% / +10.89% | Val 92.6% / +2.06%`)
+  - **`B11_220_285_p85_96_e40_z15`**: `price 0.85–0.96`, `min_edge 0.040`, `z_min 1.5` (`Tr 96.0% / +6.74% | Val 92.6% / +2.34%`)
+  - **`B0_220_285_p85_96_e25_z12`**: `price 0.85–0.96`, `min_edge 0.025`, `z_min 1.2` (`Tr 93.9% / +4.00% | Val 92.9% / +2.64%`)
+- [ ] Let `polybot-recorder` collect `~250+` completely untouched hold-out windows (`windows #250+`) overnight.
 
 ### Day 3 (`Hours 48–72`: Dec 4 Night $\to$ Dec 5 Night, Target `~864` Windows)
-- [ ] Evaluate frozen candidates strictly out-of-sample on the untouched final 24h–36h archive windows.
+- [ ] Evaluate frozen candidates strictly out-of-sample on untouched hold-out windows (`#250+`):
+  `venv/bin/python -u -m polybot.backtest.calibrate --data data/raw --mode frozen --skip-windows 249 --train-ratio 0.0 --platt-a 0.8727 --platt-b 0.0`
 - [ ] Deploy the passing candidate (if any) on `polybot-paper` with **flat `$2.00` sizing** (`INITIAL_RECOVERY_MULTIPLIER=1.0`) and PolyBolt live feeds for forward sanity check.
 - [ ] **Go / No-Go Decision Gate (Protect Real Capital):**
   - **GO:** Out-of-sample backtest clears **`> +2–3%` ROI after fees and `400ms` slippage/latency across `>= 150` trades** and flat forward paper matches empirical win-rate expectations.

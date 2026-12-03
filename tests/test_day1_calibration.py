@@ -255,3 +255,12 @@ def test_per_side_adverse_drift_and_day2_sweep_configs():
     assert sweep_cfgs[0][0] == "A_bench_89_91"
     assert any(c.order_style == "maker" for _, c in sweep_cfgs)
     assert any(c.prefer_binance_spot for _, c in sweep_cfgs)
+
+    from polybot.backtest.calibrate import build_day3_frozen_configs
+    frozen = build_day3_frozen_configs()
+    assert [name for name, _ in frozen] == [
+        "A_bench_89_91",
+        "B9_220_285_p85_95_e30_z15",
+        "B11_220_285_p85_96_e40_z15",
+        "B0_220_285_p85_96_e25_z12",
+    ]
