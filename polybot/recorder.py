@@ -366,9 +366,13 @@ class MarketRecorder:
         if manifest_path.exists():
             try:
                 with open(manifest_path, "r", encoding="utf-8") as f:
-                    manifest = json.load(f)
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        manifest = loaded
             except Exception:
                 pass
+        if not isinstance(manifest.get("windows"), dict):
+            manifest["windows"] = {}
 
         # Find completed window dirs (never compress active window or windows still awaiting resolution)
         pending_names = {str(p.get("window_start")) for p in self._pending_resolutions}
@@ -385,27 +389,29 @@ class MarketRecorder:
         for sdir in to_compress:
             w_start = sdir.name
             tar_path = raw_dir / f"{w_start}.tar.gz"
-            if not tar_path.exists():
+            if not tar_path.exists() or tar_path.stat().st_size == 0:
                 log.info("Compressing window %s into %s...", w_start, tar_path.name)
                 with tarfile.open(tar_path, "w:gz") as tar:
                     tar.add(sdir, arcname=sdir.name)
 
-                # Read resolution if available
-                res_file = sdir / "resolution.json"
-                winner = None
-                if res_file.exists():
-                    try:
-                        with open(res_file, "r", encoding="utf-8") as rf:
-                            winner = json.load(rf).get("winner")
-                    except Exception:
-                        pass
+            # Read resolution if available
+            res_file = sdir / "resolution.json"
+            winner = None
+            if res_file.exists():
+                try:
+                    with open(res_file, "r", encoding="utf-8") as rf:
+                        winner = json.load(rf).get("winner")
+                except Exception:
+                    pass
 
+            if w_start not in manifest["windows"]:
                 manifest["windows"][w_start] = {
                     "archive": tar_path.name,
                     "compressed_at": time.time(),
                     "winner": winner,
                 }
-                # Remove uncompressed directory
+            # Remove uncompressed directory once valid tar exists
+            if tar_path.exists() and tar_path.stat().st_size > 0:
                 shutil.rmtree(sdir, ignore_errors=True)
 
         with open(manifest_path, "w", encoding="utf-8") as f:

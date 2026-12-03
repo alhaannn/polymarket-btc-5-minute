@@ -145,3 +145,31 @@ def test_pending_resolution_not_compressed_prematurely_and_polls_slowly(tmp_path
     with open(cfg.recorder.manifest_file, "r", encoding="utf-8") as f:
         manifest = json.load(f)
         assert manifest["windows"]["1700000000"]["winner"] == "Up"
+
+
+def test_rotate_recovers_manifest_without_windows_key_and_cleans_existing_tar(tmp_path: Path):
+    raw_dir = tmp_path / "raw_recover"
+    raw_dir.mkdir(parents=True)
+    cfg = PolybotConfig()
+    cfg.recorder.raw_dir = raw_dir
+    cfg.recorder.manifest_file = raw_dir / "manifest.json"
+    cfg.recorder.max_uncompressed_windows = 1
+
+    # Simulate legacy/foreign manifest.json missing the "windows" key
+    cfg.recorder.manifest_file.write_text(json.dumps({"entries": {}}), encoding="utf-8")
+    for i in range(2):
+        w_start = 1700000000 + i * 300
+        wdir = raw_dir / str(w_start)
+        wdir.mkdir()
+        (wdir / "metadata.json").write_text(json.dumps({"window_start": w_start}), encoding="utf-8")
+        (wdir / "resolution.json").write_text(json.dumps({"winner": "Up"}), encoding="utf-8")
+
+    # Pre-existing tar archive alongside leftover uncompressed dir
+    with tarfile.open(raw_dir / "1700000000.tar.gz", "w:gz") as tar:
+        tar.add(raw_dir / "1700000000", arcname="1700000000")
+
+    recorder = MarketRecorder(cfg)
+    recorder._rotate_and_compress()
+    assert not (raw_dir / "1700000000").exists()
+    assert (raw_dir / "1700000300").is_dir()
+    assert "1700000000" in json.loads(cfg.recorder.manifest_file.read_text(encoding="utf-8"))["windows"]
