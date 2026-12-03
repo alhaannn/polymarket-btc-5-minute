@@ -32,14 +32,16 @@ class FilterEngine:
 
     def __init__(self, config: Optional[StrategyConfig] = None):
         self.config = config or StrategyConfig()
-        self.lead_history: List[Tuple[float, float]] = []  # [(timestamp_sec, lead_usd)]
+        self._lead_history: Dict[str, List[Tuple[float, float]]] = {"Up": [], "Down": []}
+        self.lead_history = self._lead_history["Up"]  # [(timestamp_sec, lead_usd)]
 
-    def record_lead(self, ts_sec: float, lead_usd: float) -> None:
-        """Keep a rolling 90-second history of leads for adverse drift detection."""
-        self.lead_history.append((ts_sec, lead_usd))
+    def record_lead(self, ts_sec: float, lead_usd: float, side: str = "Up") -> None:
+        """Keep a rolling 90-second per-side history of leads for adverse drift detection."""
+        hist = self._lead_history.setdefault(side, [])
+        hist.append((ts_sec, lead_usd))
         cutoff = ts_sec - 90.0
-        while self.lead_history and self.lead_history[0][0] < cutoff:
-            self.lead_history.pop(0)
+        while hist and hist[0][0] < cutoff:
+            hist.pop(0)
 
     def check_lead_size(self, z_score: float, lead_usd: float) -> Optional[str]:
         if abs(lead_usd) < self.config.min_lead_usd:
@@ -53,15 +55,16 @@ class FilterEngine:
         Check if the favorable lead has eroded by more than adverse_drift_max_pct
         over the last window_sec.
         """
-        if len(self.lead_history) < 2:
+        hist = self._lead_history.get(side, [])
+        if len(hist) < 2:
             return None
 
-        now = self.lead_history[-1][0]
-        cur_lead = self.lead_history[-1][1]
+        now = hist[-1][0]
+        cur_lead = hist[-1][1]
         target_ts = now - window_sec
 
         # Find closest historical point
-        past_point = min(self.lead_history, key=lambda x: abs(x[0] - target_ts))
+        past_point = min(hist, key=lambda x: abs(x[0] - target_ts))
         if now - past_point[0] < window_sec * 0.5:
             return None  # Not enough lookback history yet
 

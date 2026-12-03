@@ -226,13 +226,32 @@ def test_window_manifest_cache_for_tar_archives(tmp_path: Path, monkeypatch):
 
     valid1 = loader.filter_valid_windows(discovered)
     assert valid1 == [tar_path]
-    assert (raw_dir / "manifest.json").exists()
+    assert (raw_dir / "validity_index.json").exists()
 
-    # Second pass must hit manifest.json without calling has_valid_metadata
+    # Second pass must hit validity_index.json without calling has_valid_metadata
     def _should_not_scan(_path: Path) -> bool:
-        raise AssertionError("Expected manifest.json hit without decompressing archive")
+        raise AssertionError("Expected validity_index.json hit without decompressing archive")
 
     monkeypatch.setattr(loader, "has_valid_metadata", _should_not_scan)
     assert loader.filter_valid_windows() == [tar_path]
-    # discover_windows must ignore manifest.json
+    # discover_windows must ignore validity_index.json
     assert loader.discover_windows() == [tar_path]
+
+
+def test_per_side_adverse_drift_and_day2_sweep_configs():
+    """Per-side FilterEngine lead tracking avoids Up/Down contamination and Day-2 sweep builds valid configs."""
+    from polybot.backtest.calibrate import build_day2_sweep_configs
+    from polybot.filters import FilterEngine
+
+    fe = FilterEngine(StrategyConfig(adverse_drift_max_pct=0.40))
+    # Interleave Up (steady +50 -> +48) and Down (-50 -> -48)
+    for dt, val in ((0.0, 50.0), (15.0, 49.0), (30.0, 48.0)):
+        fe.record_lead(100.0 + dt, val, side="Up")
+        fe.record_lead(100.0 + dt, -val, side="Down")
+    assert fe.check_adverse_drift("Up", window_sec=30.0) is None
+
+    sweep_cfgs = build_day2_sweep_configs(platt_a=0.8727, platt_b=0.0)
+    assert len(sweep_cfgs) >= 15
+    assert sweep_cfgs[0][0] == "A_bench_89_91"
+    assert any(c.order_style == "maker" for _, c in sweep_cfgs)
+    assert any(c.prefer_binance_spot for _, c in sweep_cfgs)

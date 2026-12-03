@@ -239,6 +239,56 @@ def build_hypothesis_configs(platt_a: float = 1.0, platt_b: float = 0.0) -> List
     ]
 
 
+def build_day2_sweep_configs(platt_a: float = 1.0, platt_b: float = 0.0) -> List[Tuple[str, StrategyConfig]]:
+    """Day-2 sweep grid focused around winning late-TWAP edge + basis-adjusted Binance + re-quoting maker."""
+    base = StrategyConfig(
+        strategy_name="edge",
+        stake_usd=5.0,
+        latency_ms=400,
+        taker_fee_rate=0.001,
+        maker_fee_rate=0.0,
+        use_twap_model=True,
+        platt_a=platt_a,
+        platt_b=platt_b,
+        reject_adverse_price_drop=0.005,
+    )
+    return [
+        (
+            "A_bench_89_91",
+            replace(
+                base,
+                strategy_name="reversal",
+                initial_stake_usd=5.0,
+                reversal_stake_usd=0.0,
+                enable_reversals=False,
+                initial_prob_min=0.89,
+                initial_prob_max=0.91,
+                price_ceiling=0.910,
+                reversal_window_start_sec=180.0,
+                initial_snipe_end_sec=210.0,
+            ),
+        ),
+        ("B0_220_285_p85_96_e25_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.85, price_max=0.96, min_edge=0.025, z_min=1.2)),
+        ("B1_210_285_p85_96_e25_z12", replace(base, entry_start_sec=210.0, entry_end_sec=285.0, price_min=0.85, price_max=0.96, min_edge=0.025, z_min=1.2)),
+        ("B2_235_285_p85_96_e25_z12", replace(base, entry_start_sec=235.0, entry_end_sec=285.0, price_min=0.85, price_max=0.96, min_edge=0.025, z_min=1.2)),
+        ("B3_240_290_p85_96_e20_z10", replace(base, entry_start_sec=240.0, entry_end_sec=290.0, price_min=0.85, price_max=0.96, min_edge=0.020, z_min=1.0)),
+        ("B4_250_290_p85_96_e20_z10", replace(base, entry_start_sec=250.0, entry_end_sec=290.0, price_min=0.85, price_max=0.96, min_edge=0.020, z_min=1.0)),
+        ("B5_220_285_p75_94_e30_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.75, price_max=0.94, min_edge=0.030, z_min=1.2)),
+        ("B6_220_285_p78_95_e25_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.78, price_max=0.95, min_edge=0.025, z_min=1.2)),
+        ("B7_220_285_p80_94_e30_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.80, price_max=0.94, min_edge=0.030, z_min=1.2)),
+        ("B8_220_285_p85_94_e30_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.85, price_max=0.94, min_edge=0.030, z_min=1.2)),
+        ("B9_220_285_p85_95_e30_z15", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.85, price_max=0.95, min_edge=0.030, z_min=1.5)),
+        ("B10_220_285_p85_96_e35_z12", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.85, price_max=0.96, min_edge=0.035, z_min=1.2)),
+        ("B11_220_285_p85_96_e40_z15", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.85, price_max=0.96, min_edge=0.040, z_min=1.5)),
+        ("B12_220_285_p80_95_e40_z14", replace(base, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.80, price_max=0.95, min_edge=0.040, z_min=1.4)),
+        ("C1_bn_200_285_p75_94_e30", replace(base, prefer_binance_spot=True, entry_start_sec=200.0, entry_end_sec=285.0, price_min=0.75, price_max=0.94, min_edge=0.030, z_min=1.2)),
+        ("C2_bn_220_285_p82_95_e30", replace(base, prefer_binance_spot=True, entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.82, price_max=0.95, min_edge=0.030, z_min=1.2)),
+        ("E1_mkr_220_285_p80_94_e25", replace(base, order_style="maker", entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.80, price_max=0.94, min_edge=0.025, z_min=1.2)),
+        ("E2_mkr_220_285_p75_94_e30", replace(base, order_style="maker", entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.75, price_max=0.94, min_edge=0.030, z_min=1.2)),
+        ("E3_mkr_bn_210_285_p75_94", replace(base, order_style="maker", prefer_binance_spot=True, entry_start_sec=210.0, entry_end_sec=285.0, price_min=0.75, price_max=0.94, min_edge=0.030, z_min=1.2)),
+    ]
+
+
 def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dict[str, Any]:
     """Runs empirical calibration + chronological train/test hypothesis evaluation from in-memory windows."""
     valid = [w for w in windows if w.winner and w.strike_price_K > 0]
@@ -255,9 +305,18 @@ def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dic
     )
 
 
-def evaluate_path_a_from_loader(loader: WindowDataLoader, paths: List[Path], train_ratio: float = 0.70) -> Dict[str, Any]:
-    """Memory-safe fast streaming evaluator: Pass 1 reads prices only, Pass 2 replays all 5 strategies in 1 pass."""
+def evaluate_path_a_from_loader(
+    loader: WindowDataLoader,
+    paths: List[Path],
+    train_ratio: float = 0.70,
+    config_builder: Any = build_hypothesis_configs,
+    max_windows: Optional[int] = None,
+    platt_override: Optional[Tuple[float, float]] = None,
+) -> Dict[str, Any]:
+    """Memory-safe fast streaming evaluator: Pass 1 reads prices only, Pass 2 replays strategies in 1 shared pass."""
     valid_paths = loader.filter_valid_windows(paths)
+    if max_windows is not None and max_windows > 0:
+        valid_paths = valid_paths[:max_windows]
 
     split_idx = max(1, int(len(valid_paths) * train_ratio)) if valid_paths else 0
     tr_paths = valid_paths[:split_idx]
@@ -273,21 +332,23 @@ def evaluate_path_a_from_loader(loader: WindowDataLoader, paths: List[Path], tra
     # Pass 1: fast price-only load (skips 100k+ market.jsonl lines/window)
     train_samples: List[CalibrationSample] = []
     train_gaps: List[float] = []
-    for idx, p in enumerate(tr_paths, 1):
-        w = loader.load_window(p, include_market=False)
-        if w is not None and w.winner and w.strike_price_K > 0:
-            s_list, g_list = extract_calibration_samples([w])
-            train_samples.extend(s_list)
-            train_gaps.extend(g_list)
-        del w
-        gc.collect()
-        if verbose and (idx % 25 == 0 or idx == len(tr_paths)):
-            print(f"[calibrate] Pass 1 (prices) {idx}/{len(tr_paths)}", flush=True)
-
-    platt_a, platt_b = fit_platt_scaling([s.p_twap_raw for s in train_samples], [s.outcome for s in train_samples])
+    if platt_override is None:
+        for idx, p in enumerate(tr_paths, 1):
+            w = loader.load_window(p, include_market=False)
+            if w is not None and w.winner and w.strike_price_K > 0:
+                s_list, g_list = extract_calibration_samples([w])
+                train_samples.extend(s_list)
+                train_gaps.extend(g_list)
+            del w
+            gc.collect()
+            if verbose and (idx % 25 == 0 or idx == len(tr_paths)):
+                print(f"[calibrate] Pass 1 (prices) {idx}/{len(tr_paths)}", flush=True)
+        platt_a, platt_b = fit_platt_scaling([s.p_twap_raw for s in train_samples], [s.outcome for s in train_samples])
+    else:
+        platt_a, platt_b = platt_override
     cal_model = ProbabilityModel(platt_a=platt_a, platt_b=platt_b)
 
-    hyps = build_hypothesis_configs(platt_a=platt_a, platt_b=platt_b)
+    hyps = config_builder(platt_a=platt_a, platt_b=platt_b)
     train_runs = [
         (BacktestEngine(PolybotConfig(strategy=scfg)), ReversalStrategy(scfg) if scfg.strategy_name == "reversal" else EdgeStrategy(scfg))
         for _, scfg in hyps
@@ -478,11 +539,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Calibrate ProbabilityModel and evaluate Path-A hypotheses")
     parser.add_argument("--data", type=str, default="data/raw", help="Path to raw recorded windows directory")
     parser.add_argument("--train-ratio", type=float, default=0.70, help="Chronological train split ratio")
+    parser.add_argument("--mode", choices=["day1", "sweep"], default="day1", help="Evaluation grid: day1 (5 hypotheses) or sweep (Day-2 19-variant grid)")
+    parser.add_argument("--max-windows", type=int, default=0, help="Optional cap on valid chronological windows (e.g. 249 to freeze Day-1 split)")
+    parser.add_argument("--platt-a", type=float, default=None, help="Optional pre-fitted Platt scale a (skips Pass 1 if --platt-b is also set)")
+    parser.add_argument("--platt-b", type=float, default=None, help="Optional pre-fitted Platt intercept b")
     args = parser.parse_args()
 
     loader = WindowDataLoader(args.data)
     paths = loader.discover_windows()
-    res = evaluate_path_a_from_loader(loader, paths, train_ratio=args.train_ratio)
+    builder = build_day2_sweep_configs if args.mode == "sweep" else build_hypothesis_configs
+    platt_override = (args.platt_a, args.platt_b) if (args.platt_a is not None and args.platt_b is not None) else None
+    res = evaluate_path_a_from_loader(
+        loader,
+        paths,
+        train_ratio=args.train_ratio,
+        config_builder=builder,
+        max_windows=(args.max_windows or None),
+        platt_override=platt_override,
+    )
     print(format_report(res))
 
 

@@ -179,6 +179,19 @@ class BacktestEngine:
                 if has_pending:
                     cls._cancel_stale_maker_orders(eng.execution, strat, current_btc_price, ts, health)
                     eng.execution.process_pending_orders(ts, books)
+                    if (
+                        isinstance(strat, EdgeStrategy)
+                        and strat.has_traded
+                        and last_signals[idx] is not None
+                        and last_signals[idx].order_type == "maker"
+                        and not eng.execution.pending_orders
+                        and win.slug not in eng.execution.open_positions
+                        and len(eng.execution.settled_positions) == prev_settled_indices[idx]
+                    ):
+                        # Unfilled maker bid timed out or cancelled before fill -> allow re-quoting
+                        strat.has_traded = False
+                        strat.active_position = None
+                        last_signals[idx] = None
 
                 if (not getattr(strat, "has_traded", False)) or getattr(strat.config, "early_exit", False):
                     sig = strat.on_tick(current_btc_price, ts, books, health)

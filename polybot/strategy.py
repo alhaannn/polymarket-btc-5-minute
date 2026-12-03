@@ -311,10 +311,12 @@ class EdgeStrategy(BaseStrategy):
         if health and health.chainlink.last_price and health.binance.last_price:
             cl_p = health.chainlink.last_price
             bn_p = health.binance.last_price
-            if self._last_cl_price != cl_p:
+            cl_ts_ms = health.chainlink.last_tick_ts_ms or 0
+            bn_ts_ms = health.binance.last_tick_ts_ms or 0
+            if self._last_cl_price != cl_p and abs(cl_ts_ms - bn_ts_ms) <= 3000:
                 self._last_cl_price = cl_p
                 sample_basis = cl_p - bn_p
-                self._cl_bn_basis = sample_basis if self._cl_bn_basis == 0.0 else (0.9 * self._cl_bn_basis + 0.1 * sample_basis)
+                self._cl_bn_basis = sample_basis if self._cl_bn_basis == 0.0 else (0.75 * self._cl_bn_basis + 0.25 * sample_basis)
 
         spot = current_price
         if getattr(self.config, "prefer_binance_spot", False) and health and health.binance.last_price:
@@ -416,8 +418,8 @@ class EdgeStrategy(BaseStrategy):
             # Compute calibrated probability
             m_output = self._compute_side_model(spot, time_left, vol_per_sec, side, locked_twap)
 
-            # Record lead for adverse drift tracking
-            self.filter_engine.record_lead(timestamp_sec, m_output.lead_usd)
+            # Record per-side lead for adverse drift tracking
+            self.filter_engine.record_lead(timestamp_sec, m_output.lead_usd, side=side)
 
             # Evaluate pre-trade filter suite with simulated replay clock
             filter_res, fill = self.filter_engine.evaluate_entry(

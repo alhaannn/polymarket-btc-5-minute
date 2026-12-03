@@ -139,15 +139,15 @@ class WindowDataLoader:
             return False
 
     def filter_valid_windows(self, paths: Optional[List[Path]] = None) -> List[Path]:
-        """Filters valid resolved windows using an incremental manifest.json cache for .tar.gz archives."""
+        """Filters valid resolved windows using an incremental validity_index.json cache for .tar.gz archives."""
         target_paths = self.discover_windows() if paths is None else paths
-        manifest_path = self.raw_data_dir / "manifest.json"
+        index_path = self.raw_data_dir / "validity_index.json"
         cached_entries: Dict[str, Dict[str, Any]] = {}
-        if manifest_path.exists():
+        if index_path.exists():
             try:
-                raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                if isinstance(raw_manifest, dict) and isinstance(raw_manifest.get("entries"), dict):
-                    cached_entries = raw_manifest["entries"]
+                raw_index = json.loads(index_path.read_text(encoding="utf-8"))
+                if isinstance(raw_index, dict) and isinstance(raw_index.get("entries"), dict):
+                    cached_entries = raw_index["entries"]
             except Exception:
                 cached_entries = {}
 
@@ -184,15 +184,15 @@ class WindowDataLoader:
                     valid_paths.append(p)
 
         if dirty and self.raw_data_dir.exists():
-            tmp_path = manifest_path.with_suffix(".json.tmp")
+            tmp_path = index_path.with_suffix(".json.tmp")
             try:
                 tmp_path.write_text(
                     json.dumps({"entries": cached_entries}, indent=2, sort_keys=True),
                     encoding="utf-8",
                 )
-                tmp_path.replace(manifest_path)
+                tmp_path.replace(index_path)
             except Exception as e:
-                log.warning("Could not write window manifest %s: %s", manifest_path, e)
+                log.warning("Could not write window index %s: %s", index_path, e)
                 if tmp_path.exists():
                     try:
                         tmp_path.unlink()
