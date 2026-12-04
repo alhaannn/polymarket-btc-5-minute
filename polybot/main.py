@@ -64,7 +64,6 @@ async def run_recorder(
                 password_hash=config.dashboard.auth_password_hash,
                 pin_hash=config.dashboard.auth_pin_hash,
                 session_secret=config.dashboard.auth_session_secret,
-                session_expiry_sec=config.dashboard.session_expiry_sec,
             )
         dash_server = RecorderDashboardServer(
             recorder,

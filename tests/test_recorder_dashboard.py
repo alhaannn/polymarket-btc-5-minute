@@ -93,3 +93,37 @@ def test_recorder_dashboard_state_logs_and_auth(tmp_path):
     assert stop_res.status_code == 200
     assert stopped_called == [True]
     assert rec.get_dashboard_snapshot()["status"] == "STOPPED"
+
+
+def test_recorder_dashboard_auth_from_config(tmp_path):
+    from polybot.main import run_recorder
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    cfg = PolybotConfig()
+    cfg.recorder.raw_dir = tmp_path / "raw"
+    cfg.recorder.manifest_file = cfg.recorder.raw_dir / "manifest.json"
+    cfg.dashboard.enabled = True
+    cfg.dashboard.auth_enabled = True
+    cfg.dashboard.auth_username = "admin"
+    cfg.dashboard.auth_password_hash = hash_secret("pw123")
+    cfg.dashboard.auth_session_secret = "s3cr3t"
+    cfg.dashboard.port = 18084
+
+    async def _exercise():
+        with patch("polybot.recorder.MarketRecorder.start", new=AsyncMock()) as m_start, \
+             patch("polybot.recorder.MarketRecorder.stop", new=AsyncMock()) as m_stop, \
+             patch("polybot.dashboard.recorder_server.RecorderDashboardServer.start", new=AsyncMock()) as d_start, \
+             patch("polybot.dashboard.recorder_server.RecorderDashboardServer.stop", new=AsyncMock()) as d_stop, \
+             patch("polybot.main.MarketRecorder") as cls_rec:
+            inst = cls_rec.return_value
+            inst.auto_stop_requested = True
+            inst.stop_reason = "test"
+            inst.start = m_start
+            inst.stop = m_stop
+            await run_recorder(cfg, started_at_ts=1796418579.0)
+            d_start.assert_awaited_once()
+            d_stop.assert_awaited_once()
+            m_start.assert_awaited_once_with(started_at_ts=1796418579.0)
+
+    asyncio.run(_exercise())
