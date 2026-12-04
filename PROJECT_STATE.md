@@ -11,7 +11,7 @@ Path-A Day-3 exact-fee validation succeeded on `352` untouched hold-out windows 
 
 ---
 
-## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-05 02:35 IST`)
+## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-05 03:00 IST`)
 
 Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 
@@ -21,12 +21,12 @@ Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 | **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`EdgeStrategy` (`B0`)**: `$50.00` equity (stats reset, `222` historical rows kept), `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 2.5%`, `Z ≥ 1.2`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
 | **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`EdgeStrategy` (`B9`)**: `$50.00` equity (stats reset, `112` historical rows kept), `$5.00` flat, `220–285s`, `0.85–0.95`, `Edge ≥ 3.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
 | **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`EdgeStrategy` (`B11`)**: `$50.00` fresh equity, `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 4.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
-| **`polybot-recorder`** | — | `data/raw/*.tar.gz` | **Fresh 7-Day Compact Session (`--no-autorestart`)**: `--max-hours 168`, `--min-free-gb 1.5`, compact CLOB (`book`/`price_changes`/`last_trade_price` active tokens only) + 100ms Binance flow + lossless Chainlink/TWAP & Gamma resolution |
+| **`polybot-recorder`** | `/recorder/` (`8084`) | `data/raw/*.tar.gz` | **Fresh 7-Day Compact Session (`--no-autorestart`, `started_at_ts=1796418579`)**: `--max-hours 168`, `--min-free-gb 1.5`, live web monitor (`/recorder/`), compact CLOB + 100ms Binance flow + lossless Chainlink/TWAP |
 
 Latest commits on branch `feature/new-5m-strategy`:
-- `ad9ef5f`: Add `INITIAL_LOSS_COOLDOWN_SEC` (1h pause on any initial loss, preserving `4x` x 2-win recovery; `apply_initial_loss_protection` helper in `polybot/main.py`).
-- `a83b97a`: Non-blocking Gamma polling + 20-minute resolution timeout in `polybot/recorder.py`.
-- `eb76ccc`: Migrate `RTDSFeed` to authenticated PolyBolt (`price.crypto` + `price.crypto.twap`), save Gamma `priceToBeat`/`finalPrice` in `resolution.json`, separate `chainlink_twap` in `WindowDataLoader`.
+- `ca86eed`: Deploy `B0`/`B9`/`B11` Edge paper fleet (`$50` equity / `$5` flat), Edge Quant Dashboard, and history-preserving reset.
+- `6dde8b2`: Compact 7-day recording (100ms Binance coalescing, active-token CLOB filtering), `168h` auto-stop & `1.5 GB` free-disk guard.
+- `7f299ac` / `263ad3f`: Dedicated Recorder Web Dashboard (`127.0.0.1:8084`, NGINX `/recorder/`, isolated `recorder_session_id` auth cookie).
 
 ---
 
@@ -37,7 +37,7 @@ Latest commits on branch `feature/new-5m-strategy`:
 2. **Legacy RTDS (`wss://ws-live-data.polymarket.com`) Is Deprecated (`statusCode 400`):**
    Polymarket moved Chainlink crypto feeds to authenticated **PolyBolt (`wss://ws-live-v2.polymarket.com/ws`)**.
    - `polybot/feeds/rtds.py` derives L2 CLOB credentials from `POLY_PRIVATE_KEY` (`derive_polybolt_credentials`), subscribes to `price.crypto` (`feed="chainlink"`) and `price.crypto.twap` (`window_seconds=60`, `feed="chainlink_twap"`), and keeps legacy RTDS message parsing for tests.
-   - **Important:** `.env.paper` and `.env.paper1` do not contain `POLY_PRIVATE_KEY`, so bots running without PolyBolt credentials fall back to Binance spot at rollover for `strike_k` (`polybot/main.py:512`), which diverged by `$84.84` on `1796232300` (`$59,437.65` fallback vs `$59,352.81` `priceToBeat`). Any new calibrated live/paper engine must consume live PolyBolt Chainlink + TWAP.
+   - **Important:** Read-only PolyBolt L2 credentials (`PAPER` simulation mode — no live order signing on paper bots) are configured across `.env.paper`, `.env.paper1`, and `.env.paper2` so every paper engine tracks live Chainlink Spot + 60s TWAP (`K = priceToBeat`) instead of falling back to Binance spot.
 
 ---
 
@@ -66,6 +66,7 @@ Latest commits on branch `feature/new-5m-strategy`:
 | Gamma | `polybot/gamma.py` | Market discovery & resolution (`get_resolution_details` captures `winner`, `priceToBeat`, `finalPrice`) |
 | Strategy | `polybot/strategy.py` | `LegacyStrategy`, `EdgeStrategy` (Brownian + TWAP + filters), `ReversalStrategy`, `InitialRecoveryTracker` |
 | Math & Risk | `polybot/model.py`, `filters.py`, `risk.py`, `tz.py` | `ProbabilityModel` (`compute_probability` & `compute_twap_probability`), `RollingEWMAVol`, `FilterEngine`, `RiskManager`, IST schedule |
-| Recording | `polybot/recorder.py` | 24/7 JSONL writer (`WindowWriter`), non-blocking Gamma resolution poller, `.tar.gz` archiving |
+| Recording | `polybot/recorder.py` | 24/7 compact JSONL writer (`WindowWriter`), 100ms Binance flow, active-token CLOB filter, auto-stop limits & telemetry snapshot |
+| Dashboards | `polybot/dashboard/server.py`, `recorder_server.py`, `auth.py`, `state.py` | Edge Quant Trading UI (`/`, `/paper/`, `/paper1/`, `/paper2/`) and dedicated Recorder Monitor UI (`/recorder/`) |
 | Backtesting | `polybot/backtest/loader.py`, `engine.py`, `sweep.py`, `report.py`, `calibrate.py` | Parses raw/tar windows, replays ticks via `PaperExecutionEngine` (`_NullLedger`), fits Platt `(a, b)` & evaluates Path-A hypotheses |
 | Runtime | `polybot/main.py`, `polybot/execution/paper.py`, `live.py` | Async loops, UI state sync, `apply_initial_loss_protection`, execution engines & SQLite ledgers |

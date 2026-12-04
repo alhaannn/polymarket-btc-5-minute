@@ -60,7 +60,7 @@ Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance +
   - **`B9_220_285_p85_95_e30_z15`**: `price 0.85–0.95`, `min_edge 0.030`, `z_min 1.5` (`Tr 100.0% / +10.89% | Val 92.6% / +2.06%`)
   - **`B11_220_285_p85_96_e40_z15`**: `price 0.85–0.96`, `min_edge 0.040`, `z_min 1.5` (`Tr 96.0% / +6.74% | Val 92.6% / +2.34%`)
   - **`B0_220_285_p85_96_e25_z12`**: `price 0.85–0.96`, `min_edge 0.025`, `z_min 1.2` (`Tr 93.9% / +4.00% | Val 92.9% / +2.64%`)
-- [ ] Let `polybot-recorder` collect `~250+` completely untouched hold-out windows (`windows #250+`) overnight.
+- [x] Collected `352` untouched hold-out windows (`windows #250–#601` of `605`) for Day-3 OOS evaluation.
 
 ### Day 3 (`Hours 48–72`: Dec 4 Night $\to$ Dec 5 Night, Validated on `352` Untouched Windows)
 - [x] Evaluated frozen candidates strictly out-of-sample on `352` untouched windows (`#250–#601` of `605` discovered) **with exact Polymarket 5m taker fee (`0.07 * p * (1 - p)`) + `400ms` latency + book depth**:
@@ -69,6 +69,6 @@ Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance +
   - **`B9_220_285_p85_95_e30_z15`**: `113` trades, `92.9%` WR vs `90.8%` BE $\to$ **`+$12.69` (`+2.25%` ROI)** *(Cleared > +2% exact-fee gate)*
   - `B0_220_285_p85_96_e25_z12`: `127` trades, `92.9%` WR vs `91.2%` BE $\to$ **`+$11.45` (`+1.80%` ROI)**
 - [x] Deployed all 3 Edge variants (`B0` in `paper`, `B9` in `paper1`, `B11` in `paper2`) with **`$50.00` starting equity**, **`$5.00` flat sizing**, authenticated PolyBolt Chainlink + 60s TWAP feeds, non-destructive history-preserving stats reset, and redesigned **Edge Quant Dashboard** (`/paper/`, `/paper1/`, `/paper2/`).
-- [x] Cleared prior `5.3 GB` raw archives and started a **fresh 7-day compact archival session** (`--max-hours 168`, `--min-free-gb 1.5`, PM2 `--no-autorestart`) retaining Chainlink Spot/TWAP + 100ms Binance flow (`buy_qty`/`sell_qty`) + active-token CLOB books/deltas/`last_trade_price` prints for deep multi-day research.
+- [x] Cleared prior `5.3 GB` raw archives, launched a **fresh 7-day compact archival session** (`--max-hours 168`, `--min-free-gb 1.5`, PM2 `--no-autorestart`), and deployed its dedicated **Recorder Web Dashboard** (`/recorder/` on `127.0.0.1:8084`).
 - [ ] **Final Live Promotion Gate (After Paper Forward Check + 7-Day Replay):**
   - Keep `polybot-live` completely untouched until `B0`/`B9`/`B11` paper forward equity curves match backtest expectations and the 7-day compact archive (`~2,016` windows) confirms positive exact-fee ROI across a full week of market regimes.
