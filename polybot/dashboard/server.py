@@ -193,7 +193,12 @@ def create_dashboard_app(
         auth_err = check_auth(request)
         if auth_err:
             return auth_err
-        summary = ledger.get_performance_summary()
+        baseline_ts = (
+            capital_mgr.ledger.get_latest_equity_reset_ts()
+            if (capital_mgr and hasattr(capital_mgr, "ledger"))
+            else getattr(state, "session_baseline_ts", None)
+        )
+        summary = ledger.get_performance_summary(min_ts=baseline_ts)
         return secure_response(JSONResponse(summary))
 
     async def get_trades(request: Request) -> Response:

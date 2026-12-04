@@ -289,6 +289,11 @@ class EdgeStrategy(BaseStrategy):
         self._twap_last_ts: float = 0.0
         self._cl_bn_basis: float = 0.0
         self._last_cl_price: Optional[float] = None
+        self._last_telemetry: Dict[str, Any] = {}
+
+    def get_telemetry(self) -> Dict[str, Any]:
+        """Returns latest real-time EdgeStrategy diagnostic snapshot for dashboard UI."""
+        return dict(self._last_telemetry)
 
     def reset_window(self, window_start: int, strike_price_K: Optional[float]) -> None:
         self.window_start = window_start
@@ -300,6 +305,7 @@ class EdgeStrategy(BaseStrategy):
         self._twap_count = 0
         self._twap_last_ts = 0.0
         self._last_cl_price = None
+        self._last_telemetry = {}
 
     def _effective_spot_and_twap(
         self,
@@ -372,6 +378,145 @@ class EdgeStrategy(BaseStrategy):
         base_edge = self.config.min_edge
         # Default: constant min_edge
         return base_edge
+
+    def snapshot_telemetry(
+        self,
+        current_price: float,
+        timestamp_sec: float,
+        books: Dict[str, TokenOrderBook],
+        health: Optional[FeedHealthTracker] = None,
+        official_twap: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Builds a non-mutating real-time telemetry snapshot for dashboard display."""
+        elapsed = max(0.0, timestamp_sec - self.window_start) if self.window_start > 0 else 0.0
+        time_left = max(0.0, 300.0 - elapsed)
+        cl_spot = health.chainlink.last_price if health else None
+        bn_spot = health.binance.last_price if health else None
+        effective_spot = current_price
+        if getattr(self.config, "prefer_binance_spot", False) and bn_spot:
+            bn_ts = (health.binance.last_tick_ts_ms or 0) if health else 0
+            cl_ts = (health.chainlink.last_tick_ts_ms or 0) if health else 0
+            if bn_ts >= cl_ts and self._cl_bn_basis != 0.0:
+                effective_spot = bn_spot + self._cl_bn_basis
+
+        twap_w = float(getattr(self.config, "twap_window_sec", 60.0) or 60.0)
+        locked_twap = (self._twap_sum / self._twap_count) if (getattr(self.config, "use_twap_model", False) and elapsed >= (300.0 - twap_w) and self._twap_count > 0) else None
+        vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
+        vol_spike_ratio = self.ewma_vol.get_vol_spike_ratio()
+        vol_regime = "low" if vol_per_sec < 0.0001 else ("medium" if vol_per_sec < 0.0003 else "high")
+        required_edge = self.get_dynamic_min_edge(time_left)
+        in_window = self.config.entry_start_sec <= elapsed <= self.config.entry_end_sec
+        feed_err = self.filter_engine.check_feed_health(health, current_ts=timestamp_sec)
+        vol_err = self.filter_engine.check_vol_spike(vol_spike_ratio)
+
+        sides_data: Dict[str, Dict[str, Any]] = {}
+        for side in ("Up", "Down"):
+            book = books.get(side)
+            best_ask = book.best_ask() if book else None
+            best_bid = book.best_bid() if book else None
+            spread = book.spread() if book else None
+            m_out = (
+                self._compute_side_model(effective_spot or 0.0, time_left, vol_per_sec, side, locked_twap)
+                if (self.strike_price_K and effective_spot and effective_spot > 0)
+                else None
+            )
+            entry_price = best_ask
+            fee_per_share = 0.0
+            net_edge = None
+            blocker = None
+
+            if not self.strike_price_K or not effective_spot or effective_spot <= 0:
+                blocker = "Awaiting Chainlink K / Spot"
+            elif self.has_traded:
+                blocker = f"Position entered ({self.active_position.side if self.active_position else 'OPEN'})"
+            elif not in_window:
+                blocker = f"Window opens at {int(self.config.entry_start_sec)}s" if elapsed < self.config.entry_start_sec else f"Window closed ({int(self.config.entry_end_sec)}s)"
+            elif feed_err:
+                blocker = feed_err
+
+            if entry_price is not None and entry_price > 0 and m_out is not None:
+                if self.config.order_style == "taker" and getattr(self.config, "use_5m_crypto_fee", False):
+                    est_shares = self.config.stake_usd / entry_price
+                    fee_per_share = calculate_polymarket_5m_crypto_fee(est_shares, entry_price) / est_shares
+                else:
+                    rate = self.config.maker_fee_rate if self.config.order_style == "maker" else self.config.taker_fee_rate
+                    fee_per_share = entry_price * rate
+                net_edge = m_out.p_calibrated - entry_price - fee_per_share
+
+            if blocker is None and m_out is not None:
+                lead_err = self.filter_engine.check_lead_size(m_out.z_score, m_out.lead_usd)
+                drift_err = self.filter_engine.check_adverse_drift(side, window_sec=30.0)
+                if lead_err:
+                    blocker = lead_err
+                elif vol_err:
+                    blocker = vol_err
+                elif drift_err:
+                    blocker = drift_err
+                elif entry_price is None:
+                    blocker = "No ask liquidity"
+                elif spread is None or spread > self.config.spread_max:
+                    blocker = f"Spread {(spread or 0):.3f} > {self.config.spread_max:.3f}"
+                elif not (self.config.price_min <= entry_price <= self.config.price_max):
+                    blocker = f"Ask {entry_price:.3f} outside [{self.config.price_min:.2f}, {self.config.price_max:.2f}]"
+                elif net_edge is None or net_edge < required_edge:
+                    blocker = f"Edge {((net_edge or 0) * 100):+.2f}% < {(required_edge * 100):.2f}%"
+
+            sides_data[side] = {
+                "p_raw": round(m_out.p_raw, 4) if m_out else None,
+                "p_cal": round(m_out.p_calibrated, 4) if m_out else None,
+                "z_score": round(m_out.z_score, 2) if m_out else 0.0,
+                "lead_usd": round(m_out.lead_usd, 2) if m_out else 0.0,
+                "best_ask": round(best_ask, 4) if best_ask is not None else None,
+                "best_bid": round(best_bid, 4) if best_bid is not None else None,
+                "spread": round(spread, 4) if spread is not None else None,
+                "fee_per_share": round(fee_per_share, 5),
+                "net_edge": round(net_edge, 4) if net_edge is not None else None,
+                "required_edge": round(required_edge, 4),
+                "qualified": blocker is None,
+                "blocker": blocker or "QUALIFIED",
+            }
+
+        lead_up = ((cl_spot or effective_spot or 0.0) - self.strike_price_K) if (self.strike_price_K and (cl_spot or effective_spot)) else None
+        twap_locked_pct = min(100.0, max(0.0, ((elapsed - (300.0 - twap_w)) / twap_w) * 100.0)) if twap_w > 0 and elapsed >= (300.0 - twap_w) else 0.0
+        div_ratio, is_div = health.get_divergence() if health else (None, False)
+        bn_cl_basis = (bn_spot - cl_spot) if (bn_spot and cl_spot) else (-self._cl_bn_basis if self._cl_bn_basis else None)
+
+        self._last_telemetry = {
+            "variant": getattr(self.config, "strategy_variant", "") or "EDGE",
+            "bot_label": getattr(self.config, "bot_label", "") or "",
+            "entry_start_sec": self.config.entry_start_sec,
+            "entry_end_sec": self.config.entry_end_sec,
+            "price_min": self.config.price_min,
+            "price_max": self.config.price_max,
+            "min_edge": required_edge,
+            "z_min": self.config.z_min,
+            "stake_usd": self.config.stake_usd,
+            "use_twap_model": bool(getattr(self.config, "use_twap_model", False)),
+            "use_5m_crypto_fee": bool(getattr(self.config, "use_5m_crypto_fee", False)),
+            "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
+            "platt_a": self.model.platt_a,
+            "platt_b": self.model.platt_b,
+            "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
+            "chainlink_spot": round(cl_spot, 2) if cl_spot else None,
+            "chainlink_twap": round(official_twap, 2) if official_twap else None,
+            "locked_twap": round(locked_twap, 2) if locked_twap else None,
+            "twap_locked_pct": round(twap_locked_pct, 1),
+            "binance_spot": round(bn_spot, 2) if bn_spot else None,
+            "bn_cl_basis_usd": round(bn_cl_basis, 2) if bn_cl_basis is not None else None,
+            "divergence_pct": round(div_ratio * 100.0, 3) if div_ratio is not None else None,
+            "is_divergent": bool(is_div),
+            "lead_usd": round(lead_up, 2) if lead_up is not None else None,
+            "vol_per_sec": round(vol_per_sec, 6),
+            "vol_spike_ratio": round(vol_spike_ratio, 2),
+            "vol_regime": vol_regime,
+            "in_window": in_window,
+            "has_traded": self.has_traded,
+            "active_side": self.active_position.side if self.active_position else None,
+            "feed_healthy": feed_err is None,
+            "feed_reason": feed_err or "OK",
+            "sides": sides_data,
+        }
+        return self._last_telemetry
 
     def on_tick(
         self,

@@ -49,6 +49,7 @@ let lastRenderedLogHash = '';
 const PAGE_SIZE = 50;
 let currentArchiveTab = 'orders';
 let allTrades = [];
+let sessionTradesOnly = false;
 let allCapitalTxs = [];
 let allArchiveLogs = [];
 const archivePages = {
@@ -305,8 +306,13 @@ function renderState(state) {
     renderSchedule(state.schedule);
   }
 
-  // 0.5 Execution Mode (Paper vs Live)
+  // 0.5 Execution Mode (Paper B0, Paper1 B9, Paper2 B11, vs Live)
+  const isEdge = state.strategy_name === 'edge';
+  const telem = state.edge_telemetry || null;
+  const variantTag = state.strategy_variant || (state.execution_mode === 'paper2' ? 'B11' : (state.execution_mode === 'paper1' ? 'B9' : 'B0'));
   const modePill = document.getElementById('pill-paper-mode');
+  const titleEl = document.querySelector('.brand-title');
+  const subTitleEl = document.querySelector('.brand-subtitle');
   if (modePill) {
     if (state.execution_mode === 'live') {
       modePill.className = 'status-pill mode-live';
@@ -315,18 +321,28 @@ function renderState(state) {
       if (document.title.includes('Paper')) {
         document.title = document.title.replace('Paper', 'Live');
       }
-      const titleEl = document.querySelector('.brand-title');
       if (titleEl && !titleEl.textContent.includes('Live')) {
         titleEl.textContent = 'Polymarket 5-Minute Live Trading Workstation';
+      }
+    } else if (isEdge) {
+      modePill.className = 'status-pill mode-paper';
+      const label = state.bot_label || (state.execution_mode === 'paper2' ? 'PAPER 2 • B11' : (state.execution_mode === 'paper1' ? 'PAPER 1 • B9' : 'PAPER • B0'));
+      modePill.innerHTML = `<span class="status-dot"></span> ${escapeHtml(label)}`;
+      modePill.title = 'Path-A 60s TWAP Edge Paper Simulation (No real orders).';
+      if (titleEl) {
+        titleEl.textContent = `Polymarket 5m Quant Workstation (${variantTag})`;
+      }
+      if (subTitleEl && telem) {
+        const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
+        const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
+        const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
+        const zStr = `${Number(telem.z_min).toFixed(1)}`;
+        subTitleEl.innerHTML = `60s TWAP Edge (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; $${Number(state.stake_usd || 5).toFixed(0)} Flat ($${Number(state.starting_equity_usd || 50).toFixed(0)} Seed)`;
       }
     } else if (state.execution_mode === 'paper1') {
       modePill.className = 'status-pill mode-paper';
       modePill.innerHTML = '<span class="status-dot"></span> PAPER 1 (INITIAL-ONLY)';
       modePill.title = 'Paper trading mode: Initial-Only (Maximum Safety, Zero Reversals).';
-      const subTitleEl = document.querySelector('.brand-subtitle');
-      if (subTitleEl) {
-        subTitleEl.innerHTML = 'Initial-Only v2 &bull; $5.00 Flat (89–90&cent;, CP&le;0.13) &bull; Trail(+$6/$5) &amp; MaxLoss -$10 &bull; 13:30–01:00 IST';
-      }
     } else {
       modePill.className = 'status-pill mode-paper';
       modePill.innerHTML = '<span class="status-dot"></span> PAPER SIMULATION';
@@ -369,57 +385,129 @@ function renderState(state) {
     latVal.textContent = `${state.latency_ms.toFixed(1)} ms`;
   }
 
-  // 3. Market Session & Clock
+  // 3. Market Session & Clock (supports both Edge 220-285s and Legacy/Reversal 180-210s)
   const slugEl = document.getElementById('val-market-slug');
   if (slugEl) slugEl.textContent = state.current_slug || 'Scanning for active market...';
 
   const elapsed = Math.min(300.0, Math.max(0.0, state.elapsed_sec));
-
-  // Dynamic Phase Badge (4 Stages)
   const phaseBadge = document.getElementById('badge-market-phase');
-  if (phaseBadge) {
-    if (elapsed < 180.0) {
-      phaseBadge.className = 'phase-badge phase-waiting';
-      phaseBadge.textContent = `WAITING PHASE (0 - 180s) • ${(180.0 - elapsed).toFixed(0)}s left`;
-    } else if (elapsed < 210.0) {
-      phaseBadge.className = 'phase-badge phase-snipe';
-      phaseBadge.textContent = `INITIAL SNIPE ACTIVE (180 - 210s) • ${(210.0 - elapsed).toFixed(0)}s left`;
-    } else if (elapsed < 280.0) {
-      phaseBadge.className = 'phase-badge phase-reversal';
-      phaseBadge.textContent = `REVERSAL WINDOW (210 - 280s) • ${(280.0 - elapsed).toFixed(0)}s left`;
-    } else if (elapsed < 300.0) {
-      phaseBadge.className = 'phase-badge phase-lockout';
-      phaseBadge.textContent = `SETTLEMENT LOCKOUT (280 - 300s) • ${(300.0 - elapsed).toFixed(0)}s left`;
-    } else {
-      phaseBadge.className = 'phase-badge phase-closed';
-      phaseBadge.textContent = 'MARKET CLOSED / SETTLING (>= 300s)';
-    }
-  }
-
-  // 4-Stage Progress Bars (300s cycle)
-  // Stage 1: 0s - 180s (Observation: 180s duration = 60.0% of total)
-  // Stage 2: 180s - 210s (Initial Snipe: 30s duration = 10.0% of total)
-  // Stage 3: 210s - 280s (Reversal Recovery: 70s duration = 23.33% of total)
-  // Stage 4: 280s - 300s (Pre-Settlement Lockout: 20s duration = 6.67% of total)
-  const waitingElapsed = Math.min(180.0, elapsed);
-  const snipeElapsed = Math.max(0.0, Math.min(30.0, elapsed - 180.0));
-  const revElapsed = Math.max(0.0, Math.min(70.0, elapsed - 210.0));
-  const lockElapsed = Math.max(0.0, Math.min(20.0, elapsed - 280.0));
-
-  const waitingPct = (waitingElapsed / 300.0) * 100.0;
-  const snipePct = (snipeElapsed / 300.0) * 100.0;
-  const revPct = (revElapsed / 300.0) * 100.0;
-  const lockPct = (lockElapsed / 300.0) * 100.0;
-
   const barWaiting = document.getElementById('progress-bar-waiting');
   const barSnipe = document.getElementById('progress-bar-snipe');
   const barRev = document.getElementById('progress-bar-reversal');
   const barLock = document.getElementById('progress-bar-lockout');
+  const winStatus = document.getElementById('val-window-status');
 
-  if (barWaiting) barWaiting.style.width = `${waitingPct}%`;
-  if (barSnipe) barSnipe.style.width = `${snipePct}%`;
-  if (barRev) barRev.style.width = `${revPct}%`;
-  if (barLock) barLock.style.width = `${lockPct}%`;
+  if (isEdge) {
+    const eStart = (telem && telem.entry_start_sec) || 220.0;
+    const eEnd = (telem && telem.entry_end_sec) || 285.0;
+    const zg1 = document.getElementById('zone-guide-1');
+    const zg2 = document.getElementById('zone-guide-2');
+    const zg3 = document.getElementById('zone-guide-3');
+    const zg4 = document.getElementById('zone-guide-4');
+    if (zg1) { zg1.style.left = '0%'; zg1.style.width = `${(eStart / 300.0 * 100).toFixed(2)}%`; zg1.textContent = `OBSERVE (0–${Math.round(eStart)}s)`; }
+    if (zg2) { zg2.style.left = `${(eStart / 300.0 * 100).toFixed(2)}%`; zg2.style.width = `${(Math.max(0, 240 - eStart) / 300.0 * 100).toFixed(2)}%`; zg2.textContent = `SPOT`; }
+    if (zg3) { zg3.style.left = '80%'; zg3.style.width = `${((eEnd - 240.0) / 300.0 * 100).toFixed(2)}%`; zg3.textContent = `TWAP EDGE (240–${Math.round(eEnd)}s)`; }
+    if (zg4) { zg4.style.left = `${(eEnd / 300.0 * 100).toFixed(2)}%`; zg4.style.width = `${((300 - eEnd) / 300.0 * 100).toFixed(2)}%`; zg4.textContent = 'LOCK'; }
+    const pm1 = document.getElementById('pmarker-1');
+    const pm2 = document.getElementById('pmarker-2');
+    const pm3 = document.getElementById('pmarker-3');
+    if (pm1) pm1.textContent = `${Math.round(eStart)}s Edge Open`;
+    if (pm2) pm2.textContent = '240s TWAP Start';
+    if (pm3) pm3.textContent = `${Math.round(eEnd)}s Cutoff`;
+
+    if (phaseBadge) {
+      if (elapsed < eStart) {
+        phaseBadge.className = 'phase-badge phase-waiting';
+        phaseBadge.textContent = `OBSERVE PHASE (0 - ${Math.round(eStart)}s) • ${(eStart - elapsed).toFixed(0)}s left`;
+      } else if (elapsed < 240.0) {
+        phaseBadge.className = 'phase-badge phase-snipe';
+        phaseBadge.textContent = `PRE-TWAP EDGE WINDOW • ${(240.0 - elapsed).toFixed(0)}s to TWAP`;
+      } else if (elapsed <= eEnd) {
+        phaseBadge.className = 'phase-badge phase-reversal';
+        phaseBadge.textContent = `60s TWAP EDGE ACTIVE (240 - ${Math.round(eEnd)}s) • ${(eEnd - elapsed).toFixed(0)}s left`;
+      } else if (elapsed < 300.0) {
+        phaseBadge.className = 'phase-badge phase-lockout';
+        phaseBadge.textContent = `SETTLEMENT LOCKOUT (${Math.round(eEnd)} - 300s) • ${(300.0 - elapsed).toFixed(0)}s left`;
+      } else {
+        phaseBadge.className = 'phase-badge phase-closed';
+        phaseBadge.textContent = 'MARKET CLOSED / SETTLING (>= 300s)';
+      }
+    }
+
+    if (barWaiting) barWaiting.style.width = `${(Math.min(eStart, elapsed) / 300.0) * 100.0}%`;
+    if (barSnipe) barSnipe.style.width = `${(Math.max(0.0, Math.min(240.0 - eStart, elapsed - eStart)) / 300.0) * 100.0}%`;
+    if (barRev) barRev.style.width = `${(Math.max(0.0, Math.min(eEnd - 240.0, elapsed - 240.0)) / 300.0) * 100.0}%`;
+    if (barLock) barLock.style.width = `${(Math.max(0.0, Math.min(300.0 - eEnd, elapsed - eEnd)) / 300.0) * 100.0}%`;
+
+    if (winStatus) {
+      if (state.initial_order_triggered) {
+        winStatus.className = 'stat-value status-badge-active';
+        winStatus.textContent = `FILLED (${state.initial_side || 'OPEN'})`;
+      } else if (elapsed < eStart) {
+        winStatus.className = 'stat-value status-badge-inactive';
+        winStatus.textContent = `OBSERVING (${(eStart - elapsed).toFixed(0)}s left)`;
+      } else if (elapsed <= eEnd) {
+        winStatus.className = 'stat-value status-badge-active';
+        winStatus.textContent = elapsed >= 240.0 ? 'TWAP EDGE SCANNING' : 'SPOT EDGE SCANNING';
+      } else {
+        winStatus.className = 'stat-value status-badge-inactive';
+        winStatus.textContent = 'SETTLEMENT (LOCKED)';
+      }
+    }
+  } else {
+    if (phaseBadge) {
+      if (elapsed < 180.0) {
+        phaseBadge.className = 'phase-badge phase-waiting';
+        phaseBadge.textContent = `WAITING PHASE (0 - 180s) • ${(180.0 - elapsed).toFixed(0)}s left`;
+      } else if (elapsed < 210.0) {
+        phaseBadge.className = 'phase-badge phase-snipe';
+        phaseBadge.textContent = `INITIAL SNIPE ACTIVE (180 - 210s) • ${(210.0 - elapsed).toFixed(0)}s left`;
+      } else if (elapsed < 280.0) {
+        phaseBadge.className = 'phase-badge phase-reversal';
+        phaseBadge.textContent = `REVERSAL WINDOW (210 - 280s) • ${(280.0 - elapsed).toFixed(0)}s left`;
+      } else if (elapsed < 300.0) {
+        phaseBadge.className = 'phase-badge phase-lockout';
+        phaseBadge.textContent = `SETTLEMENT LOCKOUT (280 - 300s) • ${(300.0 - elapsed).toFixed(0)}s left`;
+      } else {
+        phaseBadge.className = 'phase-badge phase-closed';
+        phaseBadge.textContent = 'MARKET CLOSED / SETTLING (>= 300s)';
+      }
+    }
+
+    if (barWaiting) barWaiting.style.width = `${(Math.min(180.0, elapsed) / 300.0) * 100.0}%`;
+    if (barSnipe) barSnipe.style.width = `${(Math.max(0.0, Math.min(30.0, elapsed - 180.0)) / 300.0) * 100.0}%`;
+    if (barRev) barRev.style.width = `${(Math.max(0.0, Math.min(70.0, elapsed - 210.0)) / 300.0) * 100.0}%`;
+    if (barLock) barLock.style.width = `${(Math.max(0.0, Math.min(20.0, elapsed - 280.0)) / 300.0) * 100.0}%`;
+
+    if (winStatus) {
+      if (elapsed < 180.0) {
+        winStatus.className = 'stat-value status-badge-inactive';
+        winStatus.textContent = `OBSERVING (${(180.0 - elapsed).toFixed(0)}s left)`;
+      } else if (elapsed < 210.0) {
+        if (state.initial_order_triggered) {
+          winStatus.className = 'stat-value status-badge-active';
+          winStatus.textContent = `INITIAL PLACED (${state.initial_side || 'UP/DN'})`;
+        } else {
+          winStatus.className = 'stat-value status-badge-active';
+          winStatus.textContent = 'SNIPE OPEN (89%–91%)';
+        }
+      } else if (elapsed < 280.0) {
+        if (state.reversal_order_triggered) {
+          winStatus.className = 'stat-value status-badge-active';
+          winStatus.textContent = 'REVERSAL EXECUTED';
+        } else if (state.initial_order_triggered) {
+          winStatus.className = 'stat-value status-badge-active';
+          winStatus.textContent = 'RECOVERY MONITORING (85%–95%)';
+        } else {
+          winStatus.className = 'stat-value status-badge-inactive';
+          winStatus.textContent = 'SNIPE EXPIRED (PASS)';
+        }
+      } else {
+        winStatus.className = 'stat-value status-badge-inactive';
+        winStatus.textContent = 'SETTLEMENT (LOCKED)';
+      }
+    }
+  }
 
   const elTime = document.getElementById('val-elapsed-time');
   if (elTime) elTime.textContent = `${elapsed.toFixed(1)}s`;
@@ -427,37 +515,6 @@ function renderState(state) {
   const remaining = typeof state.remaining_sec === 'number' ? state.remaining_sec : Math.max(0.0, 300.0 - elapsed);
   const remTime = document.getElementById('val-remaining-time');
   if (remTime) remTime.textContent = `${remaining.toFixed(1)}s`;
-
-  // Window Status Card with Exact Stage Context
-  const winStatus = document.getElementById('val-window-status');
-  if (winStatus) {
-    if (elapsed < 180.0) {
-      winStatus.className = 'stat-value status-badge-inactive';
-      winStatus.textContent = `OBSERVING (${(180.0 - elapsed).toFixed(0)}s left)`;
-    } else if (elapsed < 210.0) {
-      if (state.initial_order_triggered) {
-        winStatus.className = 'stat-value status-badge-active';
-        winStatus.textContent = `INITIAL PLACED (${state.initial_side || 'UP/DN'})`;
-      } else {
-        winStatus.className = 'stat-value status-badge-active';
-        winStatus.textContent = 'SNIPE OPEN (89%–91%)';
-      }
-    } else if (elapsed < 280.0) {
-      if (state.reversal_order_triggered) {
-        winStatus.className = 'stat-value status-badge-active';
-        winStatus.textContent = 'REVERSAL EXECUTED';
-      } else if (state.initial_order_triggered) {
-        winStatus.className = 'stat-value status-badge-active';
-        winStatus.textContent = 'RECOVERY MONITORING (85%–95%)';
-      } else {
-        winStatus.className = 'stat-value status-badge-inactive';
-        winStatus.textContent = 'SNIPE EXPIRED (PASS)';
-      }
-    } else {
-      winStatus.className = 'stat-value status-badge-inactive';
-      winStatus.textContent = 'SETTLEMENT (LOCKED)';
-    }
-  }
 
   const freshEl = document.getElementById('val-data-freshness');
   if (freshEl) {
@@ -534,39 +591,59 @@ function renderState(state) {
     if (downAskEl) downAskEl.textContent = 'Ask: None';
   }
 
-  // 5. Strategy step progression
-  const stepInit = document.getElementById('step-initial');
-  const titleInit = document.getElementById('title-step-initial');
-  const descInit = document.getElementById('desc-step-initial');
-  const stepRev = document.getElementById('step-reversal');
-  const titleRev = document.getElementById('title-step-reversal');
-  const descRev = document.getElementById('desc-step-reversal');
+  // 5. Strategy progression + Edge Oracle / 6-Gate UI
+  const oracleCard = document.getElementById('card-edge-oracle');
+  const gatesPanel = document.getElementById('panel-edge-gates');
+  const revStepsPanel = document.getElementById('panel-reversal-steps');
+  const edgeUpBox = document.getElementById('edge-metrics-up');
+  const edgeDnBox = document.getElementById('edge-metrics-down');
+  const stratRuleInfo = document.getElementById('strategy-rule-info');
 
-  const curBudget = (state.capital && state.capital.current_initial_budget) || 2;
-  if (titleInit) titleInit.textContent = `Initial Entry ($${curBudget}.00)`;
-  if (titleRev) titleRev.textContent = 'Early Exit Stop-Loss (30%)';
+  if (oracleCard) oracleCard.style.display = isEdge ? '' : 'none';
+  if (gatesPanel) gatesPanel.style.display = isEdge ? '' : 'none';
+  if (revStepsPanel) revStepsPanel.style.display = isEdge ? 'none' : '';
+  if (edgeUpBox) edgeUpBox.style.display = isEdge ? '' : 'none';
+  if (edgeDnBox) edgeDnBox.style.display = isEdge ? '' : 'none';
 
-  if (state.initial_order_triggered) {
-    if (stepInit) stepInit.className = 'exec-step-item step-done';
-    if (descInit) descInit.textContent = `Filled: ${state.initial_side} ($${curBudget}.00)`;
-
-    const hadEarlyExit = state.logs && state.logs.some(l => l.level === 'EARLY_EXIT');
-    if (hadEarlyExit) {
-      if (stepRev) stepRev.className = 'exec-step-item step-done';
-      if (descRev) descRev.textContent = 'Early Exit Executed (Salvaged ~30%)';
-    } else {
-      if (stepRev) stepRev.className = 'exec-step-item step-active';
-      if (descRev) descRev.textContent = `Active: Stop-loss armed (liquidate if ${state.initial_side} ≤ 0.30)`;
+  if (isEdge) {
+    renderEdgeTelemetry(state, telem);
+    if (stratRuleInfo && telem) {
+      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span> | <span class="rule-highlight">Drop Guard 0.5&cent;</span>`;
     }
   } else {
-    if (stepInit) {
-      stepInit.className = state.is_trading_allowed ? 'exec-step-item step-active' : 'exec-step-item';
+    const stepInit = document.getElementById('step-initial');
+    const titleInit = document.getElementById('title-step-initial');
+    const descInit = document.getElementById('desc-step-initial');
+    const stepRev = document.getElementById('step-reversal');
+    const titleRev = document.getElementById('title-step-reversal');
+    const descRev = document.getElementById('desc-step-reversal');
+
+    const curBudget = (state.capital && state.capital.current_initial_budget) || 2;
+    if (titleInit) titleInit.textContent = `Initial Entry ($${curBudget}.00)`;
+    if (titleRev) titleRev.textContent = 'Early Exit Stop-Loss (30%)';
+
+    if (state.initial_order_triggered) {
+      if (stepInit) stepInit.className = 'exec-step-item step-done';
+      if (descInit) descInit.textContent = `Filled: ${state.initial_side} ($${curBudget}.00)`;
+
+      const hadEarlyExit = state.logs && state.logs.some(l => l.level === 'EARLY_EXIT');
+      if (hadEarlyExit) {
+        if (stepRev) stepRev.className = 'exec-step-item step-done';
+        if (descRev) descRev.textContent = 'Early Exit Executed (Salvaged ~30%)';
+      } else {
+        if (stepRev) stepRev.className = 'exec-step-item step-active';
+        if (descRev) descRev.textContent = `Active: Stop-loss armed (liquidate if ${state.initial_side} ≤ 0.30)`;
+      }
+    } else {
+      if (stepInit) {
+        stepInit.className = state.is_trading_allowed ? 'exec-step-item step-active' : 'exec-step-item';
+      }
+      if (descInit) {
+        descInit.textContent = state.is_trading_allowed ? 'Active: scanning 85%–90% (Price ≤ 0.900)' : 'Waiting: gate opens at 180s';
+      }
+      if (stepRev) stepRev.className = 'exec-step-item';
+      if (descRev) descRev.textContent = 'Awaiting initial trade';
     }
-    if (descInit) {
-      descInit.textContent = state.is_trading_allowed ? 'Active: scanning 85%–90% (Price ≤ 0.900)' : 'Waiting: gate opens at 180s';
-    }
-    if (stepRev) stepRev.className = 'exec-step-item';
-    if (descRev) descRev.textContent = 'Awaiting initial trade';
   }
 
   // 6. Logs stream
@@ -892,20 +969,44 @@ function renderPerformanceTab() {
   const glEl = document.getElementById('val-gross-loss');
   if (glEl) glEl.textContent = `-$${metrics.gross_loss_usd.toFixed(2)}`;
 
-  // Total orders
+  // Total orders & model summary
   const ordersEl = document.getElementById('val-total-orders');
   const splitEl = document.getElementById('val-order-split');
   if (ordersEl) ordersEl.textContent = metrics.total_trades;
-  const curInitStake = (latestState && latestState.capital && latestState.capital.current_initial_budget) || 2;
-  if (splitEl) splitEl.textContent = `${metrics.initial_trades} Initial ($${curInitStake}) • Pure Early Exit`;
+  const isEdge = dashState && dashState.strategy_name === 'edge';
+  const curInitStake = (dashState && dashState.stake_usd) || (dashState && dashState.capital && dashState.capital.current_initial_budget) || 5;
+  if (splitEl) {
+    if (isEdge) {
+      const wagered = Number(metrics.total_staked_usd || 0).toFixed(2);
+      const roi = Number(metrics.roi_pct || 0);
+      splitEl.textContent = `$${Number(curInitStake).toFixed(0)} Flat • Wagered $${wagered} (${roi >= 0 ? '+' : ''}${roi.toFixed(2)}% ROI)`;
+    } else {
+      splitEl.textContent = `${metrics.initial_trades} Initial ($${curInitStake}) • Pure Early Exit`;
+    }
+  }
 
   // Model & markets
   const revCountEl = document.getElementById('val-reversals-count');
   const revLabelEl = document.getElementById('label-reversals-count');
   const mktCountEl = document.getElementById('val-markets-count');
-  if (revLabelEl) revLabelEl.textContent = 'Protected Trade Model';
-  if (revCountEl) revCountEl.textContent = 'Pure Early Exit';
-  if (mktCountEl) mktCountEl.textContent = `${performanceData.markets_observed} Markets Observed (Stop-Loss ≤ 30%)`;
+  if (isEdge) {
+    const variant = (dashState && dashState.strategy_variant) || 'EDGE';
+    const fees = Number(metrics.fees_paid_usd || 0).toFixed(3);
+    if (revLabelEl) revLabelEl.textContent = 'Exact 5m Fees & Scope';
+    if (revCountEl) revCountEl.textContent = `${escapeHtml(variant)} • $${fees} Fees`;
+    if (mktCountEl) mktCountEl.textContent = `${performanceData.markets_observed} Session Markets (${performanceData.all_time_trades_count || metrics.total_trades} All-Time Rows)`;
+    const sessRoiEl = document.getElementById('val-edge-session-roi');
+    const feesPaidEl = document.getElementById('val-edge-fees-paid');
+    if (activePerfTab === 'lifetime') {
+      const roi = Number(metrics.roi_pct || 0);
+      if (sessRoiEl) sessRoiEl.textContent = `${roi >= 0 ? '+' : ''}${roi.toFixed(2)}% ($${Number(metrics.total_staked_usd || 0).toFixed(2)} wagered)`;
+      if (feesPaidEl) feesPaidEl.textContent = `$${fees}`;
+    }
+  } else {
+    if (revLabelEl) revLabelEl.textContent = 'Protected Trade Model';
+    if (revCountEl) revCountEl.textContent = 'Pure Early Exit';
+    if (mktCountEl) mktCountEl.textContent = `${performanceData.markets_observed} Markets Observed (Stop-Loss ≤ 30%)`;
+  }
 }
 
 function switchPerfTab(tabName) {
@@ -916,6 +1017,17 @@ function switchPerfTab(tabName) {
   renderPerformanceTab();
 }
 
+function toggleSessionTradesFilter() {
+  sessionTradesOnly = !sessionTradesOnly;
+  const btn = document.getElementById('btn-toggle-session-trades');
+  if (btn) {
+    btn.textContent = sessionTradesOnly ? 'History: Session ($50)' : 'History: All';
+    btn.classList.toggle('active', sessionTradesOnly);
+  }
+  archivePages.orders = 1;
+  renderTradesTable();
+}
+
 function renderTradesTable(trades) {
   if (trades !== undefined) {
     allTrades = trades || [];
@@ -923,26 +1035,30 @@ function renderTradesTable(trades) {
   const tbody = document.getElementById('tbody-trades');
   if (!tbody) return;
 
-  const total = allTrades.length;
+  const baselineTs = (dashState && dashState.session_baseline_ts) || (performanceData && performanceData.session_baseline_ts) || null;
+  const displayTrades = (sessionTradesOnly && baselineTs)
+    ? allTrades.filter(t => (t.exec_ts || 0) >= baselineTs)
+    : allTrades;
+
+  const total = displayTrades.length;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (archivePages.orders > totalPages) archivePages.orders = totalPages;
   if (archivePages.orders < 1) archivePages.orders = 1;
 
   const page = archivePages.orders;
   const start = (page - 1) * PAGE_SIZE;
-  const pageItems = allTrades.slice(start, start + PAGE_SIZE);
+  const pageItems = displayTrades.slice(start, start + PAGE_SIZE);
 
   if (total === 0) {
     const isLive = document.getElementById('pill-paper-mode')?.classList.contains('mode-live');
     tbody.innerHTML = `
       <tr class="table-row-empty">
-        <td colspan="13">${isLive ? 'No live trades recorded yet in this session.' : 'No paper trades recorded yet in this session.'}</td>
+        <td colspan="13">${isLive ? 'No live trades recorded yet in this session.' : 'No paper trades recorded yet in this view.'}</td>
       </tr>
     `;
   } else {
     tbody.innerHTML = pageItems.map(t => {
-      const isWin = t.winner && t.side === t.winner;
-      const isLoss = t.winner && t.side !== t.winner;
+      const isPreReset = Boolean(baselineTs && t.exec_ts && t.exec_ts < baselineTs);
       let pnlClass = 'pnl-neutral';
       let pnlText = '--';
 
@@ -956,9 +1072,15 @@ function renderTradesTable(trades) {
         typeBadge = `<span class="badge-tag-early-exit">EARLY EXIT 30%</span>`;
       } else if (t.signal_type === 'REVERSAL') {
         typeBadge = `<span class="badge-tag-reversal">REVERSAL</span>`;
+      } else if (dashState && dashState.strategy_name === 'edge' && !isPreReset) {
+        const stakeVal = t.stake_usd ? Number(t.stake_usd).toFixed(0) : 5;
+        typeBadge = `<span class="badge-tag-edge">EDGE $${stakeVal}</span>`;
       } else {
         const stakeVal = t.stake_usd ? Math.round(t.stake_usd) : 2;
         typeBadge = `<span class="badge-tag-initial">INITIAL $${stakeVal}</span>`;
+      }
+      if (isPreReset) {
+        typeBadge += `<span class="badge-tag-prereset" title="Executed prior to $50 session reset">PRE-RESET</span>`;
       }
 
       const sideBadge = t.side === 'Up'
@@ -1115,6 +1237,124 @@ function exportTradesCSV() {
   window.open(`${API_BASE}/api/trades/csv`, '_blank');
 }
 
+function renderEdgeTelemetry(state, telem) {
+  const variantTag = state.strategy_variant || (state.execution_mode === 'paper2' ? 'B11' : (state.execution_mode === 'paper1' ? 'B9' : 'B0'));
+  const varPill = document.getElementById('pill-edge-variant');
+  if (varPill) {
+    varPill.textContent = `${variantTag} • 60s TWAP EDGE`;
+  }
+  const feePill = document.getElementById('pill-edge-fee-mode');
+  if (feePill && telem) {
+    feePill.textContent = telem.use_5m_crypto_fee ? 'EXACT 5M FEE (0.07·p·(1-p))' : 'TAKER FEE 0.1%';
+  }
+
+  const fmtUsd = v => (v !== null && v !== undefined) ? `$${Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '$--';
+  const strikeEl = document.getElementById('val-edge-strike');
+  const clEl = document.getElementById('val-edge-cl-spot');
+  const leadEl = document.getElementById('sub-edge-lead');
+  const twapEl = document.getElementById('val-edge-cl-twap');
+  const lockedEl = document.getElementById('sub-edge-locked-twap');
+  const pctEl = document.getElementById('val-edge-twap-pct');
+  const fillEl = document.getElementById('fill-edge-twap-pct');
+  const bnEl = document.getElementById('val-edge-bn-spot');
+  const basisEl = document.getElementById('sub-edge-basis');
+  const volEl = document.getElementById('val-edge-vol');
+  const volSubEl = document.getElementById('sub-edge-vol-regime');
+
+  const clSpot = (telem && telem.chainlink_spot) || state.chainlink_spot;
+  const clTwap = (telem && telem.chainlink_twap) || state.chainlink_twap;
+  const bnSpot = (telem && telem.binance_spot) || state.binance_spot;
+
+  if (strikeEl) strikeEl.textContent = fmtUsd(telem && telem.strike_k);
+  if (clEl) clEl.textContent = fmtUsd(clSpot);
+  if (leadEl) {
+    if (telem && telem.lead_usd !== null && telem.lead_usd !== undefined) {
+      const l = Number(telem.lead_usd);
+      leadEl.textContent = `Lead: ${l >= 0 ? '+' : ''}$${l.toFixed(2)}`;
+      leadEl.style.color = l >= 0 ? 'var(--color-green)' : 'var(--color-red)';
+    } else {
+      leadEl.textContent = 'Lead: --';
+      leadEl.style.color = '';
+    }
+  }
+  if (twapEl) twapEl.textContent = fmtUsd(clTwap);
+  if (lockedEl) lockedEl.textContent = (telem && telem.locked_twap) ? `Window Mean: ${fmtUsd(telem.locked_twap)}` : 'Window Mean: [240–300s]';
+  const lockPct = (telem && typeof telem.twap_locked_pct === 'number') ? telem.twap_locked_pct : 0;
+  if (pctEl) pctEl.textContent = `${lockPct.toFixed(1)}%`;
+  if (fillEl) fillEl.style.width = `${Math.min(100, Math.max(0, lockPct))}%`;
+  if (bnEl) bnEl.textContent = fmtUsd(bnSpot);
+  if (basisEl) {
+    if (telem && telem.bn_cl_basis_usd !== null && telem.bn_cl_basis_usd !== undefined) {
+      const b = Number(telem.bn_cl_basis_usd);
+      const divStr = telem.divergence_pct !== null && telem.divergence_pct !== undefined ? ` (${telem.divergence_pct.toFixed(2)}%)` : '';
+      basisEl.textContent = `Basis: ${b >= 0 ? '+' : ''}$${b.toFixed(2)}${divStr}`;
+      basisEl.style.color = telem.is_divergent ? 'var(--color-red)' : '';
+    } else {
+      basisEl.textContent = 'Basis: --';
+    }
+  }
+  if (volEl) volEl.textContent = (telem && telem.vol_per_sec) ? `${(telem.vol_per_sec * 100).toFixed(4)}%/s` : '--';
+  if (volSubEl && telem) volSubEl.textContent = `Spike: ${Number(telem.vol_spike_ratio || 1).toFixed(2)}x (${telem.vol_regime || 'low'})`;
+
+  if (telem && telem.sides) {
+    [['Up', 'up', 'badge-up-status'], ['Down', 'down', 'badge-down-status']].forEach(([capSide, key, badgeId]) => {
+      const sd = telem.sides[capSide] || {};
+      const pcalEl = document.getElementById(`val-${key}-pcal`);
+      const feeEl = document.getElementById(`val-${key}-fee`);
+      const edgeEl = document.getElementById(`val-${key}-edge`);
+      const zEl = document.getElementById(`val-${key}-z`);
+      const sprEl = document.getElementById(`val-${key}-spread`);
+      const badgeEl = document.getElementById(badgeId);
+
+      if (pcalEl) pcalEl.textContent = sd.p_cal !== null && sd.p_cal !== undefined ? `${(sd.p_cal * 100).toFixed(1)}%` : '--%';
+      if (feeEl) feeEl.textContent = sd.fee_per_share ? `${(sd.fee_per_share * 100).toFixed(2)}¢` : '0.00¢';
+      if (edgeEl) {
+        if (sd.net_edge !== null && sd.net_edge !== undefined) {
+          const pct = sd.net_edge * 100;
+          edgeEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+          edgeEl.style.color = sd.net_edge >= (sd.required_edge || 0) ? 'var(--color-green)' : (sd.net_edge >= 0 ? 'var(--color-amber)' : 'var(--color-red)');
+        } else {
+          edgeEl.textContent = '--%';
+          edgeEl.style.color = '';
+        }
+      }
+      if (zEl) zEl.textContent = Number(sd.z_score || 0).toFixed(2);
+      if (sprEl) sprEl.textContent = sd.spread !== null && sd.spread !== undefined ? `$${sd.spread.toFixed(3)}` : '--';
+      if (badgeEl) {
+        if (sd.qualified) {
+          badgeEl.className = 'outcome-state-badge badge-qualified-initial';
+          badgeEl.textContent = `QUALIFIED • Edge ${(sd.net_edge * 100).toFixed(2)}%`;
+        } else {
+          badgeEl.className = 'outcome-state-badge badge-neutral';
+          badgeEl.textContent = sd.blocker || 'Waiting';
+        }
+      }
+    });
+
+    const up = telem.sides.Up || {};
+    const dn = telem.sides.Down || {};
+    const leadSide = Math.abs(up.z_score || 0) >= Math.abs(dn.z_score || 0) ? up : dn;
+    const setGate = (id, pass, label) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.className = `gate-chip ${pass ? 'gate-pass' : 'gate-block'}`;
+      const spans = el.querySelectorAll('span');
+      if (spans.length > 1 && label) spans[1].textContent = label;
+    };
+    setGate('gate-window', Boolean(telem.in_window), `1. Window (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)`);
+    setGate('gate-feed', Boolean(telem.feed_healthy && !telem.is_divergent), telem.feed_healthy ? '2. Feeds OK' : `2. ${telem.feed_reason}`);
+    const zOk = (up.z_score >= telem.z_min) || (dn.z_score >= telem.z_min);
+    setGate('gate-zscore', zOk, `3. Z ${(Math.max(up.z_score || 0, dn.z_score || 0)).toFixed(2)} / ${Number(telem.z_min).toFixed(1)}`);
+    const volOk = (telem.vol_spike_ratio || 1.0) <= 2.5;
+    setGate('gate-vol', volOk, `4. Vol ${(telem.vol_spike_ratio || 1.0).toFixed(2)}x`);
+    const bandOk = (up.best_ask >= telem.price_min && up.best_ask <= telem.price_max) || (dn.best_ask >= telem.price_min && dn.best_ask <= telem.price_max);
+    setGate('gate-band', bandOk, `5. Band ${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`);
+    const edgeOk = Boolean(up.qualified || dn.qualified);
+    const bestEdge = Math.max(up.net_edge ?? -1, dn.net_edge ?? -1);
+    setGate('gate-edge', edgeOk, bestEdge > -0.5 ? `6. Edge ${(bestEdge * 100).toFixed(2)}% / ${(telem.min_edge * 100).toFixed(1)}%` : '6. Edge + Drop Guard');
+  }
+}
+
 function escapeHtml(str) {
   if (!str) return '';
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -1143,6 +1383,8 @@ function renderCapital(cap) {
   const totalEl = document.getElementById('val-cap-total');
   if (totalEl) totalEl.textContent = `$${totEq.toFixed(2)}`;
 
+  const isEdge = typeof dashState !== 'undefined' && dashState && dashState.strategy_name === 'edge';
+  const seedBase = Number((dashState && dashState.starting_equity_usd) || (isEdge ? 50.0 : 11.0));
   const totalSubEl = document.getElementById('val-cap-total-sub');
   if (totalSubEl) {
     if (isLive) {
@@ -1151,6 +1393,9 @@ function renderCapital(cap) {
       } else {
         totalSubEl.textContent = 'Live Polymarket Collateral';
       }
+    } else if (isEdge) {
+      const diff = totEq - seedBase;
+      totalSubEl.textContent = `Session Base: $${seedBase.toFixed(2)} (${diff >= 0 ? '+' : ''}$${diff.toFixed(2)})`;
     } else {
       totalSubEl.textContent = `Canonical Base: $11.00 (Current: $${totEq.toFixed(2)})`;
     }
@@ -1176,9 +1421,34 @@ function renderCapital(cap) {
   if (protEl) {
     protEl.textContent = `$${protCap.toFixed(2)}`;
     if (protSubEl) {
-      protSubEl.textContent = cap.milestone_44_activated
-        ? 'Active 50/50 reserve compounding'
-        : 'Accumulates after $44 milestone';
+      protSubEl.textContent = isEdge
+        ? 'Flat-stake forward validation (no vault lock)'
+        : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone');
+    }
+  }
+
+  const edgeCapPanel = document.getElementById('panel-edge-capital');
+  const msPanel = document.getElementById('panel-milestone-progression');
+  if (edgeCapPanel) edgeCapPanel.style.display = isEdge ? '' : 'none';
+  if (msPanel) msPanel.style.display = isEdge ? 'none' : '';
+  if (isEdge) {
+    const stakeVal = Number((dashState && dashState.stake_usd) || cap.current_initial_budget || 5.0);
+    const seedStakeEl = document.getElementById('val-edge-seed-stake');
+    if (seedStakeEl) {
+      const pct = seedBase > 0 ? ((stakeVal / seedBase) * 100).toFixed(0) : '10';
+      seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} Flat (${pct}%)`;
+    }
+    const oosEl = document.getElementById('val-edge-oos-target');
+    const vTag = (dashState && dashState.strategy_variant) || (dashState && dashState.execution_mode === 'paper2' ? 'B11' : (dashState && dashState.execution_mode === 'paper1' ? 'B9' : 'B0'));
+    if (oosEl) {
+      if (vTag === 'B11') oosEl.textContent = 'B11 Day-3 OOS: 92.7% WR | +2.44% ROI';
+      else if (vTag === 'B9') oosEl.textContent = 'B9 Day-3 OOS: 92.9% WR | +2.25% ROI';
+      else oosEl.textContent = 'B0 Day-3 OOS: 93.0% WR | +1.80% ROI';
+    }
+    const msPillEdge = document.getElementById('pill-cap-ms44');
+    if (msPillEdge) {
+      msPillEdge.className = 'status-pill status-running';
+      msPillEdge.textContent = `FLAT STAKE: $${stakeVal.toFixed(2)}`;
     }
   }
 
@@ -1289,9 +1559,9 @@ function renderCapital(cap) {
 
   const remainingActive = Math.max(0, targetActive - actCap);
 
-  // Update UI elements
+  // Update UI elements (Reversal Tier mode only)
   const msPill = document.getElementById('pill-cap-ms44');
-  if (msPill) {
+  if (msPill && !isEdge) {
     msPill.className = pillClass;
     msPill.textContent = pillText;
   }
@@ -1364,7 +1634,12 @@ function renderCapital(cap) {
 
   const budgetsEl = document.getElementById('val-cap-budgets');
   if (budgetsEl) {
-    budgetsEl.textContent = `$${cap.current_initial_budget || 2} Initial (Pure Early Exit: No Reversals)`;
+    if (isEdge) {
+      const st = Number((dashState && dashState.stake_usd) || cap.current_initial_budget || 5.0);
+      budgetsEl.textContent = `$${st.toFixed(2)} Flat (60s TWAP Edge • No Martingale)`;
+    } else {
+      budgetsEl.textContent = `$${cap.current_initial_budget || 2} Initial (Pure Early Exit: No Reversals)`;
+    }
   }
 
   const shutdownEl = document.getElementById('val-cap-shutdown-status');

@@ -182,6 +182,8 @@ class StrategyConfig:
     platt_b: float = 0.0
     twap_window_sec: float = 60.0
     reject_adverse_price_drop: float = 0.0
+    strategy_variant: str = ""
+    bot_label: str = ""
 
     @classmethod
     def from_env(cls) -> StrategyConfig:
@@ -257,6 +259,8 @@ class StrategyConfig:
             platt_b=_get_env_val("PLATT_B", 0.0, float),
             twap_window_sec=_get_env_val("TWAP_WINDOW_SEC", 60.0, float),
             reject_adverse_price_drop=_get_env_val("REJECT_ADVERSE_PRICE_DROP", 0.0, float),
+            strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
+            bot_label=os.getenv("BOT_LABEL", ""),
         )
 
 

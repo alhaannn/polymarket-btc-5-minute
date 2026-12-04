@@ -184,12 +184,18 @@ async def run_paper(
         ledger_db_name = db_name_env
     elif exec_mode == "paper1":
         ledger_db_name = "paper1_ledger.db"
+    elif exec_mode == "paper2":
+        ledger_db_name = "paper2_ledger.db"
     elif is_live:
         ledger_db_name = "live_ledger.db"
     else:
         ledger_db_name = "paper_ledger.db"
 
-    mode_label = "LIVE TRADING" if is_live else ("PAPER 1 (INITIAL ONLY)" if exec_mode == "paper1" else "PAPER MODE")
+    mode_label = (
+        "LIVE TRADING" if is_live
+        else ("PAPER 1 (B9)" if exec_mode == "paper1"
+              else ("PAPER 2 (B11)" if exec_mode == "paper2" else "PAPER MODE"))
+    )
 
     starting_equity_usd = float(os.getenv("STARTING_EQUITY_USD", "11.0"))
     capital_mgr = CapitalManager(
@@ -213,6 +219,10 @@ async def run_paper(
     else:
         dash_state.set_bot_status("RUNNING")
     dash_state.strategy_name = config.strategy.strategy_name
+    dash_state.strategy_variant = getattr(config.strategy, "strategy_variant", "")
+    dash_state.bot_label = getattr(config.strategy, "bot_label", "")
+    dash_state.starting_equity_usd = starting_equity_usd
+    dash_state.stake_usd = float(config.strategy.stake_usd)
     dash_state.prime_hours_only = getattr(config.strategy, "prime_hours_only", True)
 
     if reset:
@@ -298,7 +308,10 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    if not is_live and sizing_mode == "fixed":
+    if not is_live and config.strategy.strategy_name == "edge":
+        init_b = float(config.strategy.stake_usd)
+        rev_b = 0.0
+    elif not is_live and sizing_mode == "fixed":
         init_b = initial_recovery.current_stake(available_capital_usd=capital_mgr.state.active_capital)
         rev_b = float(config.strategy.reversal_stake_usd)
     else:
@@ -382,10 +395,14 @@ async def run_paper(
         dash_state.add_log("INFO", f"Demo simulation active across {len(monitored_assets)} markets: {', '.join(monitored_assets).upper()}")
         clob.track_multi_tokens({a: {"Up": f"demo-{a}-up", "Down": f"demo-{a}-down"} for a in monitored_assets})
     else:
+        def handle_twap_tick(t: Dict[str, Any]) -> None:
+            dash_state.chainlink_twap = t.get("price")
+
         rtds = RTDSFeed(
             ws_url=config.feeds.rtds_ws_url,
             ping_interval_sec=config.feeds.rtds_ping_interval_sec,
             on_tick=lambda t: health.record_tick("chainlink", t["price"], t["timestamp_ms"]),
+            on_twap_tick=handle_twap_tick,
         )
 
         def handle_binance_multiplex_tick(t: Dict[str, Any]):
@@ -579,7 +596,7 @@ async def run_paper(
                                     discovered_markets[a] = m_info
                                     discovered_tokens[a] = m_info["tokens"]
                                     multi_orch.trackers[a].update_market_info(m_info)
-                                    cur_spot = multi_orch.trackers[a].spot_p or (health.chainlink.last_price if a == "btc" else None)
+                                    cur_spot = (health.chainlink.last_price if (a == "btc" and health.chainlink.last_price) else None) or multi_orch.trackers[a].spot_p
                                     if cur_spot and cur_spot > 0 and multi_orch.trackers[a].strike_k is None:
                                         multi_orch.trackers[a].strike_k = cur_spot
                                     strategies[a].reset_window(window_start, multi_orch.trackers[a].strike_k)
@@ -781,6 +798,8 @@ async def run_paper(
                 dash_state.update_multi_market(multi_orch.get_matrix_snapshot())
 
             # Check trigger range status for UI display
+            dash_state.chainlink_spot = health.chainlink.last_price
+            dash_state.binance_spot = health.binance.last_price
             if isinstance(strat, ReversalStrategy):
                 initial_met = (
                     (up_ask is not None and config.strategy.initial_prob_min <= up_ask <= config.strategy.initial_prob_max) or
@@ -798,6 +817,27 @@ async def run_paper(
                     initial_triggered=strat.initial_order_placed,
                     reversal_triggered=strat.reversal_order_placed,
                     initial_side=strat.initial_side,
+                )
+            elif isinstance(strat, EdgeStrategy):
+                if strat.strike_price_K is None and health.chainlink.last_price:
+                    strat.strike_price_K = health.chainlink.last_price
+                edge_spot = health.chainlink.last_price or multi_orch.trackers["btc"].spot_p or 0.0
+                btc_books = clob.get_asset_side_books("btc") or clob.side_books
+                telem = strat.snapshot_telemetry(
+                    edge_spot,
+                    now,
+                    btc_books,
+                    health=health,
+                    official_twap=dash_state.chainlink_twap,
+                )
+                dash_state.edge_telemetry = telem
+                qual_side = next((sd for sd, info in telem.get("sides", {}).items() if info.get("qualified")), None)
+                dash_state.update_strategy_state(
+                    initial_met=qual_side is not None,
+                    reversal_met=False,
+                    initial_triggered=strat.has_traded,
+                    reversal_triggered=False,
+                    initial_side=(strat.active_position.side if strat.active_position else qual_side),
                 )
 
             # Check for trade signal if not paused
@@ -951,10 +991,15 @@ async def run_paper(
                     for a in monitored_assets:
                         strat_a = strategies[a]
                         cell_a = multi_orch.cell_manager.get_cell(a)
-                        if cell_a.status == CellStatus.HALTED_DEPLETED:
+                        if not isinstance(strat_a, EdgeStrategy) and cell_a.status == CellStatus.HALTED_DEPLETED:
                             continue
 
-                        if sizing_mode == "fixed":
+                        if isinstance(strat_a, EdgeStrategy):
+                            if capital_mgr.state.active_capital < float(config.strategy.stake_usd):
+                                continue
+                            init_b = float(config.strategy.stake_usd)
+                            rev_b = 0.0
+                        elif sizing_mode == "fixed":
                             init_b = initial_recovery.current_stake(
                                 available_capital_usd=capital_mgr.state.active_capital
                             )
@@ -967,7 +1012,10 @@ async def run_paper(
                         if hasattr(strat_a, "set_dynamic_budgets"):
                             strat_a.set_dynamic_budgets(init_b, rev_b)
 
-                        spot_a = multi_orch.trackers[a].spot_p or (health.chainlink.last_price if a == "btc" else 0.0)
+                        if isinstance(strat_a, EdgeStrategy) and a == "btc":
+                            spot_a = health.chainlink.last_price or multi_orch.trackers[a].spot_p or 0.0
+                        else:
+                            spot_a = multi_orch.trackers[a].spot_p or (health.chainlink.last_price if a == "btc" else 0.0)
                         books_a = clob.get_asset_side_books(a)
                         if not books_a and a == "btc":
                             books_a = clob.side_books
@@ -1192,7 +1240,10 @@ async def run_paper(
 
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
-                            if sizing_mode == "fixed":
+                            if isinstance(strat, EdgeStrategy):
+                                next_init_b = float(config.strategy.stake_usd)
+                                next_rev_b = 0.0
+                            elif sizing_mode == "fixed":
                                 next_init_b = initial_recovery.current_stake(
                                     available_capital_usd=capital_mgr.state.active_capital
                                 )
@@ -1314,7 +1365,7 @@ def main() -> None:
     paper_parser.add_argument("--demo", action="store_true", help="Simulate 5m market price & probability swings to test UI and strategy")
     paper_parser.add_argument("--reset", action="store_true", help="Reset all trades and capital state to starting balance")
     paper_parser.add_argument("--paused", action="store_true", help="Start bot in paused state awaiting manual resume")
-    paper_parser.add_argument("--mode", type=str, default=None, help="Execution mode override (paper, paper1, or live)")
+    paper_parser.add_argument("--mode", type=str, default=None, help="Execution mode override (paper, paper1, paper2, or live)")
     paper_parser.add_argument("--db-name", type=str, default=None, help="Custom ledger database filename (e.g. paper1_ledger.db)")
     paper_parser.add_argument("--env-file", type=str, default=None, help="Path to custom .env file (e.g. .env.paper1)")
 

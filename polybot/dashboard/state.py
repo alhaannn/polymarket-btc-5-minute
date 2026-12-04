@@ -17,8 +17,18 @@ class DashboardState:
 
     def __init__(self):
         self.bot_status: str = "INITIALIZING"  # RUNNING, PAUSED, STOPPED, DISCONNECTED
-        self.execution_mode: str = "paper"  # paper, live
+        self.execution_mode: str = "paper"  # paper, paper1, paper2, live
         self.strategy_name: str = "reversal"
+        self.strategy_variant: str = ""
+        self.bot_label: str = ""
+        self.starting_equity_usd: float = 11.0
+        self.stake_usd: float = 5.0
+
+        # Live Oracle / TWAP Telemetry
+        self.chainlink_spot: Optional[float] = None
+        self.chainlink_twap: Optional[float] = None
+        self.binance_spot: Optional[float] = None
+        self.edge_telemetry: Optional[Dict[str, Any]] = None
 
         # Market & clock
         self.current_slug: str = "waiting_for_market"
@@ -202,6 +212,15 @@ class DashboardState:
             "bot_status": self.bot_status,
             "execution_mode": self.execution_mode,
             "strategy_name": self.strategy_name,
+            "strategy_variant": self.strategy_variant,
+            "bot_label": self.bot_label,
+            "starting_equity_usd": self.starting_equity_usd,
+            "stake_usd": self.stake_usd,
+            "chainlink_spot": self.chainlink_spot,
+            "chainlink_twap": self.chainlink_twap,
+            "binance_spot": self.binance_spot,
+            "edge_telemetry": self.edge_telemetry,
+            "session_baseline_ts": self.session_baseline_ts,
             "current_slug": self.current_slug,
             "window_start": self.window_start,
             "window_end": self.window_end,

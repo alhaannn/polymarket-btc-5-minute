@@ -189,12 +189,12 @@ class TradeLedger:
             conn.commit()
             return cur.rowcount
 
-    def get_performance_summary(self, timezone_mode: str = "IST") -> Dict[str, Any]:
+    def get_performance_summary(self, timezone_mode: str = "IST", min_ts: Optional[float] = None) -> Dict[str, Any]:
         """
         Computes financial and activity metrics for:
         - Current Hour (IST)
         - Current Day (IST)
-        - Lifetime
+        - Lifetime (or current session since min_ts when equity reset is active)
         """
         from polybot.tz import now_ist
         now = now_ist()
@@ -207,6 +207,7 @@ class TradeLedger:
             all_rows = conn.execute("SELECT * FROM paper_trades").fetchall()
 
         all_trades = [dict(r) for r in all_rows]
+        scoped_trades = [t for t in all_trades if (t.get("exec_ts") or 0.0) >= min_ts] if min_ts is not None else all_trades
 
         def _calc_metrics(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
             total_trades = len(trades)
@@ -220,6 +221,9 @@ class TradeLedger:
             gross_profit = sum(t["pnl_usd"] for t in wins)
             gross_loss = abs(sum(t["pnl_usd"] for t in losses))
             net_pnl = gross_profit - gross_loss
+            fees_paid = sum(float(t.get("fee_usd") or 0.0) for t in trades)
+            total_staked = sum(float(t.get("stake_usd") or 0.0) for t in settled)
+            roi_pct = (net_pnl / total_staked * 100.0) if total_staked > 0 else 0.0
 
             win_rate = (len(wins) / len(settled) * 100.0) if settled else 0.0
 
@@ -238,20 +242,27 @@ class TradeLedger:
                 "gross_profit_usd": round(gross_profit, 2),
                 "gross_loss_usd": round(gross_loss, 2),
                 "net_pnl_usd": round(net_pnl, 2),
+                "fees_paid_usd": round(fees_paid, 3),
+                "total_staked_usd": round(total_staked, 2),
+                "roi_pct": round(roi_pct, 2),
                 "avg_latency_ms": round(avg_lat, 1),
             }
 
-        hour_trades = [t for t in all_trades if (t.get("exec_ts") or 0.0) >= hour_start]
-        day_trades = [t for t in all_trades if (t.get("exec_ts") or 0.0) >= day_start]
+        eff_hour_start = max(hour_start, min_ts) if min_ts is not None else hour_start
+        eff_day_start = max(day_start, min_ts) if min_ts is not None else day_start
+        hour_trades = [t for t in scoped_trades if (t.get("exec_ts") or 0.0) >= eff_hour_start]
+        day_trades = [t for t in scoped_trades if (t.get("exec_ts") or 0.0) >= eff_day_start]
 
-        markets_count = len(set(t["slug"] for t in all_trades))
-        reversal_events = sum(1 for t in all_trades if t["signal_type"] == "REVERSAL")
+        markets_count = len(set(t["slug"] for t in scoped_trades))
+        reversal_events = sum(1 for t in scoped_trades if t["signal_type"] == "REVERSAL")
 
         return {
             "timezone": timezone_mode,
+            "session_baseline_ts": min_ts,
+            "all_time_trades_count": len(all_trades),
             "markets_observed": markets_count,
             "reversal_events_detected": reversal_events,
             "hour": _calc_metrics(hour_trades),
             "day": _calc_metrics(day_trades),
-            "lifetime": _calc_metrics(all_trades),
+            "lifetime": _calc_metrics(scoped_trades),
         }
