@@ -49,10 +49,19 @@ async def run_recorder(config: PolybotConfig) -> None:
             pass
 
     await recorder.start()
-    log.info("24/7 Market Recorder active. Saving to %s", config.recorder.raw_dir)
+    log.info(
+        "24/7 Market Recorder active. Saving to %s | compact=%s | max_hours=%.1f | min_free_gb=%.2f",
+        config.recorder.raw_dir,
+        config.recorder.compact_recording,
+        config.recorder.max_duration_hours,
+        config.recorder.min_free_disk_gb,
+    )
 
     try:
         while not stop_event.is_set():
+            if recorder.auto_stop_requested:
+                log.info("Recorder auto-stop completed: %s", recorder.stop_reason or "limit reached")
+                break
             if Path(config.risk.kill_switch_file).exists():
                 log.warning("Kill switch file '%s' detected! Stopping recorder.", config.risk.kill_switch_file)
                 break
@@ -1353,6 +1362,9 @@ def main() -> None:
     # Recorder command
     rec_parser = subparsers.add_parser("recorder", help="Run 24/7 market data recorder")
     rec_parser.add_argument("--data-dir", type=str, default=None, help="Directory to store raw tick data")
+    rec_parser.add_argument("--max-hours", type=float, default=None, help="Auto-stop cleanly after N hours (e.g. 168 for 7 days)")
+    rec_parser.add_argument("--min-free-gb", type=float, default=None, help="Safety stop if free disk falls below N GB (default 1.5)")
+    rec_parser.add_argument("--no-compact", action="store_true", help="Disable compact CLOB/Binance tick filtering")
     rec_parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging")
 
     # Paper trading command
@@ -1391,6 +1403,13 @@ def main() -> None:
     if args.command == "recorder":
         if args.data_dir:
             config.recorder.raw_dir = Path(args.data_dir)
+            config.recorder.manifest_file = config.recorder.raw_dir / "manifest.json"
+        if getattr(args, "max_hours", None) is not None:
+            config.recorder.max_duration_hours = float(args.max_hours)
+        if getattr(args, "min_free_gb", None) is not None:
+            config.recorder.min_free_disk_gb = float(args.min_free_gb)
+        if getattr(args, "no_compact", False):
+            config.recorder.compact_recording = False
         try:
             asyncio.run(run_recorder(config))
         except KeyboardInterrupt:

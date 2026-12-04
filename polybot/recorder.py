@@ -161,7 +161,11 @@ class MarketRecorder:
 
         self._pending_resolutions: List[Dict[str, Any]] = []
         self._running = False
+        self.auto_stop_requested = False
+        self.stop_reason: Optional[str] = None
+        self._started_at_ts: Optional[float] = None
         self._orchestrator_task: Optional[asyncio.Task] = None
+        self._bn_bucket: Optional[Dict[str, Any]] = None
 
     def _on_chainlink_tick(self, tick: Dict[str, Any]) -> None:
         price = tick["price"]
@@ -189,6 +193,148 @@ class MarketRecorder:
         if self.current_writer:
             self.current_writer.write_chainlink(tick)
 
+    def _flush_binance_bucket(self) -> None:
+        """Flushes any buffered 100ms Binance flow bucket to the current writer."""
+        if self._bn_bucket and self.current_writer:
+            self.current_writer.write_binance(self._bn_bucket)
+        self._bn_bucket = None
+
+    def _compact_binance_tick(self, tick: Dict[str, Any]) -> None:
+        """Coalesces high-frequency Binance sub-trades into compact 100ms buckets while keeping volume & aggressor flow."""
+        sample_ms = max(0, int(getattr(self.config.recorder, "binance_sample_ms", 100)))
+        raw_trade = tick.get("raw") if isinstance(tick.get("raw"), dict) else {}
+        qty = float(raw_trade.get("q") or tick.get("qty") or 0.0)
+        is_buyer_maker = bool(raw_trade.get("m", False))
+        buy_q = 0.0 if is_buyer_maker else qty
+        sell_q = qty if is_buyer_maker else 0.0
+        ts_ms = int(tick.get("timestamp_ms") or tick.get("received_at_ms") or int(time.time() * 1000))
+        recv_ms = int(tick.get("received_at_ms") or ts_ms)
+        price = float(tick["price"])
+
+        if sample_ms <= 0:
+            if self.current_writer:
+                self.current_writer.write_binance({
+                    "received_at_ms": recv_ms,
+                    "timestamp_ms": ts_ms,
+                    "price": price,
+                    "qty": round(qty, 6),
+                    "buy_qty": round(buy_q, 6),
+                    "sell_qty": round(sell_q, 6),
+                    "n": 1,
+                })
+            return
+
+        b = self._bn_bucket
+        if b is None:
+            self._bn_bucket = {
+                "received_at_ms": recv_ms,
+                "timestamp_ms": ts_ms,
+                "price": price,
+                "qty": round(qty, 6),
+                "buy_qty": round(buy_q, 6),
+                "sell_qty": round(sell_q, 6),
+                "n": 1,
+            }
+            return
+
+        dt_ms = ts_ms - int(b["timestamp_ms"])
+        if dt_ms < sample_ms and abs(price - float(b["price"])) < 1.0:
+            b["received_at_ms"] = recv_ms
+            b["timestamp_ms"] = ts_ms
+            b["price"] = price
+            b["qty"] = round(float(b["qty"]) + qty, 6)
+            b["buy_qty"] = round(float(b["buy_qty"]) + buy_q, 6)
+            b["sell_qty"] = round(float(b["sell_qty"]) + sell_q, 6)
+            b["n"] = int(b["n"]) + 1
+            return
+
+        self._flush_binance_bucket()
+        self._bn_bucket = {
+            "received_at_ms": recv_ms,
+            "timestamp_ms": ts_ms,
+            "price": price,
+            "qty": round(qty, 6),
+            "buy_qty": round(buy_q, 6),
+            "sell_qty": round(sell_q, 6),
+            "n": 1,
+        }
+
+    def _compact_market_event(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Strips bloated hashes and stale previous-window tokens while retaining books, deltas, and trade prints."""
+        recv_ms = event.get("received_at_ms")
+        raw = event.get("raw", event)
+        active_tokens = set((self.current_metadata or {}).get("tokens", {}).values())
+
+        def _relevant(aid: Optional[str]) -> bool:
+            return bool(aid) and (not active_tokens or aid in active_tokens)
+
+        if isinstance(raw, list):
+            items = [
+                {
+                    "asset_id": it["asset_id"],
+                    "timestamp": it.get("timestamp"),
+                    "bids": it.get("bids", []),
+                    "asks": it.get("asks", []),
+                }
+                for it in raw
+                if isinstance(it, dict) and _relevant(it.get("asset_id"))
+            ]
+            return {"received_at_ms": recv_ms, "raw": items} if items else None
+
+        if isinstance(raw, dict):
+            ev_type = raw.get("event_type")
+            if ev_type == "book" or ("bids" in raw and "asks" in raw and raw.get("asset_id")):
+                aid = raw.get("asset_id")
+                if not _relevant(aid):
+                    return None
+                return {
+                    "received_at_ms": recv_ms,
+                    "raw": {
+                        "event_type": "book",
+                        "asset_id": aid,
+                        "timestamp": raw.get("timestamp"),
+                        "bids": raw.get("bids", []),
+                        "asks": raw.get("asks", []),
+                    },
+                }
+            chgs = raw.get("price_changes")
+            if chgs:
+                compact_chgs = [
+                    {
+                        "asset_id": c["asset_id"],
+                        "price": c.get("price"),
+                        "size": c.get("size"),
+                        "side": c.get("side", ""),
+                        **({"best_bid": c["best_bid"]} if "best_bid" in c else {}),
+                        **({"best_ask": c["best_ask"]} if "best_ask" in c else {}),
+                    }
+                    for c in chgs
+                    if isinstance(c, dict) and _relevant(c.get("asset_id"))
+                ]
+                if compact_chgs:
+                    return {
+                        "received_at_ms": recv_ms,
+                        "raw": {
+                            "timestamp": raw.get("timestamp"),
+                            "price_changes": compact_chgs,
+                        },
+                    }
+                return None
+            if ev_type == "last_trade_price" and _relevant(raw.get("asset_id")):
+                return {
+                    "received_at_ms": recv_ms,
+                    "raw": {
+                        "event_type": "last_trade_price",
+                        "asset_id": raw["asset_id"],
+                        "price": raw.get("price"),
+                        "size": raw.get("size"),
+                        "side": raw.get("side"),
+                        "timestamp": raw.get("timestamp"),
+                    },
+                }
+            return None
+        return None
+
     def _on_binance_tick(self, tick: Dict[str, Any]) -> None:
         price = tick["price"]
         ts_ms = tick["timestamp_ms"]
@@ -203,14 +349,48 @@ class MarketRecorder:
             })
 
         if self.current_writer:
-            self.current_writer.write_binance(tick)
+            if getattr(self.config.recorder, "compact_recording", True):
+                self._compact_binance_tick(tick)
+            else:
+                self.current_writer.write_binance(tick)
 
     def _on_clob_message(self, event: Dict[str, Any]) -> None:
-        if self.current_writer:
+        if not self.current_writer:
+            return
+        if getattr(self.config.recorder, "compact_recording", True):
+            compact = self._compact_market_event(event)
+            if compact is not None:
+                self.current_writer.write_market(compact)
+        else:
             self.current_writer.write_market(event)
+
+    def _check_auto_stop_limits(self, now_ts: Optional[float] = None) -> Optional[str]:
+        """Checks max recording duration (hours) and free-disk safety floor (GB)."""
+        now_val = time.time() if now_ts is None else now_ts
+        max_hrs = float(getattr(self.config.recorder, "max_duration_hours", 0.0) or 0.0)
+        if max_hrs > 0 and self._started_at_ts is not None:
+            elapsed_hrs = (now_val - self._started_at_ts) / 3600.0
+            if elapsed_hrs >= max_hrs:
+                return f"Max recording duration reached ({elapsed_hrs:.2f}h >= {max_hrs:.2f}h)"
+
+        min_free_gb = float(getattr(self.config.recorder, "min_free_disk_gb", 0.0) or 0.0)
+        if min_free_gb > 0:
+            check_path = self.config.recorder.raw_dir
+            if not check_path.exists():
+                check_path = check_path.parent
+            try:
+                free_gb = shutil.disk_usage(check_path).free / (1024 ** 3)
+                if free_gb < min_free_gb:
+                    return f"Free disk {free_gb:.2f} GB dropped below safety floor {min_free_gb:.2f} GB"
+            except OSError:
+                pass
+        return None
 
     async def start(self) -> None:
         self._running = True
+        self.auto_stop_requested = False
+        self.stop_reason = None
+        self._started_at_ts = time.time()
         self.config.recorder.raw_dir.mkdir(parents=True, exist_ok=True)
         log.info("Starting feeds...")
         await self.rtds_feed.start()
@@ -226,6 +406,7 @@ class MarketRecorder:
         await self.rtds_feed.stop()
         await self.binance_feed.stop()
         await self.clob_feed.stop()
+        self._flush_binance_bucket()
         if self.current_writer:
             self.current_writer.close()
 
@@ -234,6 +415,19 @@ class MarketRecorder:
         while self._running:
             try:
                 now = int(time.time())
+                stop_reason = self._check_auto_stop_limits(now_ts=float(now))
+                if stop_reason:
+                    self.stop_reason = stop_reason
+                    self.auto_stop_requested = True
+                    log.warning("Recorder auto-stop triggered: %s", stop_reason)
+                    self._flush_binance_bucket()
+                    if self.current_writer:
+                        self.current_writer.close()
+                        self.current_writer = None
+                    self._rotate_and_compress()
+                    self._running = False
+                    break
+
                 window_start = (now // 300) * 300
 
                 if self.current_window_start != window_start:
@@ -267,6 +461,7 @@ class MarketRecorder:
 
     async def _switch_window(self, new_window_start: int) -> None:
         log.info("Transitioning to window %d (current=%s)...", new_window_start, self.current_window_start)
+        self._flush_binance_bucket()
         # Close current writer
         if self.current_writer and self.current_window_start:
             self.current_writer.close()

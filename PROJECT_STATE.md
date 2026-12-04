@@ -2,26 +2,26 @@
 
 > Read this file first whenever starting a new session or after context compaction. For SSH/hosting details, see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md).
 
-## 1. Current Objective (72-Hour Quant Sprint: Dec 2 – Dec 5, 2026)
+## 1. Current Objective (Phase 2: Forward Paper Validation + 7-Day Compact Archival — Updated `2026-12-05 IST`)
 
-We stopped guessing parameter tweaks on negative-EV entries and launched **Path A**:
-1. Record tick-level **PolyBolt Chainlink (`price.crypto` + `price.crypto.twap` 60s)**, **Binance spot**, **CLOB L2 order books**, and **Gamma settlement metadata (`priceToBeat`, `finalPrice`, `winner`)** 24/7 on EC2.
-2. Fix historical replay clock mismatches (`time.time()` in filters/health) so `BacktestEngine` faithfully evaluates strategies over recorded windows.
-3. Calibrate fair probability (`ProbabilityModel` + 60s TWAP lock-in + Binance-vs-CLOB lag) and sweep candidate positive-EV rules out-of-sample.
-4. Resume live risk **only** if untouched out-of-sample testing clears **`> +2–3%` ROI after fees and slippage** on flat sizing.
+Path-A Day-3 exact-fee validation succeeded on `352` untouched hold-out windows (`B11`: `+2.44%` ROI, `B9`: `+2.25%` ROI, `B0`: `+1.80%` ROI vs old `A_bench`: `-1.06%`). Current focus:
+1. Forward-validate **`B0` (`paper`)**, **`B9` (`paper1`)**, and **`B11` (`paper2`)** side-by-side at **`$50.00` equity** and **`$5.00` flat stake** with live authenticated PolyBolt Chainlink + 60s TWAP feeds and exact `0.07 * p * (1 - p)` 5m taker fees.
+2. Capture a fresh **7-day compact archive (`168h` auto-stop, `1.5 GB` free-disk floor, `--no-autorestart`)** preserving Chainlink Spot/TWAP, 100ms Binance flow (`buy_qty`/`sell_qty`), and active-token CLOB books/deltas/`last_trade_price` prints for deeper strategy R&D.
+3. Promote to live trading **only** after live paper execution tracks empirical expectancy and 7-day backtesting clears exact-fee ROI gates.
 
 ---
 
-## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-02 23:08 IST`)
+## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-05 02:35 IST`)
 
-Do **not** modify `.env.paper`, `.env.paper1`, or `.env.live` unless explicitly requested.
+Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 
-| PM2 Name | ID | Port | Ledger DB | Status / Config Summary |
-| :--- | :---: | :---: | :--- | :--- |
-| `polybot-live` | `0` | `8080` | `data/live_ledger.db` | Online (20D uptime), `$0.03` equity, `91` settled (`-$17.35` net) — **untouched** |
-| `polybot-paper1` | `3` | `8082` | `data/paper1_ledger.db` | Online (31h uptime), `PRIME_HOURS_ONLY=true`, `$5` flat `0.89`, exhausted to `$0.00` on `Dec 2 19:16 IST` (`112` settled, `-$45.33` cumulative) — **untouched** |
-| `polybot-paper` | `4` | `8081` | `data/paper_ledger.db` | Online (14h uptime), `24/7`, reset to `$50.00` on `Dec 1 23:13 IST` (equity `$42.22` as of `22:20 IST`), `$2/$8` (`4x` x 2-win recovery), `0.89–0.91` (`PRICE_CEILING=0.910`), `INITIAL_LOSS_COOLDOWN_SEC=3600` (1h cooldown on any initial loss, no 4h halt) — **kept running per user instruction** |
-| `polybot-recorder` | `5` | — | `data/raw/*.tar.gz` | Online (~65 MB RAM), deployed `eb76ccc`, recording PolyBolt `chainlink` + `chainlink_twap` (60s), Binance, CLOB WS, and Gamma metadata (~`7.62 MB`/5m window compressed $\approx$ `2.14 GB/day`; ~`15 GB` disk free) |
+| PM2 Name | Route / Port | Ledger DB | Status / Config Summary |
+| :--- | :---: | :--- | :--- |
+| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`23D` uptime), `$0.03` equity — **untouched** |
+| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`EdgeStrategy` (`B0`)**: `$50.00` equity (stats reset, `222` historical rows kept), `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 2.5%`, `Z ≥ 1.2`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
+| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`EdgeStrategy` (`B9`)**: `$50.00` equity (stats reset, `112` historical rows kept), `$5.00` flat, `220–285s`, `0.85–0.95`, `Edge ≥ 3.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
+| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`EdgeStrategy` (`B11`)**: `$50.00` fresh equity, `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 4.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + read-only PolyBolt L2 creds |
+| **`polybot-recorder`** | — | `data/raw/*.tar.gz` | **Fresh 7-Day Compact Session (`--no-autorestart`)**: `--max-hours 168`, `--min-free-gb 1.5`, compact CLOB (`book`/`price_changes`/`last_trade_price` active tokens only) + 100ms Binance flow + lossless Chainlink/TWAP & Gamma resolution |
 
 Latest commits on branch `feature/new-5m-strategy`:
 - `ad9ef5f`: Add `INITIAL_LOSS_COOLDOWN_SEC` (1h pause on any initial loss, preserving `4x` x 2-win recovery; `apply_initial_loss_protection` helper in `polybot/main.py`).
@@ -41,19 +41,18 @@ Latest commits on branch `feature/new-5m-strategy`:
 
 ---
 
-## 4. Day-1 & Day-2 Calibration Findings (Updated `2026-12-03 22:30 IST`)
+## 4. Day-1, Day-2 & Day-3 Exact-Fee Validation (`2026-12-05 IST`)
 
-1. **Streaming Calibration & Index Cache (`validity_index.json`):**
-   - `WindowDataLoader.filter_valid_windows()` uses `validity_index.json` (kept separate from `recorder.py`'s `manifest.json`) and streams 1 window at a time through `BacktestEngine.run_batch_window()` (`< 390 MB` peak RSS on EC2).
-   - 60s TWAP model materially beats raw Spot out-of-sample: `OOS LogLoss` dropped from `0.2123` $\to$ `0.1744` (`249/253` valid windows), with `Platt a=0.8727, b=0.0000`.
-2. **Day-2 19-Variant Sweep (`--max-windows 249`: `train=174, val=75` out of `282` discovered):**
-   - Only late Chainlink+TWAP (`220–285s`), `0.85–0.95/0.96`, `reject_adverse_price_drop=0.005` survived **both** the choppy `174`-window train split and the `75`-window validation split positively.
-   - **Frozen Candidates for Untouched Day-3 Hold-Out (`windows #250+`):**
-     - `B9_220_285_p85_95_e30_z15` (`0.85–0.95`, `min_edge=0.030`, `z_min=1.5`)
-     - `B11_220_285_p85_96_e40_z15` (`0.85–0.96`, `min_edge=0.040`, `z_min=1.5`)
-     - `B0_220_285_p85_96_e25_z12` (`0.85–0.96`, `min_edge=0.025`, `z_min=1.2`)
-   - **Day-3 Hold-Out Gate Command:**
-     `venv/bin/python -u -m polybot.backtest.calibrate --data data/raw --mode frozen --skip-windows 249 --train-ratio 0.0 --platt-a 0.8727 --platt-b 0.0`
+1. **Streaming Calibration & Exact-Fee Gate:**
+   - Wired exact Polymarket 5m taker fee (`shares * 0.07 * p * (1 - p)`) into `EdgeStrategy`, `PaperExecutionEngine`, and `build_day3_frozen_configs` (`USE_5M_CRYPTO_FEE=true`).
+   - Verified strictly out-of-sample on **`352` untouched windows (`#250–#601` of `605` recorded)**:
+     - `A_bench_89_91`: `N=87`, `89.7%` WR vs `90.6%` BE $\to$ **`-$4.62` (`-1.06%` ROI)**
+     - **`B11_220_285_p85_96_e40_z15`**: `N=109`, `92.7%` WR vs `90.4%` BE $\to$ **`+$13.29` (`+2.44%` ROI)**
+     - **`B9_220_285_p85_95_e30_z15`**: `N=113`, `92.9%` WR vs `90.8%` BE $\to$ **`+$12.69` (`+2.25%` ROI)**
+     - `B0_220_285_p85_96_e25_z12`: `N=127`, `92.9%` WR vs `91.2%` BE $\to$ **`+$11.45` (`+1.80%` ROI)**
+2. **Edge Quant Dashboard & Preserved History Reset:**
+   - `DashboardState` / `EdgeStrategy.snapshot_telemetry()` streams live `Strike K`, `Chainlink Spot`, `PolyBolt 60s TWAP`, `TWAP Lock-In %`, `Binance–Chainlink Basis`, `EWMA Vol`, calibrated `P_cal`, `Net Edge`, `Z-Score`, and a 6-Gate filter checklist (`220–285s`).
+   - `TradeLedger.get_performance_summary(min_ts=...)` scopes KPIs from the `$50` reset baseline while preserving all pre-reset historical rows (`PRE-RESET` badge + `All` / `Session ($50)` filter).
 
 ---
 

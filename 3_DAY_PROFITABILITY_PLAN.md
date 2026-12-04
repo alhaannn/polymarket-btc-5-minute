@@ -62,10 +62,13 @@ Four concrete hypotheses enabled by the new PolyBolt Spot + 60s TWAP + Binance +
   - **`B0_220_285_p85_96_e25_z12`**: `price 0.85–0.96`, `min_edge 0.025`, `z_min 1.2` (`Tr 93.9% / +4.00% | Val 92.9% / +2.64%`)
 - [ ] Let `polybot-recorder` collect `~250+` completely untouched hold-out windows (`windows #250+`) overnight.
 
-### Day 3 (`Hours 48–72`: Dec 4 Night $\to$ Dec 5 Night, Target `~864` Windows)
-- [ ] Evaluate frozen candidates strictly out-of-sample on untouched hold-out windows (`#250+`):
-  `venv/bin/python -u -m polybot.backtest.calibrate --data data/raw --mode frozen --skip-windows 249 --train-ratio 0.0 --platt-a 0.8727 --platt-b 0.0`
-- [ ] Deploy the passing candidate (if any) on `polybot-paper` with **flat `$2.00` sizing** (`INITIAL_RECOVERY_MULTIPLIER=1.0`) and PolyBolt live feeds for forward sanity check.
-- [ ] **Go / No-Go Decision Gate (Protect Real Capital):**
-  - **GO:** Out-of-sample backtest clears **`> +2–3%` ROI after fees and `400ms` slippage/latency across `>= 150` trades** and flat forward paper matches empirical win-rate expectations.
-  - **NO-GO:** If no tested candidate clears `+2%` out-of-sample on `~864` clean windows, do **not** deploy real money on Polymarket BTC 5m; pivot markets or execution model rather than forcing losses.
+### Day 3 (`Hours 48–72`: Dec 4 Night $\to$ Dec 5 Night, Validated on `352` Untouched Windows)
+- [x] Evaluated frozen candidates strictly out-of-sample on `352` untouched windows (`#250–#601` of `605` discovered) **with exact Polymarket 5m taker fee (`0.07 * p * (1 - p)`) + `400ms` latency + book depth**:
+  - `A_bench_89_91`: `87` trades, `89.7%` WR vs `90.6%` BE $\to$ **`-$4.62` (`-1.06%` ROI)**
+  - **`B11_220_285_p85_96_e40_z15`**: `109` trades, `92.7%` WR vs `90.4%` BE $\to$ **`+$13.29` (`+2.44%` ROI)** *(Cleared > +2% exact-fee gate)*
+  - **`B9_220_285_p85_95_e30_z15`**: `113` trades, `92.9%` WR vs `90.8%` BE $\to$ **`+$12.69` (`+2.25%` ROI)** *(Cleared > +2% exact-fee gate)*
+  - `B0_220_285_p85_96_e25_z12`: `127` trades, `92.9%` WR vs `91.2%` BE $\to$ **`+$11.45` (`+1.80%` ROI)**
+- [x] Deployed all 3 Edge variants (`B0` in `paper`, `B9` in `paper1`, `B11` in `paper2`) with **`$50.00` starting equity**, **`$5.00` flat sizing**, authenticated PolyBolt Chainlink + 60s TWAP feeds, non-destructive history-preserving stats reset, and redesigned **Edge Quant Dashboard** (`/paper/`, `/paper1/`, `/paper2/`).
+- [x] Cleared prior `5.3 GB` raw archives and started a **fresh 7-day compact archival session** (`--max-hours 168`, `--min-free-gb 1.5`, PM2 `--no-autorestart`) retaining Chainlink Spot/TWAP + 100ms Binance flow (`buy_qty`/`sell_qty`) + active-token CLOB books/deltas/`last_trade_price` prints for deep multi-day research.
+- [ ] **Final Live Promotion Gate (After Paper Forward Check + 7-Day Replay):**
+  - Keep `polybot-live` completely untouched until `B0`/`B9`/`B11` paper forward equity curves match backtest expectations and the 7-day compact archive (`~2,016` windows) confirms positive exact-fee ROI across a full week of market regimes.

@@ -81,6 +81,10 @@ class RecorderConfig:
     compress_old_windows: bool = True
     manifest_file: Path = Path("data/raw/manifest.json")
     max_uncompressed_windows: int = 6
+    compact_recording: bool = True
+    binance_sample_ms: int = 100
+    max_duration_hours: float = 0.0  # <= 0 means run indefinitely until stopped
+    min_free_disk_gb: float = 1.5
 
     @classmethod
     def from_env(cls) -> RecorderConfig:
@@ -92,6 +96,10 @@ class RecorderConfig:
             compress_old_windows=_get_env_val("COMPRESS_OLD_WINDOWS", True, bool),
             manifest_file=raw_dir / "manifest.json",
             max_uncompressed_windows=_get_env_val("MAX_UNCOMPRESSED_WINDOWS", 6, int),
+            compact_recording=_get_env_val("RECORDER_COMPACT", True, bool),
+            binance_sample_ms=_get_env_val("RECORDER_BINANCE_SAMPLE_MS", 100, int),
+            max_duration_hours=_get_env_val("RECORDER_MAX_HOURS", 0.0, float),
+            min_free_disk_gb=_get_env_val("RECORDER_MIN_FREE_DISK_GB", 1.5, float),
         )
 
 
