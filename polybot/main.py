@@ -31,7 +31,10 @@ def setup_logging(verbose: bool = False) -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
-async def run_recorder(config: PolybotConfig) -> None:
+async def run_recorder(
+    config: PolybotConfig,
+    started_at_ts: Optional[float] = None,
+) -> None:
     recorder = MarketRecorder(config)
     loop = asyncio.get_running_loop()
 
@@ -41,6 +44,8 @@ async def run_recorder(config: PolybotConfig) -> None:
         log.info("Termination signal received. Shutting down gracefully...")
         stop_event.set()
 
+    recorder.set_stop_callback(lambda: loop.call_soon_threadsafe(stop_event.set))
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, _sig_handler)
@@ -48,7 +53,28 @@ async def run_recorder(config: PolybotConfig) -> None:
             # Windows signal handler fallback
             pass
 
-    await recorder.start()
+    dash_server = None
+    if config.dashboard.enabled:
+        from polybot.dashboard.recorder_server import RecorderDashboardServer
+        auth_mgr = None
+        if config.dashboard.auth_enabled:
+            from polybot.dashboard.auth import AuthManager
+            auth_mgr = AuthManager(
+                username=config.dashboard.auth_username,
+                password_hash=config.dashboard.auth_password_hash,
+                pin_hash=config.dashboard.auth_pin_hash,
+                session_secret=config.dashboard.auth_session_secret,
+                session_expiry_sec=config.dashboard.session_expiry_sec,
+            )
+        dash_server = RecorderDashboardServer(
+            recorder,
+            auth_mgr=auth_mgr,
+            host=config.dashboard.host,
+            port=config.dashboard.port,
+        )
+        await dash_server.start()
+
+    await recorder.start(started_at_ts=started_at_ts)
     log.info(
         "24/7 Market Recorder active. Saving to %s | compact=%s | max_hours=%.1f | min_free_gb=%.2f",
         config.recorder.raw_dir,
@@ -70,6 +96,8 @@ async def run_recorder(config: PolybotConfig) -> None:
         pass
     finally:
         await recorder.stop()
+        if dash_server is not None:
+            await dash_server.stop()
         log.info("Recorder shut down complete.")
 
 def apply_initial_loss_protection(
@@ -1364,6 +1392,10 @@ def main() -> None:
     rec_parser.add_argument("--data-dir", type=str, default=None, help="Directory to store raw tick data")
     rec_parser.add_argument("--max-hours", type=float, default=None, help="Auto-stop cleanly after N hours (e.g. 168 for 7 days)")
     rec_parser.add_argument("--min-free-gb", type=float, default=None, help="Safety stop if free disk falls below N GB (default 1.5)")
+    rec_parser.add_argument("--started-at-ts", type=float, default=None, help="Preserve original Unix start timestamp across restarts")
+    rec_parser.add_argument("--port", type=int, default=8084, help="Local recorder dashboard port (default 8084)")
+    rec_parser.add_argument("--host", type=str, default=None, help="Recorder dashboard host (e.g. 127.0.0.1)")
+    rec_parser.add_argument("--no-dashboard", action="store_true", help="Run headless without recorder dashboard server")
     rec_parser.add_argument("--no-compact", action="store_true", help="Disable compact CLOB/Binance tick filtering")
     rec_parser.add_argument("--verbose", action="store_true", help="Enable verbose debug logging")
 
@@ -1410,8 +1442,13 @@ def main() -> None:
             config.recorder.min_free_disk_gb = float(args.min_free_gb)
         if getattr(args, "no_compact", False):
             config.recorder.compact_recording = False
+        config.dashboard.port = int(getattr(args, "port", 8084) or 8084)
+        if getattr(args, "host", None):
+            config.dashboard.host = args.host
+        if getattr(args, "no_dashboard", False):
+            config.dashboard.enabled = False
         try:
-            asyncio.run(run_recorder(config))
+            asyncio.run(run_recorder(config, started_at_ts=getattr(args, "started_at_ts", None)))
         except KeyboardInterrupt:
             log.info("Stopped by user.")
     elif args.command == "paper":

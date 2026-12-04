@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Polymarket 5m Data Recorder Monitor</title>
+  <meta name="description" content="Real-time monitor for the 24/7 compact Polymarket 5-minute BTC market data recorder.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="static/style.css?v=3.1">
+</head>
+<body>
+  <header class="top-nav">
+    <div class="nav-brand">
+      <div class="brand-icon">REC</div>
+      <div class="brand-text">
+        <h1 class="brand-title">Polymarket 5m Data Recorder</h1>
+        <div class="brand-subtitle">Lossless Chainlink Oracle &bull; 100ms Aggregated Binance Flow &bull; Active-Window CLOB Books</div>
+      </div>
+    </div>
+
+    <div class="nav-metrics">
+      <div class="status-pill status-running" id="rec-pill-status">
+        <span class="status-dot"></span> <span id="rec-status-text">RECORDING</span>
+      </div>
+      <div class="status-pill mode-paper" id="rec-pill-mode">
+        <span class="status-dot"></span> <span id="rec-mode-text">COMPACT 100ms</span>
+      </div>
+      <div class="status-pill feed-live" id="rec-pill-feed">
+        <span class="status-dot"></span> <span id="rec-feed-text">FEEDS: LIVE</span>
+      </div>
+      <div class="clock-display">
+        <span id="rec-clock-time">--:--:--</span> <span class="clock-tz">IST</span>
+      </div>
+    </div>
+
+    <div class="nav-controls">
+      <button class="btn btn-danger" id="btn-rec-stop" onclick="stopRecorder()">⏹ Stop Recorder</button>
+      <button class="btn btn-outline-auth" id="btn-auth-logout" onclick="logoutRecorder()">Sign Out</button>
+    </div>
+  </header>
+
+  <main class="dashboard-grid">
+    <!-- 7-Day Session & Disk Safety Strip -->
+    <section class="card schedule-banner-card">
+      <div class="rec-hero-grid">
+        <div class="rec-hero-box">
+          <div class="rec-hero-head">
+            <span class="rec-label">7-Day Capture Mission</span>
+            <span class="mono-val" id="rec-mission-pct">--%</span>
+          </div>
+          <div class="rec-progress-track">
+            <div class="rec-progress-fill rec-fill-blue" id="rec-mission-bar" style="width: 0%;"></div>
+          </div>
+          <div class="rec-hero-meta">
+            <span>Elapsed: <strong class="mono-val" id="rec-elapsed">--</strong></span>
+            <span>Remaining: <strong class="mono-val" id="rec-remaining">--</strong></span>
+            <span>ETA Auto-Stop: <strong class="mono-val" id="rec-eta">--</strong></span>
+          </div>
+        </div>
+
+        <div class="rec-hero-box">
+          <div class="rec-hero-head">
+            <span class="rec-label">EC2 Storage & Safety Guard</span>
+            <span class="mono-val" id="rec-disk-free-badge">-- GB FREE</span>
+          </div>
+          <div class="rec-progress-track">
+            <div class="rec-progress-fill rec-fill-green" id="rec-disk-bar" style="width: 0%;"></div>
+          </div>
+          <div class="rec-hero-meta">
+            <span>Used: <strong class="mono-val" id="rec-disk-used">--</strong></span>
+            <span>data/raw: <strong class="mono-val" id="rec-raw-mb">-- MB</strong></span>
+            <span>Floor: <strong class="mono-val" id="rec-disk-floor">1.50 GB</strong></span>
+            <span>Est. Day 7: <strong class="mono-val" id="rec-proj-7d">--</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active 5m Window & Market Telemetry -->
+    <section class="rec-two-col">
+      <div class="card">
+        <div class="card-header">
+          <h2>Active 5-Minute Market Window</h2>
+          <span class="badge-chip mono-val" id="rec-slug">btc-updown-5m-...</span>
+        </div>
+        <div class="rec-kpi-grid">
+          <div class="rec-kpi">
+            <div class="rec-kpi-label">Window Timer</div>
+            <div class="rec-kpi-val mono-val" id="rec-win-timer">t+0s / 300s</div>
+            <div class="rec-kpi-sub" id="rec-win-rem">--s remaining</div>
+          </div>
+          <div class="rec-kpi">
+            <div class="rec-kpi-label">Strike K (Chainlink)</div>
+            <div class="rec-kpi-val mono-val" id="rec-strike-k">--</div>
+            <div class="rec-kpi-sub" id="rec-discovered">Market discovery: --</div>
+          </div>
+          <div class="rec-kpi">
+            <div class="rec-kpi-label">Chainlink Spot</div>
+            <div class="rec-kpi-val mono-val" id="rec-cl-price">--</div>
+            <div class="rec-kpi-sub" id="rec-cl-stale">Staleness: --</div>
+          </div>
+          <div class="rec-kpi">
+            <div class="rec-kpi-label">Binance BTC / Basis</div>
+            <div class="rec-kpi-val mono-val" id="rec-bn-price">--</div>
+            <div class="rec-kpi-sub" id="rec-basis">Basis: --</div>
+          </div>
+        </div>
+
+        <div class="rec-book-strip">
+          <div class="rec-book-cell">
+            <span class="rec-book-side up">UP Book</span>
+            <span class="mono-val" id="rec-up-book">Bid -- / Ask --</span>
+          </div>
+          <div class="rec-book-cell">
+            <span class="rec-book-side down">DOWN Book</span>
+            <span class="mono-val" id="rec-dn-book">Bid -- / Ask --</span>
+          </div>
+          <div class="rec-book-cell">
+            <span class="rec-book-side">Writer Queue</span>
+            <span class="mono-val" id="rec-queue-depth">0 / 200,000</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Feed Ingestion & Compaction Savings -->
+      <div class="card">
+        <div class="card-header">
+          <h2>Feed Health & Compaction Savings</h2>
+          <span class="badge-chip mono-val" id="rec-total-windows">0 windows</span>
+        </div>
+        <div class="rec-feed-list">
+          <div class="rec-feed-row">
+            <div>
+              <div class="rec-feed-name">Chainlink RTDS (Lossless)</div>
+              <div class="rec-feed-sub" id="rec-cl-meta">Gaps: 0 &bull; Window ticks: 0</div>
+            </div>
+            <div class="rec-feed-right">
+              <div class="mono-val" id="rec-cl-total">0 ticks</div>
+              <div class="rec-feed-sub" id="rec-cl-lat">-- ms</div>
+            </div>
+          </div>
+
+          <div class="rec-feed-row">
+            <div>
+              <div class="rec-feed-name">Binance AggTrades (100ms Flow)</div>
+              <div class="rec-feed-sub" id="rec-bn-meta">Coalesce ratio: --x &bull; Gaps: 0</div>
+            </div>
+            <div class="rec-feed-right">
+              <div class="mono-val" id="rec-bn-total">0 raw → 0 bars</div>
+              <div class="rec-feed-sub" id="rec-bn-lat">-- ms</div>
+            </div>
+          </div>
+
+          <div class="rec-feed-row">
+            <div>
+              <div class="rec-feed-name">Polymarket CLOB Orderbook</div>
+              <div class="rec-feed-sub" id="rec-clob-meta">Kept ratio: --% (active-token filtered)</div>
+            </div>
+            <div class="rec-feed-right">
+              <div class="mono-val" id="rec-clob-total">0 / 0 events</div>
+              <div class="rec-feed-sub" id="rec-clob-conn">--</div>
+            </div>
+          </div>
+
+          <div class="rec-feed-row">
+            <div>
+              <div class="rec-feed-name">Compression & Archive Average</div>
+              <div class="rec-feed-sub" id="rec-arch-meta">Pending resolution: 0</div>
+            </div>
+            <div class="rec-feed-right">
+              <div class="mono-val" id="rec-arch-avg">-- KB / window</div>
+              <div class="rec-feed-sub" id="rec-arch-counts">0 .tar.gz &bull; 0 open</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Two Columns: Recent Captured Windows & Live Logs -->
+    <section class="rec-two-col">
+      <div class="card">
+        <div class="card-header">
+          <h2>Recent Captured Windows</h2>
+          <span class="badge-chip" id="rec-pending-badge">0 pending</span>
+        </div>
+        <div class="table-wrap rec-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time (IST)</th>
+                <th>Slug</th>
+                <th>Status</th>
+                <th>Winner</th>
+                <th>Size</th>
+                <th>Files</th>
+              </tr>
+            </thead>
+            <tbody id="rec-windows-tbody">
+              <tr><td colspan="6" class="empty-cell">Waiting for first window...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Live Recorder Logs</h2>
+          <span class="badge-chip">Auto-refresh 2s</span>
+        </div>
+        <div class="rec-log-box" id="rec-logs-box">
+          <div class="empty-cell">Loading recorder logs...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="static/recorder.js?v=1.0"></script>
+</body>
+</html>

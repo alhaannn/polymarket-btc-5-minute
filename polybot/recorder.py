@@ -6,6 +6,7 @@ Rotates and compresses past windows into .tar.gz archives with manifest tracking
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import shutil
 import tarfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from polybot.config import PolybotConfig, RecorderConfig
 from polybot.feeds.binance import BinanceFeed
@@ -167,6 +168,22 @@ class MarketRecorder:
         self._orchestrator_task: Optional[asyncio.Task] = None
         self._bn_bucket: Optional[Dict[str, Any]] = None
 
+        # Lightweight O(1) telemetry counters for recorder dashboard
+        self._bn_raw_events: int = 0
+        self._bn_bucket_flushes: int = 0
+        self._clob_raw_events: int = 0
+        self._clob_kept_events: int = 0
+        self._clob_last_event_ts: Optional[float] = None
+        self._window_cl_ticks: int = 0
+        self._window_bn_ticks: int = 0
+        self._window_bn_buckets: int = 0
+        self._window_mkt_events: int = 0
+        self._stop_callback: Optional[Callable[[], None]] = None
+        self._disk_stats_cache: Dict[str, Any] = {}
+        self._disk_stats_cached_ts: float = 0.0
+        self._log_buffer: collections.deque = collections.deque(maxlen=150)
+        self._log_handler: Optional[logging.Handler] = None
+
     def _on_chainlink_tick(self, tick: Dict[str, Any]) -> None:
         price = tick["price"]
         ts_ms = tick["timestamp_ms"]
@@ -187,6 +204,7 @@ class MarketRecorder:
                 self.current_writer.write_metadata(self.current_metadata)
 
         if self.current_writer:
+            self._window_cl_ticks += 1
             self.current_writer.write_chainlink(tick)
 
     def _on_chainlink_twap_tick(self, tick: Dict[str, Any]) -> None:
@@ -197,6 +215,8 @@ class MarketRecorder:
         """Flushes any buffered 100ms Binance flow bucket to the current writer."""
         if self._bn_bucket and self.current_writer:
             self.current_writer.write_binance(self._bn_bucket)
+            self._bn_bucket_flushes += 1
+            self._window_bn_buckets += 1
         self._bn_bucket = None
 
     def _compact_binance_tick(self, tick: Dict[str, Any]) -> None:
@@ -349,19 +369,29 @@ class MarketRecorder:
             })
 
         if self.current_writer:
+            self._bn_raw_events += 1
+            self._window_bn_ticks += 1
             if getattr(self.config.recorder, "compact_recording", True):
                 self._compact_binance_tick(tick)
             else:
+                self._bn_bucket_flushes += 1
+                self._window_bn_buckets += 1
                 self.current_writer.write_binance(tick)
 
     def _on_clob_message(self, event: Dict[str, Any]) -> None:
+        self._clob_last_event_ts = time.time()
+        self._clob_raw_events += 1
         if not self.current_writer:
             return
         if getattr(self.config.recorder, "compact_recording", True):
             compact = self._compact_market_event(event)
             if compact is not None:
+                self._clob_kept_events += 1
+                self._window_mkt_events += 1
                 self.current_writer.write_market(compact)
         else:
+            self._clob_kept_events += 1
+            self._window_mkt_events += 1
             self.current_writer.write_market(event)
 
     def _check_auto_stop_limits(self, now_ts: Optional[float] = None) -> Optional[str]:
@@ -386,12 +416,60 @@ class MarketRecorder:
                 pass
         return None
 
-    async def start(self) -> None:
+    def set_stop_callback(self, callback: Optional[Callable[[], None]]) -> None:
+        """Registers callback invoked when graceful shutdown is requested via dashboard."""
+        self._stop_callback = callback
+
+    def request_stop(self, reason: str = "Stopped manually from Recorder Dashboard") -> None:
+        """Requests graceful recorder shutdown cleanly."""
+        self.stop_reason = reason
+        self._running = False
+        log.warning("Manual recorder stop requested: %s", reason)
+        if self._stop_callback:
+            self._stop_callback()
+
+    def _attach_log_buffer(self) -> None:
+        if self._log_handler is not None:
+            return
+        recorder_ref = self
+
+        class _RingHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    msg = record.getMessage()
+                    ts = float(getattr(record, "created", time.time()))
+                    from polybot.tz import ist_time_str
+                    recorder_ref._log_buffer.appendleft({
+                        "ts": ts,
+                        "time_ist": ist_time_str(ts),
+                        "level": record.levelname,
+                        "logger": record.name,
+                        "message": msg,
+                    })
+                except Exception:
+                    pass
+
+        handler = _RingHandler(level=logging.INFO)
+        logging.getLogger("polybot").addHandler(handler)
+        self._log_handler = handler
+
+    def _detach_log_buffer(self) -> None:
+        if self._log_handler is not None:
+            logging.getLogger("polybot").removeHandler(self._log_handler)
+            self._log_handler = None
+
+    def get_recent_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Returns recent buffered recorder log lines (newest first)."""
+        return list(self._log_buffer)[:limit]
+
+    async def start(self, started_at_ts: Optional[float] = None) -> None:
         self._running = True
         self.auto_stop_requested = False
         self.stop_reason = None
-        self._started_at_ts = time.time()
+        self._started_at_ts = float(started_at_ts) if started_at_ts is not None else time.time()
         self.config.recorder.raw_dir.mkdir(parents=True, exist_ok=True)
+        self._attach_log_buffer()
+        self._refresh_disk_stats_cache(force=True)
         log.info("Starting feeds...")
         await self.rtds_feed.start()
         await self.binance_feed.start()
@@ -409,6 +487,7 @@ class MarketRecorder:
         self._flush_binance_bucket()
         if self.current_writer:
             self.current_writer.close()
+        self._detach_log_buffer()
 
     async def _run_orchestrator(self) -> None:
         last_heartbeat = time.time()
@@ -434,6 +513,9 @@ class MarketRecorder:
                     await self._switch_window(window_start)
 
                 await self._check_pending_resolutions()
+
+                if (time.time() - self._disk_stats_cached_ts) >= 15.0:
+                    await asyncio.to_thread(self._refresh_disk_stats_cache)
 
                 # Periodic heartbeat every 30 seconds
                 if time.time() - last_heartbeat >= 30.0:
@@ -477,6 +559,10 @@ class MarketRecorder:
                 })
 
         self.current_window_start = new_window_start
+        self._window_cl_ticks = 0
+        self._window_bn_ticks = 0
+        self._window_bn_buckets = 0
+        self._window_mkt_events = 0
         now_ts = time.time()
         mid_window_join = (now_ts - new_window_start) > 5.0
         self.strike_price_K = self.health.chainlink.last_price
@@ -611,3 +697,267 @@ class MarketRecorder:
 
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
+        self._refresh_disk_stats_cache(force=True)
+
+    def _refresh_disk_stats_cache(self, force: bool = False) -> Dict[str, Any]:
+        """Refreshes cached disk usage, raw folder footprint, and recent window list (throttled to 15s)."""
+        now_ts = time.time()
+        if not force and self._disk_stats_cache and (now_ts - self._disk_stats_cached_ts) < 15.0:
+            return self._disk_stats_cache
+
+        raw_dir = self.config.recorder.raw_dir
+        manifest_path = self.config.recorder.manifest_file
+        disk_info: Dict[str, Any] = {
+            "disk_total_gb": 0.0,
+            "disk_used_gb": 0.0,
+            "disk_free_gb": 0.0,
+            "disk_used_pct": 0.0,
+        }
+        try:
+            check_path = raw_dir if raw_dir.exists() else raw_dir.parent
+            du = shutil.disk_usage(check_path)
+            gib = float(1024 ** 3)
+            disk_info = {
+                "disk_total_gb": round(du.total / gib, 2),
+                "disk_used_gb": round(du.used / gib, 2),
+                "disk_free_gb": round(du.free / gib, 2),
+                "disk_used_pct": round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0,
+            }
+        except OSError:
+            pass
+
+        manifest_windows: Dict[str, Any] = {}
+        if manifest_path.exists():
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict) and isinstance(loaded.get("windows"), dict):
+                        manifest_windows = loaded["windows"]
+            except Exception:
+                pass
+
+        raw_bytes = 0
+        tar_bytes = 0
+        tar_count = 0
+        uncompressed_dirs: List[Path] = []
+        tar_sizes_kb: Dict[str, float] = {}
+
+        if raw_dir.exists():
+            try:
+                for entry in raw_dir.iterdir():
+                    if entry.is_file():
+                        sz = entry.stat().st_size
+                        raw_bytes += sz
+                        if entry.name.endswith(".tar.gz"):
+                            tar_bytes += sz
+                            tar_count += 1
+                            tar_sizes_kb[entry.name[:-7]] = round(sz / 1024.0, 1)
+                    elif entry.is_dir() and entry.name.isdigit():
+                        uncompressed_dirs.append(entry)
+                        for subf in entry.iterdir():
+                            if subf.is_file():
+                                raw_bytes += subf.stat().st_size
+            except OSError:
+                pass
+
+        pending_map = {str(p.get("window_start")): p for p in self._pending_resolutions}
+        from polybot.tz import ist_datetime_str
+
+        windows_by_ts: Dict[int, Dict[str, Any]] = {}
+        for w_str, meta in manifest_windows.items():
+            if not str(w_str).isdigit():
+                continue
+            w_ts = int(w_str)
+            size_kb = tar_sizes_kb.get(str(w_str))
+            windows_by_ts[w_ts] = {
+                "window_start": w_ts,
+                "slug": f"btc-updown-5m-{w_ts}",
+                "time_ist": ist_datetime_str(w_ts, "%m-%d %H:%M IST"),
+                "status": "COMPRESSED",
+                "winner": meta.get("winner"),
+                "size_kb": size_kb,
+                "files": {"cl": True, "bn": True, "mkt": True, "meta": True, "res": meta.get("winner") is not None},
+            }
+
+        for udir in uncompressed_dirs:
+            w_ts = int(udir.name)
+            try:
+                dir_kb = round(sum(f.stat().st_size for f in udir.iterdir() if f.is_file()) / 1024.0, 1)
+            except OSError:
+                dir_kb = 0.0
+            winner = None
+            res_file = udir / "resolution.json"
+            if res_file.exists():
+                try:
+                    with open(res_file, "r", encoding="utf-8") as rf:
+                        winner = json.load(rf).get("winner")
+                except Exception:
+                    pass
+            if self.current_window_start == w_ts:
+                w_status = "RECORDING"
+            elif str(w_ts) in pending_map:
+                w_status = "PENDING_RES"
+            else:
+                w_status = "UNCOMPRESSED"
+            windows_by_ts[w_ts] = {
+                "window_start": w_ts,
+                "slug": f"btc-updown-5m-{w_ts}",
+                "time_ist": ist_datetime_str(w_ts, "%m-%d %H:%M IST"),
+                "status": w_status,
+                "winner": winner,
+                "size_kb": dir_kb,
+                "files": {
+                    "cl": (udir / "chainlink.jsonl").exists(),
+                    "bn": (udir / "binance.jsonl").exists(),
+                    "mkt": (udir / "market.jsonl").exists(),
+                    "meta": (udir / "metadata.json").exists(),
+                    "res": res_file.exists(),
+                },
+            }
+
+        recent_windows = [windows_by_ts[k] for k in sorted(windows_by_ts.keys(), reverse=True)[:50]]
+        avg_tar_kb = round((tar_bytes / 1024.0) / tar_count, 1) if tar_count > 0 else None
+        projected_7d_gb = round((2016 * avg_tar_kb) / (1024.0 * 1024.0), 2) if avg_tar_kb is not None else None
+
+        self._disk_stats_cache = {
+            **disk_info,
+            "raw_dir_mb": round(raw_bytes / (1024.0 * 1024.0), 2),
+            "compressed_windows": tar_count,
+            "uncompressed_windows": len(uncompressed_dirs),
+            "total_windows_captured": len(windows_by_ts),
+            "avg_window_tar_kb": avg_tar_kb,
+            "projected_7d_gb": projected_7d_gb,
+            "recent_windows": recent_windows,
+            "cached_at_ts": now_ts,
+        }
+        self._disk_stats_cached_ts = now_ts
+        return self._disk_stats_cache
+
+    def get_dashboard_snapshot(self) -> Dict[str, Any]:
+        """Returns lightweight JSON-serializable telemetry snapshot for the Recorder Dashboard."""
+        from polybot.tz import format_duration, ist_datetime_str, ist_time_str
+
+        now_ts = time.time()
+        disk_stats = self._refresh_disk_stats_cache(force=False)
+
+        max_hrs = float(getattr(self.config.recorder, "max_duration_hours", 0.0) or 0.0)
+        min_free_gb = float(getattr(self.config.recorder, "min_free_disk_gb", 0.0) or 0.0)
+        elapsed_sec = max(0.0, now_ts - self._started_at_ts) if self._started_at_ts else 0.0
+        elapsed_hrs = elapsed_sec / 3600.0
+
+        remaining_sec: Optional[float] = None
+        stop_eta_ist: Optional[str] = None
+        progress_pct: Optional[float] = None
+        if max_hrs > 0 and self._started_at_ts is not None:
+            target_ts = self._started_at_ts + (max_hrs * 3600.0)
+            remaining_sec = max(0.0, target_ts - now_ts)
+            stop_eta_ist = ist_datetime_str(target_ts, "%Y-%m-%d %H:%M IST")
+            progress_pct = min(100.0, round((elapsed_hrs / max_hrs) * 100.0, 2))
+
+        cl_price = self.health.chainlink.last_price
+        bn_price = self.health.binance.last_price
+        basis_usd = round(bn_price - cl_price, 2) if (cl_price is not None and bn_price is not None) else None
+        basis_pct = round(((bn_price - cl_price) / cl_price) * 100.0, 4) if (cl_price and bn_price is not None) else None
+
+        cl_stale = self.health.get_staleness_sec("chainlink", now_ts=now_ts)
+        bn_stale = self.health.get_staleness_sec("binance", now_ts=now_ts)
+        clob_stale = max(0.0, now_ts - self._clob_last_event_ts) if self._clob_last_event_ts else float("inf")
+        healthy, health_reason = self.health.is_healthy(now_ts=now_ts)
+
+        up_bid = self.clob_feed.get_effective_bid("Up")
+        up_ask = self.clob_feed.get_effective_ask("Up")
+        dn_bid = self.clob_feed.get_effective_bid("Down")
+        dn_ask = self.clob_feed.get_effective_ask("Down")
+
+        w_start = self.current_window_start
+        w_elapsed = max(0, int(now_ts) - w_start) if w_start else 0
+        w_remaining = max(0, 300 - w_elapsed) if w_start else 0
+        queue_size = self.current_writer._queue.qsize() if self.current_writer else 0
+
+        status = "STOPPED"
+        if self.auto_stop_requested:
+            status = "AUTO_STOPPED"
+        elif self._running:
+            status = "RECORDING"
+
+        pending_list = [
+            {
+                "slug": p.get("slug"),
+                "waiting_sec": round(max(0.0, now_ts - float(p.get("added_ts") or now_ts)), 1),
+                "check_count": int(p.get("check_count", 0)),
+            }
+            for p in self._pending_resolutions
+        ]
+
+        bn_ratio = round(self._bn_raw_events / self._bn_bucket_flushes, 1) if self._bn_bucket_flushes > 0 else 1.0
+        clob_kept_pct = round((self._clob_kept_events / self._clob_raw_events) * 100.0, 1) if self._clob_raw_events > 0 else 100.0
+
+        return {
+            "status": status,
+            "stop_reason": self.stop_reason,
+            "server_time_ist": ist_time_str(now_ts),
+            "compact_recording": bool(getattr(self.config.recorder, "compact_recording", True)),
+            "binance_sample_ms": int(getattr(self.config.recorder, "binance_sample_ms", 100)),
+            "session": {
+                "started_at_ts": self._started_at_ts,
+                "started_at_ist": ist_datetime_str(self._started_at_ts, "%Y-%m-%d %H:%M IST") if self._started_at_ts else None,
+                "elapsed_hrs": round(elapsed_hrs, 2),
+                "elapsed_formatted": format_duration(elapsed_sec),
+                "max_duration_hours": max_hrs,
+                "remaining_formatted": format_duration(remaining_sec) if remaining_sec is not None else "Unlimited",
+                "stop_eta_ist": stop_eta_ist,
+                "progress_pct": progress_pct,
+                "min_free_disk_gb": min_free_gb,
+            },
+            "window": {
+                "window_start": w_start,
+                "slug": (self.current_metadata or {}).get("slug") or (f"btc-updown-5m-{w_start}" if w_start else None),
+                "elapsed_sec": min(300, w_elapsed),
+                "remaining_sec": w_remaining,
+                "strike_K": self.strike_price_K,
+                "discovered": bool((self.current_metadata or {}).get("discovered", False)),
+                "cl_ticks": self._window_cl_ticks,
+                "bn_ticks": self._window_bn_ticks,
+                "bn_buckets": self._window_bn_buckets,
+                "mkt_events": self._window_mkt_events,
+                "writer_queue_size": queue_size,
+                "writer_queue_max": 200000,
+            },
+            "market": {
+                "chainlink_price": cl_price,
+                "binance_price": bn_price,
+                "basis_usd": basis_usd,
+                "basis_pct": basis_pct,
+                "up_bid": up_bid,
+                "up_ask": up_ask,
+                "up_spread": round(up_ask - up_bid, 4) if (up_bid is not None and up_ask is not None) else None,
+                "down_bid": dn_bid,
+                "down_ask": dn_ask,
+                "down_spread": round(dn_ask - dn_bid, 4) if (dn_bid is not None and dn_ask is not None) else None,
+            },
+            "feeds": {
+                "overall_healthy": healthy,
+                "health_reason": health_reason,
+                "chainlink": {
+                    "ticks": self.health.chainlink.tick_count,
+                    "staleness_ms": round(cl_stale * 1000.0, 0) if cl_stale != float("inf") else None,
+                    "gaps": len(self.health.chainlink.gaps),
+                },
+                "binance": {
+                    "raw_ticks": self._bn_raw_events,
+                    "buckets_written": self._bn_bucket_flushes,
+                    "compression_ratio": bn_ratio,
+                    "staleness_ms": round(bn_stale * 1000.0, 0) if bn_stale != float("inf") else None,
+                    "gaps": len(self.health.binance.gaps),
+                },
+                "clob": {
+                    "connected": bool(getattr(self.clob_feed, "_ws_connected", False)),
+                    "raw_events": self._clob_raw_events,
+                    "kept_events": self._clob_kept_events,
+                    "kept_pct": clob_kept_pct,
+                    "staleness_ms": round(clob_stale * 1000.0, 0) if clob_stale != float("inf") else None,
+                },
+            },
+            "storage": disk_stats,
+            "pending_resolutions": pending_list,
+        }

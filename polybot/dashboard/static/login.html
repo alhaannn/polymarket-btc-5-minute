@@ -310,7 +310,7 @@
       submitBtn.querySelector('span').textContent = 'Verifying...';
 
       try {
-        const m = window.location.pathname.match(/^\/(paper\d*)/);
+        const m = window.location.pathname.match(/^\/(paper\d*|recorder)/);
         const apiBase = m ? ('/' + m[1]) : '';
         const res = await fetch(`${apiBase}/api/auth/login`, {
           method: 'POST',
