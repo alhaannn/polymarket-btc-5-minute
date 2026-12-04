@@ -180,7 +180,13 @@ class PaperExecutionEngine(ExecutionEngine):
                     )
                     return None
 
-            fee = calculate_fee(avg_price, shares, "taker", self.fee_schedule)
+            fee = calculate_fee(
+                avg_price,
+                shares,
+                "taker",
+                self.fee_schedule,
+                is_5m_crypto=bool(getattr(self.config, "use_5m_crypto_fee", False)),
+            )
             fill = Fill(
                 fill_id=str(uuid.uuid4())[:8],
                 order_id=order.order_id,
@@ -216,7 +222,13 @@ class PaperExecutionEngine(ExecutionEngine):
                 return None
 
             avg_price, shares, received = sim
-            fee = calculate_fee(avg_price, shares, "taker", self.fee_schedule)
+            fee = calculate_fee(
+                avg_price,
+                shares,
+                "taker",
+                self.fee_schedule,
+                is_5m_crypto=bool(getattr(self.config, "use_5m_crypto_fee", False)),
+            )
             fill = Fill(
                 fill_id=str(uuid.uuid4())[:8],
                 order_id=order.order_id,

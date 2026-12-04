@@ -457,14 +457,18 @@ class EdgeStrategy(BaseStrategy):
                 continue
 
             # Calculate fees & expected edge
-            fee_per_share = entry_price * fee_rate
+            if self.config.order_style == "taker" and getattr(self.config, "use_5m_crypto_fee", False):
+                total_fee = calculate_polymarket_5m_crypto_fee(shares, entry_price)
+                fee_per_share = (total_fee / shares) if shares > 0 else 0.0
+            else:
+                fee_per_share = entry_price * fee_rate
+                total_fee = spent * fee_rate
             edge = m_output.p_calibrated - entry_price - fee_per_share
 
             # Primary gate: edge >= MIN_EDGE
             if edge < required_edge:
                 continue
 
-            total_fee = spent * fee_rate
             opp_book = books.get(opp_side)
             cp_prob = (opp_book.best_ask() or 0.0) if opp_book else 0.0
             sig = TradeSignal(

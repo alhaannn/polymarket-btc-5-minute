@@ -121,6 +121,7 @@ class StrategyConfig:
     # Fees
     taker_fee_rate: float = 0.001
     maker_fee_rate: float = 0.000
+    use_5m_crypto_fee: bool = False
 
     # Monitored assets
     monitored_assets: List[str] = field(default_factory=lambda: ["btc"])
@@ -207,6 +208,7 @@ class StrategyConfig:
             max_slippage=_get_env_val("MAX_SLIPPAGE", 0.015, float),
             taker_fee_rate=_get_env_val("TAKER_FEE_RATE", 0.001, float),
             maker_fee_rate=_get_env_val("MAKER_FEE_RATE", 0.000, float),
+            use_5m_crypto_fee=_get_env_val("USE_5M_CRYPTO_FEE", False, bool),
             monitored_assets=[a.strip().lower() for a in os.getenv("MONITORED_ASSETS", "btc").split(",") if a.strip()] or ["btc"],
             initial_stake_usd=_get_env_val("INITIAL_STAKE_USD", 1.0, float),
             reversal_stake_usd=_get_env_val("REVERSAL_STAKE_USD", 10.0, float),

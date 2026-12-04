@@ -264,3 +264,52 @@ def test_per_side_adverse_drift_and_day2_sweep_configs():
         "B11_220_285_p85_96_e40_z15",
         "B0_220_285_p85_96_e25_z12",
     ]
+    assert all(cfg.use_5m_crypto_fee is True for _, cfg in frozen)
+
+
+def test_exact_5m_crypto_fee_in_edge_strategy_and_paper_execution(tmp_path: Path):
+    """Exact 0.07*p*(1-p) fee gates EdgeStrategy entries and deducts realistic fees in PaperExecutionEngine."""
+    from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
+    from polybot.execution.ledger import TradeLedger
+
+    win = _make_historical_window(1700300000, winner="Up")
+    cfg = PolybotConfig(
+        strategy=StrategyConfig(
+            strategy_name="edge",
+            stake_usd=5.0,
+            use_twap_model=True,
+            use_5m_crypto_fee=True,
+            entry_start_sec=220.0,
+            entry_end_sec=285.0,
+            price_min=0.75,
+            price_max=0.95,
+            min_edge=0.02,
+            z_min=0.5,
+        )
+    )
+    trades = BacktestEngine(cfg).run([win])
+    assert len(trades) == 1
+    expected_fee = calculate_polymarket_5m_crypto_fee(trades[0].shares, trades[0].entry_price)
+    assert pytest.approx(trades[0].fee_usd, rel=1e-4) == expected_fee
+    assert trades[0].fee_usd > trades[0].cost_usd * 0.005  # > 0.5% at ~0.78 ask
+
+    # Verify PaperExecutionEngine directly respects use_5m_crypto_fee flag
+    eng = PaperExecutionEngine(cfg.strategy, ledger=TradeLedger(tmp_path / "fee_test.db"))
+    book = TokenOrderBook("u1")
+    book.apply_snapshot([{"price": "0.89", "size": "100"}], [{"price": "0.90", "size": "100"}], ts=1000.0)
+    ord_ = Order(
+        order_id="f1",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.90,
+        usd_amount=5.0,
+        shares=5.0 / 0.90,
+        created_at_ts=999.0,
+        latency_ms=400,
+    )
+    eng.submit_order(ord_)
+    fills = eng.process_pending_orders(1000.0, {"Up": book})
+    assert len(fills) == 1
+    assert pytest.approx(fills[0].fee_usd, abs=1e-5) == calculate_polymarket_5m_crypto_fee(fills[0].shares, 0.90)

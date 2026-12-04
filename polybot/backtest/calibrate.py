@@ -289,7 +289,11 @@ def build_day2_sweep_configs(platt_a: float = 1.0, platt_b: float = 0.0) -> List
     ]
 
 
-def build_day3_frozen_configs(platt_a: float = 0.8727, platt_b: float = 0.0) -> List[Tuple[str, StrategyConfig]]:
+def build_day3_frozen_configs(
+    platt_a: float = 0.8727,
+    platt_b: float = 0.0,
+    use_5m_crypto_fee: bool = True,
+) -> List[Tuple[str, StrategyConfig]]:
     """Frozen Day-2 winners + benchmark for strictly untouched Day-3 out-of-sample verification."""
     by_name = dict(build_day2_sweep_configs(platt_a=platt_a, platt_b=platt_b))
     frozen_names = [
@@ -298,7 +302,7 @@ def build_day3_frozen_configs(platt_a: float = 0.8727, platt_b: float = 0.0) -> 
         "B11_220_285_p85_96_e40_z15",
         "B0_220_285_p85_96_e25_z12",
     ]
-    return [(n, by_name[n]) for n in frozen_names]
+    return [(n, replace(by_name[n], use_5m_crypto_fee=use_5m_crypto_fee)) for n in frozen_names]
 
 
 def evaluate_path_a(windows: List[WindowData], train_ratio: float = 0.70) -> Dict[str, Any]:
