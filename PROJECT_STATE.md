@@ -1,6 +1,6 @@
 # Project State & Context Handoff
 
-> Read this file first whenever starting a new session or after context compaction. For SSH/hosting details, see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md).
+> Read this file first whenever starting a new session or after context compaction. For SSH/hosting details, see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md). For daily 7-day empirical tracking and candidate rule evaluations, see [7_DAY_RESEARCH_RULES.md](./7_DAY_RESEARCH_RULES.md).
 
 ## 1. Current Objective (Phase 2: Forward Paper Validation + 7-Day Compact Archival — Updated `2026-12-05 IST`)
 
