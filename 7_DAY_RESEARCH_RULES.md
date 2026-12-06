@@ -19,12 +19,12 @@
 
 ### Active Candidate Rules (Positive on Day 1)
 
-| Rule ID | Parameter / Formula | Structural Rationale | Day-1 Evidence (`257`w Replay + Live) | Flat-Market Overfit Watch |
+| Rule ID | Parameter / Formula | Structural Rationale | Day 1–2 Evidence (`540`w Replay + Live) | Flat-Market / Multi-Day Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes `$20–$60` coin-flips near `K` falsely look `+EV`. | `B0` Replay: `+2.67% → +6.52%` ROI (`55W/2L`, DD `$9.45 → $6.04`). Live `[220,240s)` `+4.44%` vs `[240,285s)` `-11.42%`. | Verify on calm days whether `245s` vs `255s`/`260s` trims too much healthy volume. |
-| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives / sudden exchange dumps (`-11.04`, `-7.55`, `-5.86`, `-31.17 BTC` before losses). | Sleeps during quiet flat markets (`±1–2 BTC`), stops heavy selloffs cleanly. Test `-3`, `-5`, `-8 BTC` & USD-scaled thresholds on Day 7. | Low overfit risk (only fires on sharp flow shocks). Confirm threshold across calm regimes. |
-| **`R3` Adaptive Lead Floor** | `signed_lead >= $40` *or volatility-scaled `Z_MIN` / `k * sigma`* | `MIN_LEAD_USD=5.0` let `$20–$38` leads enter during a `-15%` crash (`1796456400` `$20.3`, `1796455200` `$32.0`, `1796457900` `$37.4`). | `R1 + R2 + lead >= $40` lifted ALL 3 variants to **`97.4%–98.1%` WR** & **`+7.42%–+7.75%` ROI** in both Live & Replay. | **High risk if fixed `$40`:** calm markets have `$35–$50` candles where `$25–$35` (`1.5–2.0σ`) wins. Prefer vol-scaled / `Z_MIN` test on Day 7! |
-| **`R4` Price-Band Tuning** | Floor `0.87` or `0.88` *(vs `0.85`)*; **do not** raise to `0.89+` | `[0.85, 0.88)` lost on every bot Live (`-$5.06` `B0`, `-$9.57` `B11`). Raising to `0.89+` hurt Replay (`+0.36%–+1.22%` ROI) by forcing `92.4%` BE. | Replay sweet spot across `B0`/`B9`/`B11` was `[0.88, 0.91)` (`+5.3%–+6.7%` ROI). Compare `0.85` vs `0.87` vs `0.88` over 7 days. | Must test across flat/mixed days before raising `PRICE_MIN` above `0.85`. |
+| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes `$20–$60` coin-flips near `K` falsely look `+EV` in crash regimes. | **Mixed by regime:** Doubled `B0` ROI on Day 1 (`+2.67% → +6.52%`), **skipped `100%` WR (`36W/0L`) winners** on calm Day 2 Live (`+$6.13` to `+$7.72`). Still **`+$40.32` (`+6.50%`)** 2-day cumulative on `B0`. | Watch Days 3–7 carefully: may only belong as a high-vol conditional rule (`vol`-gated), not static. |
+| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives / sudden exchange dumps (`-11.04`, `-7.55`, `-14.51`, `-6.69 BTC` before losses). | **Standout Cross-Regime Winner:** Boosted **Day-2 Live** on ALL 3 bots (`B0` `+$18.40 / +8.18%`, `B9` `+$20.91 / +8.90%`, `B11` `+$17.38 / +8.91%`). **2-Day `B0` Replay:** `+$44.77 (+6.17%)`; **`B0 + R1 + R2`:** **`106W/1L (99.1% WR) → +$48.59 (+9.08% ROI, $5.03 DD)`**. | **Top candidate rule so far** — worked cleanly in *both* `-15.2%` crash (Day 1) and calm rebound (Day 2). |
+| **`R3` Adaptive Lead Floor** | `signed_lead >= $40` *or higher `Z_MIN` (`1.6`)* | `MIN_LEAD_USD=5.0` let `$20–$38` leads enter during crash volatility. Higher `Z_MIN` (`1.6`) adapts to vol without cutting calm volume. | **Fixed `$40` confirmed flat-market overfit:** Went `100%` WR (`0L`) on Day 2 Live & Replay, **but cut Day-2 Live trades 45–69% and halved `$` profit** (`B9` `$20.91 → $8.65`). Meanwhile `Z_MIN=1.6` (`Z1`) boosted `B0` Day-2 Replay (`+$23.48 → +$26.28`, `91` trades) with near-zero volume loss. | Replace fixed `$40` idea with volatility-scaled `Z_MIN` (`1.5–1.6`) testing over Days 3–7. |
+| **`R4` Price-Band Tuning** | Raise `PRICE_MIN` to `0.87–0.88` *(vs `0.85`)* | Cut `[0.85, 0.88)` cheap traps (`14W/4L` Day 1 Live `B11`). | **Downgraded / Likely Rejected:** On Day 2 Live, `[0.85, 0.88)` was the **most profitable band** (`B0` `20W/0L +$15.78`, `B11` `18W/0L +$14.03`) while `0.88+` cratered Day-2 Live (`B0` `+0.73%`, `B11` `-3.73%`) and lowered 2-day total `$` across all 3 Replay bots. | Keep `0.85` floor unless Days 3–7 show chronic `[0.85, 0.88)` bleed. |
 
 ### Disproved & Rejected Rules (Do Not Re-Apply)
 
@@ -57,9 +57,30 @@
 
 ---
 
-### Day 2–Day 7 Log Placeholders
-- **Day 2 (`2026-12-06`):** *Pending — check `B0` / unhalted `B9` / `B11` equity + calm/volatile breakdown.*
-- **Day 3 (`2026-12-07`):** *Pending.*
+### Day 2 — `2026-12-06 00:00 IST → 2026-12-07 00:00 IST` (Calmer Recovery Regime; `B9` Unhalted Full Day)
+
+- **Market Context:** `283` valid resolved compact windows (`540` total synced across Days 1–2 = `1,274.2 MB`; EC2 `data/raw` at **`1.5 GB`**, **`14 GB` free** after `45h`). BTC ranged `$42,525.74 – $47,132.34` (settled near `$46,402.44`), mean Binance–Chainlink basis `+$51.10`.
+- **Calibration Health (`2,830` samples):** Empirical `a=0.9580, b=0.0`, Frozen `a=0.8727` `60s TWAP` (`LogLoss 0.1681`) beat raw spot (`0.1980`) with near-zero calibration loss vs refit (`0.1680`).
+
+#### Live Paper DBs vs. Full `283`-Window Day-2 Replay & `540`-Window 2-Day Cumulative (`$5.00` Flat Stake)
+
+| Model | Live Day-2 Standalone (`Dec 6 IST`) | Live Equity & Cumulative (Days 1–2) | Day-2 Replay (`283`w) | **2-Day Cumulative Replay (`540`w)** | **2-Day Replay w/ `R2` (`flw30 > -5`)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`B0` (`paper`)** | `55` (`53W/2L`, `96.4%`) • **`+$17.06` (`+6.21%`)** • DD `$5.04` | **`$72.73`** (`135` `127W/8L`, **`+$22.82`**, `+3.38%`) | `92` (`88W/4L`, `95.7%`) • **`+$23.48` (`+5.10%`)** | `168` (`159W/9L`, `94.6%`) • **`+$33.61` (`+4.00%`)** | `145` (`140W/5L`, `96.6%`) • **`+$44.77` (`+6.17%`)** *(w/ `R1+R2`: `106W/1L`, **`+$48.59 / +9.08%`**)* |
+| **`B9` (`paper1`)** | `54` (`52W/2L`, **`96.3%`**) • **`+$18.10` (`+6.70%`)** • DD `$5.05` | **`$71.00`** (`70` `67W/3L`, **`+$21.03`**, `+6.01%`) | `81` (`78W/3L`, `96.3%`) • **`+$26.51` (`+6.55%`)** | `149` (`142W/7L`, `95.3%`) • **`+$39.22` (`+5.26%`)** | `130` (`125W/5L`, `96.2%`) • **`+$40.96` (`+6.30%`)** *(w/ `R1+R2`: `97W/3L`, `+$35.99 / +7.20%`)* |
+| **`B11` (`paper2`)** | `45` (`42W/3L`, `93.3%`) • **`+$8.99` (`+4.00%`)** • DD `$9.38` | **`$54.19`** (`110` `100W/10L`, **`+$4.23`**, `+0.77%`) | `70` (`68W/2L`, **`97.1%`**) • **`+$27.01` (`+7.72%`)** • PF `3.67` | `133` (`127W/6L`, `95.5%`) • **`+$37.45` (`+5.63%`)** | `116` (`111W/5L`, `95.7%`) • **`+$34.18` (`+5.89%`)** *(w/ `R1+R2`: `88W/3L`, `+$31.18 / +6.85%`)* |
+| **`A_bench`** *(Retired)* | — | — | `70` (`64W/6L`, `91.4%`) • `+$3.00` (`+0.86%`) | `140` (`129W/11L`, `92.1%`) • `+$10.97` (`+1.57%`) | — |
+
+- **Day-2 Loss Forensics (Only `3` Loss Windows Across Entire Fleet!):**
+  1. `1796563200` (`B0+B9+B11`, `Up @ t+237s`): Lead was only `+$22.68` while **`sFlow30 = -14.51 BTC`** (`-18.60 BTC` at `t+220s`) — pure knife-catch blocked cleanly by **`R2`** across all 3 bots.
+  2. `1796543100` (`B11`, `Down @ t+221.8s`): Entered into **`sFlow30 = -6.69 BTC`** counter-buying — blocked cleanly by **`R2`**.
+  3. `1796540100` (`B0+B9+B11`, `Up @ t+220.9s`): Healthy `+$36.57` lead & `+4.22 BTC` flow that reversed gradually (`-$70.55` at `t+299s`) — normal `~2%` tail reversal.
+- **Day-2 Live `R2` Impact (`flow30 > -5.0 BTC` Standalone):** Boosted both net dollars & ROI simultaneously across every live bot (`B0` `+$17.06 → +$18.40 / +8.18%`, `B9` `+$17.75 → +$20.91 / +8.90%`, `B11` `+$8.99 → +$17.38 / +8.91%`).
+
+---
+
+### Day 3–Day 7 Log Placeholders
+- **Day 3 (`2026-12-07`):** *Pending — check `B0` / `B9` / `B11` cumulative & test `R2` (`-5.0 BTC`) + `Z_MIN=1.6` consistency.*
 - **Day 4 (`2026-12-08`):** *Pending.*
 - **Day 5 (`2026-12-09`):** *Pending.*
 - **Day 6 (`2026-12-10`):** *Pending.*
