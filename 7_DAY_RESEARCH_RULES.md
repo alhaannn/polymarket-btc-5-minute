@@ -19,19 +19,19 @@
 
 ### Active Candidate Rules (Positive on Day 1)
 
-| Rule ID | Parameter / Formula | Structural Rationale | Day 1–2 Evidence (`540`w Replay + Live) | Flat-Market / Multi-Day Status |
+| Rule ID | Parameter / Formula | Structural Rationale | Day 1–3 Evidence (`830`w Replay + Live) | Flat-Market / Multi-Day Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes `$20–$60` coin-flips near `K` falsely look `+EV` in crash regimes. | **Mixed by regime:** Doubled `B0` ROI on Day 1 (`+2.67% → +6.52%`), **skipped `100%` WR (`36W/0L`) winners** on calm Day 2 Live (`+$6.13` to `+$7.72`). Still **`+$40.32` (`+6.50%`)** 2-day cumulative on `B0`. | Watch Days 3–7 carefully: may only belong as a high-vol conditional rule (`vol`-gated), not static. |
-| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives / sudden exchange dumps (`-11.04`, `-7.55`, `-14.51`, `-6.69 BTC` before losses). | **Standout Cross-Regime Winner:** Boosted **Day-2 Live** on ALL 3 bots (`B0` `+$18.40 / +8.18%`, `B9` `+$20.91 / +8.90%`, `B11` `+$17.38 / +8.91%`). **2-Day `B0` Replay:** `+$44.77 (+6.17%)`; **`B0 + R1 + R2`:** **`106W/1L (99.1% WR) → +$48.59 (+9.08% ROI, $5.03 DD)`**. | **Top candidate rule so far** — worked cleanly in *both* `-15.2%` crash (Day 1) and calm rebound (Day 2). |
-| **`R3` Adaptive Lead Floor** | `signed_lead >= $40` *or higher `Z_MIN` (`1.6`)* | `MIN_LEAD_USD=5.0` let `$20–$38` leads enter during crash volatility. Higher `Z_MIN` (`1.6`) adapts to vol without cutting calm volume. | **Fixed `$40` confirmed flat-market overfit:** Went `100%` WR (`0L`) on Day 2 Live & Replay, **but cut Day-2 Live trades 45–69% and halved `$` profit** (`B9` `$20.91 → $8.65`). Meanwhile `Z_MIN=1.6` (`Z1`) boosted `B0` Day-2 Replay (`+$23.48 → +$26.28`, `91` trades) with near-zero volume loss. | Replace fixed `$40` idea with volatility-scaled `Z_MIN` (`1.5–1.6`) testing over Days 3–7. |
-| **`R4` Price-Band Tuning** | Raise `PRICE_MIN` to `0.87–0.88` *(vs `0.85`)* | Cut `[0.85, 0.88)` cheap traps (`14W/4L` Day 1 Live `B11`). | **Downgraded / Likely Rejected:** On Day 2 Live, `[0.85, 0.88)` was the **most profitable band** (`B0` `20W/0L +$15.78`, `B11` `18W/0L +$14.03`) while `0.88+` cratered Day-2 Live (`B0` `+0.73%`, `B11` `-3.73%`) and lowered 2-day total `$` across all 3 Replay bots. | Keep `0.85` floor unless Days 3–7 show chronic `[0.85, 0.88)` bleed. |
-| **`R5` Regime-Switching Meta-Model** | High-confidence regime classifier (`Calm/Normal`, `Crash/High-Vol`, `Trendy`) → **Default Baseline Fallback** | Day 1 (`-15.2%` crash) favored `B0` + `220–245s`, while Day 2 (calm recovery) favored `B9`/`B11` + full `220–285s` + `0.85–0.88`. Only switch out of Default (`B9`/`B0` + `R2`) when multi-window vol/range/flow signals clear strict high-confidence thresholds. | **Proposed on Day 2:** Day-2 hardcoded `vol_regime=="high"` (`>=0.0003`) never fired, proving regime thresholds need empirical 7-day calibration across multiple cycles before coding. | **Day-7 Bake-Off Gate:** Compare 3-regime Meta-Model (`Calm`/`Crash`/`Trendy` → `Default`) directly against simpler single adaptive baseline (`B9`/`B0` + `R2` + `Z_MIN~1.6`) on untouched Days `5–7`; ship only if it clearly outperforms without transition whipsaw. |
+| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes `$6–$24` coin-flips near `K` falsely look `+EV`. | **Rebounded Huge on Day 3:** Live Day-3 `245–285s` bled again across ALL 3 bots (`-$8.26`, `-$8.18`, `-$2.84`), bringing 3-day live `245–285s` to `-$28.00` vs `+$108.15` inside `220–245s`. **3-Day `B0 + R1` Replay:** `196W/9L (95.6%) → +$52.63 (+5.13% ROI, $8.42 DD)`. | **Promoted to Tier-1 Candidate on `B0`** (neutral/mixed on `B9`/`B11`). |
+| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives / sudden exchange dumps (`-11.04`, `-7.55`, `-14.51`, `-6.69 BTC` before losses). | **3-Day `B0 + R2` Replay:** `+$42.34 → +$53.78 (+4.68% ROI)`. **`B0 + R1 + R2`:** **`172W/6L (96.6% WR) → +$56.31 (+6.33% ROI, $8.42 DD)`** vs `$42.34 (+3.20%, $15.18 DD)`! *(On Day 3 alone, fewer flow shocks occurred, so `R2` trimmed some benign trades while keeping `B0+R1+R2` Live at `98.1% WR / +$20.22`.)* | **Top Cross-Regime Combo (`B0 + R1 + R2`)** — #1 in total `$`, ROI, WR, and lowest DD over 830 windows. |
+| **`R4` Price-Band Tuning** | Raise `PRICE_MIN` to `0.87–0.88` *(vs `0.85`)* | Cut `[0.85, 0.88)` traps (`14W/4L` Day 1 Live `B11`, `16W/3L` Day 3 `B9`). | **3-Day Replay (`B0`):** `+$43.42 (+4.55%, $9.99 DD)` — slightly higher WR (`96.9%`) but lower `$` on `B9`/`B11` and hurt Live Day 2 (`0.85–0.88` earned `+$15.78` `B0`). On `B11` Live 3-day, `[0.91, 0.97)` is **`68W / 0L (100% WR, +$23.26)`**. | Secondary check on Day 7 (`0.85` vs `0.87` inside `R1+R2`). |
+| **`R5` Regime-Switching Meta-Model** | High-confidence regime classifier (`Calm/Normal`, `Crash/High-Vol`, `Trendy`) → **Default Baseline Fallback** | Day 1 favored `B0 + R1+R2`, Day 2 favored full `B9/B11 + R2`, Day 3 (`$3k` range) favored `B11` live (`+4.76%`) & `B0 + R1` replay (`+3.04%`). | **Open for Day-7 Bake-Off:** Notice static **`B0 + R1 + R2`** (`+$56.31, +6.33% ROI, $8.42 DD`) currently outperforms `B9`/`B11` across all 3 days combined — `R5` must beat static `B0+R1+R2` OOS on Days `5–7` to justify complexity. | Keep collecting regime features through Day 7 before coding. |
 
 ### Disproved & Rejected Rules (Do Not Re-Apply)
 
 | Rule ID | Rejected Idea | Why It Failed Empirically |
 | :--- | :--- | :--- |
 | **`R0` (Rejected)** | Block negative 30s Chainlink drift (`signed_drift_30s < -$20`) | `8/10` Day-1 losses actually had **positive** 30s run-ups (`median +$35.09` vs Wins `+$15.69`) and then mean-reverted. Blocking `< -$20` **cut** `B0` Replay ROI from `+2.67% → +1.06%` (`56W/5L`). |
+| **`R3` Fixed `$40` / `Z=1.6` (Rejected)** | Fixed `MIN_LEAD_USD=40.0` (`L1/L2`) or higher `Z_MIN=1.6` (`Z1/Z2`) | Tested across **Days 2 + 3 (`573`w):** Fixed `$40` slashed `B0` PnL **`+$32.21 → +$18.30`** and `B9` **`+$23.21 → +$12.34`** (losing `-$1.97` on Day 3). Raising `Z_MIN` to `1.6` also degraded both `B0` (`+$32.21 → +$25.36`, `-$0.92` Day 3) and `B9` (`+$23.21 → +$20.62`, `-$4.36` Day 3). Keep `Z_MIN=1.2` (`B0`) / `1.5` (`B9`/`B11`). |
 
 ---
 
@@ -80,8 +80,26 @@
 
 ---
 
-### Day 3–Day 7 Log Placeholders
-- **Day 3 (`2026-12-07`):** *Pending — check `B0` / `B9` / `B11` cumulative & test `R2` (`-5.0 BTC`) + `Z_MIN=1.6` consistency.*
+### Day 3 — `2026-12-07 00:00 IST → 2026-12-08 00:00 IST` (Tight Range Regime; All 3 Live Bots Strongly Positive Cumulative)
+
+- **Market Context:** `290` valid resolved compact windows (`835` total synced across Days 1–3 = `2,066.2 MB`; EC2 `data/raw` at **`2.5 GB`**, **`13 GB` free** after `2D` uptime, `822 MB` RAM free). BTC ranged `$45,649.64 – $48,684.11` (`$3,034.47` tight range, ended near `$48,071.76`), mean Binance–Chainlink basis `+$31.39`.
+- **Calibration Health (`2,900` samples):** Empirical Platt **`a=0.8715, b=0.0`** matched our frozen **`a=0.8727`** almost identically (`FrozenCal LogLoss 0.1711` vs `SpotRaw 0.1946`).
+
+#### Live Paper DBs vs. Full `290`-Window Day-3 Replay & `830`-Window 3-Day Cumulative (`$5.00` Flat Stake)
+
+| Model | Live Day-3 Standalone (`Dec 7 IST`) | Live Equity & Cumulative (Days 1–3) | Day-3 Replay (`290`w) | **3-Day Cumulative Replay (`830`w)** | **3-Day Replay w/ `R1+R2` (`t≤245s, flw30>-5`)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`B0` (`paper`)** | `86` (`81W/5L`, `94.2%`) • **`+$12.34` (`+2.87%`)** | **`$85.04`** (`221` `208W/13L`, **`+$35.15`**, `+3.18%`) | `97` (`90W/7L`, `92.8%`) • **`+$8.73` (`+1.80%`)** | `265` (`249W/16L`, `94.0%`) • **`+$42.34` (`+3.20%`)** | **`178` (`172W/6L`, `96.6%`) • `+$56.31` (`+6.33%`, `$8.42` DD)** |
+| **`B9` (`paper1`)** | `70` (`65W/5L`, `92.9%`) • **`+$4.96` (`+1.42%`)** | **`$75.99`** (`140` `132W/8L`, **`+$25.99`**, `+3.71%`) | `85` (`77W/8L`, `90.6%`) • `-$3.30` (`-0.78%`) | `234` (`219W/15L`, `93.6%`) • **`+$35.92` (`+3.07%`)** | `160` (`151W/9L`, `94.4%`) • `+$32.78` (`+4.10%`, `$13.63` DD) |
+| **`B11` (`paper2`)** | `62` (`59W/3L`, **`95.2%`**) • **`+$14.77` (`+4.76%`)** | **`$68.93`** (`172` `159W/13L`, **`+$19.00`**, `+2.21%`) | `76` (`69W/7L`, `90.8%`) • `-$1.18` (`-0.31%`) | `209` (`196W/13L`, `93.8%`) • **`+$36.27` (`+3.47%`)** | `149` (`141W/8L`, `94.6%`) • `+$32.36` (`+4.34%`, `$9.71` DD) |
+| **`A_bench`** *(Retired)* | — | — | `75` (`66W/9L`, `88.0%`) • `-$11.16` (`-2.98%`) | `215` (`195W/20L`, `90.7%`) • `-$0.19` (`-0.02%`) | — |
+
+- **Day-3 Loss Forensics (`6` Fleet Loss Slugs):** `4` of the `5` traced loss windows entered late (`t+247.8s` to `t+280.8s`) on thin `$5.71–$23.63` leads and flipped by just `$1.01–$2.43` at settlement (`1796587800`, `1796623500`, `1796632800`, `1796664900`). Cutting `t > 245s` (`R1`) boosted all 3 Live Day-3 bots (`B0` `+$25.47 / +7.72%`, `B9` `+$17.91 / +7.31%`, `B11` `+$17.37 / +7.89%`). Meanwhile `B11`'s `[0.91, 0.97)` band remained **`68W / 0L` (`100.0%` WR, `+$23.26`)** across all 3 days live!
+
+---
+
+### Day 4–Day 7 Log Placeholders
+- **Day 4 (`2026-12-08`):** *Pending — track `B0` (`$85.04`), `B9` (`$75.99`), `B11` (`$68.93`), and test `B0 + R1 + R2` stability across `1,100+` cumulative windows.*
 - **Day 4 (`2026-12-08`):** *Pending.*
 - **Day 5 (`2026-12-09`):** *Pending.*
 - **Day 6 (`2026-12-10`):** *Pending.*
@@ -91,7 +109,7 @@
 
 ## Day-7 Rigorous Evaluation & Promotion Checklist
 
-Before modifying production configs or funding `polybot-live`, every candidate rule (`R1`, `R2`, `R3` vol-scaled vs fixed, `R4`, and `R5` dynamic regime-switching meta-model vs single adaptive baseline) must pass all 4 checks on the full `~2,016`-window archive:
+Before modifying production configs or funding `polybot-live`, every surviving candidate (`R1`, `R2`, `R4`, and `R5` dynamic regime-switching meta-model vs static `B0+R1+R2` baseline) must pass all 4 checks on the full `~2,016`-window archive:
 
 1. **Chronological Walk-Forward Split:** Tune only on Days `1–4`, score strictly untouched on Days `5–7`.
 2. **Regime Stratification:** Positive exact-fee ROI in **both** calm/flat quartiles AND high-volatility crash/rally quartiles (reject any rule that relies only on Day-1 crash losses or starves calm-day trade volume).
