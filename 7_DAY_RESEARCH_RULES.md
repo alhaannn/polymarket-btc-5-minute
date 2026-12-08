@@ -8,8 +8,8 @@
 
 1. **Keep the Live Control Group Pure:**  
    Leave `polybot-paper` (`B0`), `polybot-paper1` (`B9`), and `polybot-paper2` (`B11`) running unmodified at `$50` equity / `$5` flat stake across the full 7 days (intervening only for infrastructure bugs such as Day-1's `.env.paper1` cleanup).
-2. **Zero Extra Load on EC2:**  
-   Download `.tar.gz` archives locally (`data/raw_24h` / daily syncs) and run multi-core local replays on laptop (`scratch/local_24h_orchestrate.py`), leaving EC2 dedicated to the 5 live processes.
+2. **Zero Extra Load on EC2 + Nightly S3 Cloud Backup (`00:00 IST`):**  
+   `scripts/s3_nightly_sync.py` runs on EC2 via cron (`30 18 * * *` UTC = `00:00 IST`) via IAM role `EC2-Polymarket-S3-Sync` -> `s3://alphora-polymarket-btc-archive` (`eu-west-1`) with bit-for-bit `tar` + `ContentMD5`/`ETag` verification, crash-safe SQLite DB backups (`PRAGMA integrity_check`), and Telegram daily/failure digests (`.env.s3`). Local EC2 pruning (`--enable-prune --prune-hours 48`) stays **OFF until Day 7 completes**; heavy multi-core replays run locally on laptop (`data/raw_24h/` or synced from S3).
 3. **Exact Cost Realism Everywhere:**  
    Every backtest check uses `400ms` latency, `0.005` post-latency adverse-drop rejection, real `TokenOrderBook` depth, and Polymarket's exact `0.07 * p * (1 - p)` 5m taker fee.
 
@@ -108,7 +108,9 @@
 ---
 
 ### Day 4–Day 7 Log Placeholders
-- **Day 4 (`2026-12-08`):** *Pending — track `B0` (`$85.04`), `B9` (`$75.99`), `B11` (`$68.93`), and test `B0 + R1 + R2` stability across `1,100+` cumulative windows.*
+- **Day 4 (`2026-12-08 IST` — In Progress at `20:52 IST`, Pre-Midnight S3 Verified):**
+  - **Infrastructure Milestone (`80cfcc3`):** Backfilled & verified **`1,065` `.tar.gz` windows (`2.833 GB`)** across Days 1–4 + `4/4` SQLite DBs into `s3://alphora-polymarket-btc-archive` (`0` failed, `0` corrupt), activated `00:00 IST` Telegram + S3 cron (`.env.s3`, local prune held through Day 7), and deployed the `/recorder/` S3 Cloud Backup & Multi-Day Archive Ledger UI.
+  - **Mid-Day Live `B0` Spot Check (`63` settled trades `00:00 → 20:52 IST`):** Live `B0 Base` `59W/4L (93.7%) -> +$6.51 (+2.07% ROI, $9.22 DD)`. Re-filtering live `B0` entries: `B0+R1` `43W/2L (95.6%) -> +$7.81 (+3.47%, $5.03 DD)`; `B0+R1+R2` `41W/2L (95.3%) -> +$7.37`; `B0+R1+R2+R6` `40W/2L (95.2%) -> +$7.18`. Continuing Day-3 `S1-1C` compounding through Day 4: `20%` `$50.67 -> $63.98 (+26.3%, DropFromStart 19.6%)`; `15%` `$30.37 -> $36.57 (+20.4%, DropFromStart 14.7%)` — `S2` circuit breakers untripped. *(Full 24h Day-4 replay pending post-`00:00 IST` close.)*
 - **Day 5 (`2026-12-09`):** *Pending.*
 - **Day 6 (`2026-12-10`):** *Pending.*
 - **Day 7 Final Validation (`2026-12-11` → `2026-12-12`):** *Pending.*

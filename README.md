@@ -4,10 +4,10 @@ Automated data recorder, historical backtester, and execution framework for Poly
 
 ## Documentation Index
 
-- **[PROJECT_STATE.md](./PROJECT_STATE.md)** — **Start here after any context reset.** Live EC2 fleet (`polybot-paper` `B0`, `polybot-paper1` `B9`, `polybot-paper2` `B11`, `polybot-recorder` 7-day session, `polybot-live`), PolyBolt/TWAP mechanics, dashboard architecture, and module map.
-- **[7_DAY_RESEARCH_RULES.md](./7_DAY_RESEARCH_RULES.md)** — **Daily 7-day empirical ledger & rulebook** tracking live paper DB results, 257+ window replay benchmarks, loss forensics, disproved ideas, and Day-7 promotion gates.
+- **[PROJECT_STATE.md](./PROJECT_STATE.md)** — **Start here after any context reset.** Current status (`2026-12-08`), live EC2 fleet (`B0`, `B9`, `B11`, `polybot-recorder`, `polybot-live`), S3 backup + Telegram digest automation, module map, and Day-7 / 30+ day roadmap.
+- **[7_DAY_RESEARCH_RULES.md](./7_DAY_RESEARCH_RULES.md)** — **Daily 7-day empirical ledger & rulebook** tracking live paper DB results, 830+ window replay benchmarks, `R1`–`R6` + `S1`/`S2` rules, loss forensics, and Day-7 promotion gates.
 - **[3_DAY_PROFITABILITY_PLAN.md](./3_DAY_PROFITABILITY_PLAN.md)** — Forensic audit (`327` settled trades), Day-1/2/3 Path-A calibration & exact-fee out-of-sample validation results (`B11` `+2.44%`, `B9` `+2.25%`, `B0` `+1.80%` on `352` untouched windows).
-- **[AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)** — Production EC2 Ireland operations guide (5-process PM2 fleet, NGINX `/`, `/paper/`, `/paper1/`, `/paper2/`, `/recorder/` routes, deployment & API reference).
+- **[AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)** *(local-only)* — Production EC2 Ireland operations guide (5-process PM2 fleet, NGINX routes, `/recorder/` S3 ledger, `00:00 IST` S3/Telegram cron & March migration checklist).
 
 ## Core Commands
 
@@ -20,4 +20,7 @@ python -m polybot.backtest.calibrate --data data/raw --mode frozen --skip-window
 
 # Paper trading with Edge Quant Dashboard (B0/B9/B11 via .env.paper*)
 python -m polybot.main paper --strategy edge --port 8081
+
+# S3 archive sync + tar/MD5 verification + SQLite backups + Telegram digest
+python -u scripts/s3_nightly_sync.py --env-file .env.s3
 ```
