@@ -103,6 +103,70 @@ function renderState(d) {
     feedPill.className = 'status-pill ' + (healthy ? 'feed-live' : 'feed-degraded');
   }
 
+  // S3 backup header pill + ledger card
+  const s3 = d.s3_backup || {};
+  const s3Status = s3.overall_status || 'NOT_RUN';
+  const s3Pill = document.getElementById('rec-pill-s3');
+  const daysTotal = s3.days_recorded ?? 0;
+  const daysOk = s3.days_complete ?? 0;
+  const daysFail = s3.days_failed ?? 0;
+  if (s3Status === 'VERIFIED') {
+    setText('rec-s3-text', `S3: VERIFIED (${daysTotal}d)`);
+    if (s3Pill) s3Pill.className = 'status-pill status-running';
+  } else if (s3Status === 'FAILED' || s3Status === 'CORRUPT' || s3Status === 'READ_ERROR') {
+    setText('rec-s3-text', `S3: ${s3Status}`);
+    if (s3Pill) s3Pill.className = 'status-pill status-stopped';
+  } else {
+    setText('rec-s3-text', 'S3: NOT RUN');
+    if (s3Pill) s3Pill.className = 'status-pill status-paused';
+  }
+  setText('rec-s3-bucket', `s3://${s3.bucket || 'alphora-polymarket-btc-archive'}`);
+  setText('rec-s3-integrity-chip', s3Status === 'VERIFIED' ? 'MD5+SIZE VERIFIED' : s3Status);
+  setText('rec-s3-days', `${daysTotal} ${daysTotal === 1 ? 'Day' : 'Days'}`);
+  setText('rec-s3-days-sub', `${daysOk} complete • ${daysFail} failed`);
+  setText('rec-s3-verified', fmtNum(s3.verified_total_count ?? 0));
+  setText('rec-s3-new', `+${fmtNum(s3.uploaded_new_count ?? 0)} new last run`);
+  const failErr = (s3.failed_count ?? 0) + (s3.corrupt_count ?? 0);
+  setText('rec-s3-errors', `${s3.failed_count ?? 0} / ${s3.corrupt_count ?? 0}`);
+  const errEl = document.getElementById('rec-s3-errors');
+  if (errEl) errEl.style.color = failErr > 0 ? 'var(--color-red)' : 'var(--color-green)';
+  setText('rec-s3-dbs', `DBs: ${s3.db_ok_count ?? 0}/${s3.db_total_count ?? 0} ok`);
+  setText('rec-s3-size', `${Number(s3.s3_total_gb ?? 0).toFixed(2)} GB`);
+  setText('rec-s3-region', `Region: ${s3.region || 'eu-west-1'}`);
+  setText('rec-s3-lastrun', s3.last_run_ist || '--');
+  setText('rec-s3-prune', s3.prune_enabled ? `Prune: AUTO >${Math.round(s3.prune_hours || 48)}h` : 'Prune: HELD (Day 7)');
+
+  const s3Tbody = document.getElementById('rec-s3-days-tbody');
+  const s3Days = (s3.days_history || []).slice().reverse();
+  if (s3Tbody) {
+    if (!s3Days.length) {
+      s3Tbody.innerHTML = '<tr><td colspan="8" class="empty-cell">Waiting for first S3 sync...</td></tr>';
+    } else {
+      s3Tbody.innerHTML = s3Days.map((row) => {
+        const dst = row.day_status || 'PENDING';
+        const dCls = dst === 'COMPLETE' ? 'badge-settled'
+          : (dst === 'FAILED' ? 'badge-failed' : (dst === 'IN_PROGRESS' ? 'badge-live' : 'badge-pending'));
+        const fTot = (row.failed_count ?? 0) + (row.corrupt_count ?? 0);
+        const fStyle = fTot > 0 ? ' style="color: var(--color-red); font-weight: 700;"' : '';
+        const dbBadge = row.db_backed_up
+          ? '<span class="badge-pill badge-settled">OK</span>'
+          : '<span class="badge-pill badge-pending">--</span>';
+        return `
+          <tr>
+            <td class="mono-val">Day ${row.day_number ?? '--'}</td>
+            <td class="mono-val">${row.ist_date || '--'}</td>
+            <td class="mono-val">${fmtNum(row.local_windows ?? 0)}</td>
+            <td class="mono-val">${fmtNum(row.s3_verified_windows ?? 0)}</td>
+            <td class="mono-val"${fStyle}>${row.failed_count ?? 0} / ${row.corrupt_count ?? 0}</td>
+            <td>${dbBadge}</td>
+            <td class="mono-val">${Number(row.size_mb ?? 0).toFixed(1)} MB</td>
+            <td><span class="badge-pill ${dCls}">${dst}</span></td>
+          </tr>
+        `;
+      }).join('');
+    }
+  }
+
   // 7-day mission
   const sess = d.session || {};
   const pct = sess.progress_pct !== null && sess.progress_pct !== undefined ? sess.progress_pct : 0;

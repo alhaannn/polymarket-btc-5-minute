@@ -181,8 +181,50 @@ class MarketRecorder:
         self._stop_callback: Optional[Callable[[], None]] = None
         self._disk_stats_cache: Dict[str, Any] = {}
         self._disk_stats_cached_ts: float = 0.0
+        self._s3_status_cache: Dict[str, Any] = {}
+        self._s3_status_cached_ts: float = 0.0
         self._log_buffer: collections.deque = collections.deque(maxlen=150)
         self._log_handler: Optional[logging.Handler] = None
+
+    def _get_s3_backup_status(self) -> Dict[str, Any]:
+        """Reads lightweight S3 sync & multi-day verification status from data/s3_sync_status.json (10s TTL)."""
+        now_ts = time.time()
+        if self._s3_status_cache and (now_ts - self._s3_status_cached_ts) < 10.0:
+            return self._s3_status_cache
+
+        status_path = self.config.recorder.data_dir / "s3_sync_status.json"
+        default_payload: Dict[str, Any] = {
+            "overall_status": "NOT_RUN",
+            "bucket": os.getenv("S3_ARCHIVE_BUCKET", "alphora-polymarket-btc-archive"),
+            "region": os.getenv("AWS_REGION", "eu-west-1"),
+            "last_run_ist": "--",
+            "uploaded_new_count": 0,
+            "verified_total_count": 0,
+            "failed_count": 0,
+            "corrupt_count": 0,
+            "db_ok_count": 0,
+            "db_total_count": 0,
+            "s3_total_gb": 0.0,
+            "days_recorded": 0,
+            "days_complete": 0,
+            "days_failed": 0,
+            "prune_enabled": False,
+            "prune_hours": 48.0,
+            "telegram_sent": False,
+            "days_history": [],
+        }
+        try:
+            if status_path.exists():
+                raw = json.loads(status_path.read_text(encoding="utf-8"))
+                raw.pop("verified_cache", None)
+                default_payload.update(raw)
+        except Exception as exc:
+            default_payload["overall_status"] = "READ_ERROR"
+            default_payload["error"] = str(exc)
+
+        self._s3_status_cache = default_payload
+        self._s3_status_cached_ts = now_ts
+        return default_payload
 
     def _on_chainlink_tick(self, tick: Dict[str, Any]) -> None:
         price = tick["price"]
@@ -960,4 +1002,5 @@ class MarketRecorder:
             },
             "storage": disk_stats,
             "pending_resolutions": pending_list,
+            "s3_backup": self._get_s3_backup_status(),
         }

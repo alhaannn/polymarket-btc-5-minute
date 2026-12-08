@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="static/style.css?v=3.1">
+  <link rel="stylesheet" href="static/style.css?v=3.2">
 </head>
 <body>
   <header class="top-nav">
@@ -29,6 +29,9 @@
       </div>
       <div class="status-pill feed-live" id="rec-pill-feed">
         <span class="status-dot"></span> <span id="rec-feed-text">FEEDS: LIVE</span>
+      </div>
+      <div class="status-pill status-paused" id="rec-pill-s3">
+        <span class="status-dot"></span> <span id="rec-s3-text">S3: CHECKING</span>
       </div>
       <div class="clock-display">
         <span id="rec-clock-time">--:--:--</span> <span class="clock-tz">IST</span>
@@ -178,6 +181,63 @@
       </div>
     </section>
 
+    <!-- S3 Cloud Backup & Multi-Day Archive Ledger -->
+    <section class="card">
+      <div class="card-header">
+        <h2>S3 Cloud Backup &amp; Multi-Day Archive Ledger</h2>
+        <div class="rec-header-badges">
+          <span class="badge-chip mono-val" id="rec-s3-bucket">s3://alphora-polymarket-btc-archive</span>
+          <span class="badge-chip mono-val" id="rec-s3-integrity-chip">NOT RUN</span>
+        </div>
+      </div>
+      <div class="rec-s3-kpi-grid">
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">Days in S3</div>
+          <div class="rec-kpi-val mono-val" id="rec-s3-days">--</div>
+          <div class="rec-kpi-sub" id="rec-s3-days-sub">-- complete &bull; -- failed</div>
+        </div>
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">Verified Archives</div>
+          <div class="rec-kpi-val mono-val" id="rec-s3-verified">--</div>
+          <div class="rec-kpi-sub" id="rec-s3-new">+0 new last run</div>
+        </div>
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">Failed / Corrupt</div>
+          <div class="rec-kpi-val mono-val" id="rec-s3-errors">0 / 0</div>
+          <div class="rec-kpi-sub" id="rec-s3-dbs">DBs: --/-- ok</div>
+        </div>
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">S3 Total Size</div>
+          <div class="rec-kpi-val mono-val" id="rec-s3-size">-- GB</div>
+          <div class="rec-kpi-sub" id="rec-s3-region">Region: eu-west-1</div>
+        </div>
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">Last Verified Sync</div>
+          <div class="rec-kpi-val mono-val rec-kpi-val-sm" id="rec-s3-lastrun">--</div>
+          <div class="rec-kpi-sub" id="rec-s3-prune">Prune: HELD (Day 7)</div>
+        </div>
+      </div>
+      <div class="table-wrap rec-s3-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Day</th>
+              <th>IST Date</th>
+              <th>Local .tar.gz</th>
+              <th>S3 Verified</th>
+              <th>Failed / Corrupt</th>
+              <th>DB Backup</th>
+              <th>S3 Size</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="rec-s3-days-tbody">
+            <tr><td colspan="8" class="empty-cell">Waiting for first S3 sync...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Bottom Two Columns: Recent Captured Windows & Live Logs -->
     <section class="rec-two-col">
       <div class="card">
@@ -216,6 +276,6 @@
     </section>
   </main>
 
-  <script src="static/recorder.js?v=1.0"></script>
+  <script src="static/recorder.js?v=1.1"></script>
 </body>
 </html>

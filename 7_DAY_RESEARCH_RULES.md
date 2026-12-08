@@ -25,6 +25,15 @@
 | **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives / sudden exchange dumps (`-11.04`, `-7.55`, `-14.51`, `-6.69 BTC` before losses). | **3-Day `B0 + R2` Replay:** `+$42.34 → +$53.78 (+4.68% ROI)`. **`B0 + R1 + R2`:** **`172W/6L (96.6% WR) → +$56.31 (+6.33% ROI, $8.42 DD)`** vs `$42.34 (+3.20%, $15.18 DD)`! *(On Day 3 alone, fewer flow shocks occurred, so `R2` trimmed some benign trades while keeping `B0+R1+R2` Live at `98.1% WR / +$20.22`.)* | **Top Cross-Regime Combo (`B0 + R1 + R2`)** — #1 in total `$`, ROI, WR, and lowest DD over 830 windows. |
 | **`R4` Price-Band Tuning** | Raise `PRICE_MIN` to `0.87–0.88` *(vs `0.85`)* | Cut `[0.85, 0.88)` traps (`14W/4L` Day 1 Live `B11`, `16W/3L` Day 3 `B9`). | **3-Day Replay (`B0`):** `+$43.42 (+4.55%, $9.99 DD)` — slightly higher WR (`96.9%`) but lower `$` on `B9`/`B11` and hurt Live Day 2 (`0.85–0.88` earned `+$15.78` `B0`). On `B11` Live 3-day, `[0.91, 0.97)` is **`68W / 0L (100% WR, +$23.26)`**. | Secondary check on Day 7 (`0.85` vs `0.87` inside `R1+R2`). |
 | **`R5` Regime-Switching Meta-Model** | High-confidence regime classifier (`Calm/Normal`, `Crash/High-Vol`, `Trendy`) → **Default Baseline Fallback** | Day 1 favored `B0 + R1+R2`, Day 2 favored full `B9/B11 + R2`, Day 3 (`$3k` range) favored `B11` live (`+4.76%`) & `B0 + R1` replay (`+3.04%`). | **Open for Day-7 Bake-Off:** Notice static **`B0 + R1 + R2`** (`+$56.31, +6.33% ROI, $8.42 DD`) currently outperforms `B9`/`B11` across all 3 days combined — `R5` must beat static `B0+R1+R2` OOS on Days `5–7` to justify complexity. | Keep collecting regime features through Day 7 before coding. |
+| **`R6` NYSE Cash-Open Check (`20–22 IST`)** | Skip `20:00–22:00 IST` (`14:30–16:30 UTC` NYSE open) vs `24/7` *(keep `12–18 IST` London open!)* | Live `12 PM–12 AM` bled due to `t>245s` (`6/11` `B0` PM losses = `-$20.26`), `flow30` dumps, and `18–24 IST` volatility (`$318` 5m range, half top-book depth `$234`, `10%–11.1%` late flips). | **Days 1–3 Forensics:** Under `B0 + R1 + R2`, **`12–18 IST` London is #1 (`55W/1L, 98.2%, +$21.81`)** and PM (`+$30.62`) beats AM (`+$25.68`). `20–22 IST` lost `-$3.52` (`20–21`) and `-$1.38` (`21–22`); skipping `20–22 IST` lifted 3-day `B0+R1+R2` to `165 (161W/4L, 97.6% WR)` (`+$45.67` net on `1C`, `+$27.76` on `1B`), while turning off all `12–24 IST` cut compounding profit `~78–81%`. | Test `20–22 IST` & `18–24 IST` OOS on Days `4–7` (guard against overfitting 2 Day-3 losses). |
+
+### Capital Sizing & Compounding Candidates (`$5` Micro-Bankroll, No Martingale)
+
+| Model ID | Formula (`$5.00` Start) | Day 1–3 (`178` Trades, `B0+R1+R2`) | Risk & Liquidity Profile | Day-7 Check |
+| :--- | :--- | :--- | :--- | :--- |
+| **`S1-1C` Smooth Compounding (Primary)** | `stake = max($1, round(bal * f, 2))` (`f = 15%` or `20%`, optional cap `$10–$25`) | **20% Uncapped:** `$5 → $39.61` (`+$11.54/d`, DD `$16.97 / 31.9%`, MaxStk `$10.63`). **20% Cap `$10`:** `$40.15` (`30.9%` DD). **15% Smooth:** `$25.52` (`+$6.84/d`, **DD `$7.66 / 24.3%`**). | No step-cliff drag; CLOB ask depth (`<=1.5%` slip) has median `$887` (`98%` of trades `>= $20`), easily clearing `$1–$15` stakes. Reject Martingale (`20% + 4x` risks `-84%` to `-100%` wipeout on any 2-loss streak). | Compare `15%` vs `20%` smooth + `$10`/`$15`/`$25` caps across full 7-day sequence & multi-loss streaks. |
+| **`S1-1B` `$5`-Step Tiers (Comparison)** | `stake = max($1, floor(bal / 5))` (`$5→$1, $10→$2, $15→$3...`) | **`$5 → $25.72`** (`+$6.91/d`, DD `$9.43 / 28.4%`, MaxStk `$6.00`). | Same profit as `1C 15%` (`$25.72` vs `$25.52`) with higher drawdown (`28.4%` vs `24.3%`) due to step jumps at `$5` multiples. | Benchmark alongside `S1-1C` on Day 7. |
+| **`S2` Black-Swan Max-Loss Circuit Breaker** | **3-Guard Shield for `B0+R1+R2+1C+R6`:** (1) Halt day after **`-25%` (`15%` stake)** or **`-30%` (`20%` stake)** drop from **Day-Start Equity**; (2) Halt day on **`2` consecutive losses**; (3) Halt day at **`4` total losses in one IST day** | **Zero False Trips on Days 1–3 (`B0+R1+R2+R6`):** `1C 20%` grew `+92.9%` (D1), `+209.9%` (D2), `+69.4%` (D3) with `MaxDropFromStart` of **`0.0%, 0.0%, 8.6%`**, `MaxConsecL = 1`, and daily losses `1, 0, 3`. (`1C 15%`: `MaxDropFromStart` `0.0%, 0.0%, 5.0%`.) | **1–2 Day Recovery Guarantee:** Stopping at `-25%` (`0.75x` left) requires `+33.3%` to recover; `-30%` (`0.70x`) requires `+42.9%`; `2` consecutive losses (`0.64x` at `20%` / `0.7225x` at `15%`) requires `+56.3%` / `+38.4%`. At normal `+51%–+93%/day` growth, any capped Black-Swan day recovers in **`1–2` normal days** instead of spiraling `-73.8%` (`6` losses). | Stress-test on full 7-day sequence & injected `3–5` loss Black-Swan bursts on Day 7. |
 
 ### Disproved & Rejected Rules (Do Not Re-Apply)
 
@@ -100,7 +109,6 @@
 
 ### Day 4–Day 7 Log Placeholders
 - **Day 4 (`2026-12-08`):** *Pending — track `B0` (`$85.04`), `B9` (`$75.99`), `B11` (`$68.93`), and test `B0 + R1 + R2` stability across `1,100+` cumulative windows.*
-- **Day 4 (`2026-12-08`):** *Pending.*
 - **Day 5 (`2026-12-09`):** *Pending.*
 - **Day 6 (`2026-12-10`):** *Pending.*
 - **Day 7 Final Validation (`2026-12-11` → `2026-12-12`):** *Pending.*
@@ -109,7 +117,7 @@
 
 ## Day-7 Rigorous Evaluation & Promotion Checklist
 
-Before modifying production configs or funding `polybot-live`, every surviving candidate (`R1`, `R2`, `R4`, and `R5` dynamic regime-switching meta-model vs static `B0+R1+R2` baseline) must pass all 4 checks on the full `~2,016`-window archive:
+Before modifying production configs or funding `polybot-live`, every surviving candidate (`R1`, `R2`, `R4`, `R5` regime-switching, `R6` `20–22 IST` NYSE-open filter, `S1-1C` `15%`/`20%` smooth compounding vs `S1-1B`, and `S2` Black-Swan circuit breakers) must pass all 4 checks on the full `~2,016`-window archive:
 
 1. **Chronological Walk-Forward Split:** Tune only on Days `1–4`, score strictly untouched on Days `5–7`.
 2. **Regime Stratification:** Positive exact-fee ROI in **both** calm/flat quartiles AND high-volatility crash/rally quartiles (reject any rule that relies only on Day-1 crash losses or starves calm-day trade volume).

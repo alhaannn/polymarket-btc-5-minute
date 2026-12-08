@@ -2104,8 +2104,33 @@ body {
 .badge-live { background: var(--color-blue-bg); color: var(--color-blue); }
 .badge-pending { background: var(--color-amber-bg); color: var(--color-amber); }
 .badge-settled { background: var(--color-green-bg); color: var(--color-green); }
+.badge-failed { background: var(--color-red-bg); color: var(--color-red); }
 .win-up { background: var(--color-green-bg); color: var(--color-green); }
 .win-dn { background: var(--color-red-bg); color: var(--color-red); }
+
+.rec-header-badges {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rec-s3-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.rec-kpi-val-sm {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.rec-s3-table-wrap {
+  max-height: 240px;
+  overflow-y: auto;
+}
 
 .rec-log-box {
   background: #0f172a;
@@ -2148,5 +2173,8 @@ body {
   .rec-hero-grid,
   .rec-two-col {
     grid-template-columns: 1fr;
+  }
+  .rec-s3-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
