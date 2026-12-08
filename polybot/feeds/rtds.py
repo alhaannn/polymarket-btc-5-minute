@@ -4,11 +4,12 @@ Polymarket Chainlink feed client supporting PolyBolt (ws-live-v2) and legacy RTD
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import logging
 import os
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, Optional, Tuple
 
 import websockets
 
@@ -78,6 +79,7 @@ class RTDSFeed:
 
         self.last_tick: Optional[Dict[str, Any]] = None
         self.last_twap_tick: Optional[Dict[str, Any]] = None
+        self.twap_history: Deque[Tuple[int, float]] = deque(maxlen=1200)
 
     @property
     def _is_polybolt(self) -> bool:
@@ -194,6 +196,33 @@ class RTDSFeed:
                 if self._ping_task and not self._ping_task.done():
                     self._ping_task.cancel()
 
+    def _record_twap_sample(self, ts_ms: int, price: float) -> None:
+        if price > 0 and ts_ms > 0:
+            self.twap_history.append((int(ts_ms), float(price)))
+
+    def get_twap_at_timestamp(self, target_ts: float, max_skew_sec: float = 5.0) -> Optional[Tuple[float, float]]:
+        """Returns (price, abs_skew_sec) for the 60s TWAP tick closest to target_ts within max_skew_sec."""
+        if not self.twap_history:
+            return None
+        target_ms = int(round(float(target_ts) * 1000.0))
+        max_skew_ms = float(max_skew_sec) * 1000.0
+        best_dist: Optional[int] = None
+        best_after = False
+        best_price: Optional[float] = None
+        for ts_ms, px in self.twap_history:
+            diff = ts_ms - target_ms
+            dist = abs(diff)
+            if dist > max_skew_ms:
+                continue
+            is_after = diff >= 0
+            if best_dist is None or dist < best_dist or (dist == best_dist and is_after and not best_after):
+                best_dist = dist
+                best_after = is_after
+                best_price = px
+        if best_price is None or best_dist is None:
+            return None
+        return best_price, best_dist / 1000.0
+
     def _emit_tick(self, feed_name: str, price: float, ts_ms: int, recv_ms: int, raw: Any) -> None:
         if price <= 0:
             return
@@ -205,6 +234,7 @@ class RTDSFeed:
             "raw": raw,
         }
         if feed_name == "chainlink_twap":
+            self._record_twap_sample(ts_ms, price)
             self.last_twap_tick = tick
             if self.on_twap_tick:
                 self.on_twap_tick(tick)
@@ -237,8 +267,15 @@ class RTDSFeed:
                     return
 
                 feed_name = "chainlink_twap" if channel == "price.crypto.twap" else "chainlink"
-                # Snapshot delivers {"data": [...]}; emit only the latest sample to initialize live price cleanly
+                # Snapshot delivers {"data": [...]}; seed history buffer then emit latest sample
                 if data.get("snapshot") and isinstance(payload.get("data"), list) and payload["data"]:
+                    if feed_name == "chainlink_twap":
+                        for item in payload["data"]:
+                            if not isinstance(item, dict):
+                                continue
+                            s_price = float(item.get("full_accuracy_value") or item.get("value") or 0.0)
+                            s_ts = int(item.get("timestamp") or data.get("ts") or recv_ms)
+                            self._record_twap_sample(s_ts, s_price)
                     latest = payload["data"][-1]
                     price = float(latest.get("full_accuracy_value") or latest.get("value") or 0.0)
                     ts_ms = int(latest.get("timestamp") or data.get("ts") or recv_ms)

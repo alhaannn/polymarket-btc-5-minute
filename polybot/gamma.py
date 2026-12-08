@@ -99,6 +99,15 @@ class PolymarketClient:
             return None
 
         tokens_map = dict(zip(outcomes, tokens))
+        meta = ev.get("eventMetadata")
+        price_to_beat: Optional[float] = None
+        if isinstance(meta, dict) and meta.get("priceToBeat") is not None:
+            try:
+                ptb_val = float(meta["priceToBeat"])
+                if ptb_val > 0:
+                    price_to_beat = ptb_val
+            except (TypeError, ValueError):
+                price_to_beat = None
         return {
             "asset": asset_clean,
             "slug": slug,
@@ -108,6 +117,7 @@ class PolymarketClient:
             "condition_id": m.get("conditionId"),
             "question": m.get("question"),
             "description": m.get("description"),
+            "price_to_beat": price_to_beat,
         }
 
     def get_multi_markets(

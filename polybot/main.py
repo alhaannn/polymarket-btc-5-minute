@@ -181,6 +181,54 @@ def apply_initial_loss_protection(
                 dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
 
 
+def resolve_btc_strike_k(
+    window_start: int,
+    discovered_market: Optional[Dict[str, Any]],
+    rtds: Optional[Any],
+    health: Any,
+    current_k: Optional[float],
+    current_rank: int,
+    now_ts: Optional[float] = None,
+) -> Tuple[Optional[float], int, str]:
+    """
+    Resolves Polymarket's authoritative BTC 5m strike price (priceToBeat):
+      Rank 3: Gamma eventMetadata.priceToBeat (if already populated)
+      Rank 2: Chainlink 60s TWAP tick within <=0.5s of window_start (matches priceToBeat to ~$0.00)
+      Rank 1: Chainlink 60s TWAP tick within <=5.0s of window_start
+      Rank 0: Raw Chainlink spot fallback (only when no TWAP sample near window_start is available)
+    Never downgrades an existing higher-rank K for the current window.
+    """
+    if discovered_market:
+        ptb = discovered_market.get("price_to_beat")
+        if ptb is not None and float(ptb) > 0:
+            if 3 > current_rank or current_k is None:
+                return float(ptb), 3, "gamma_ptb"
+
+    if rtds is not None and hasattr(rtds, "get_twap_at_timestamp"):
+        exact = rtds.get_twap_at_timestamp(window_start, max_skew_sec=0.5)
+        if exact is not None:
+            px, _ = exact
+            if 2 > current_rank or current_k is None:
+                return float(px), 2, "cl_twap_0s"
+            return current_k, current_rank, "keep"
+
+        near = rtds.get_twap_at_timestamp(window_start, max_skew_sec=5.0)
+        if near is not None:
+            px, skew = near
+            if 1 > current_rank or current_k is None:
+                return float(px), 1, f"cl_twap_{skew:.1f}s"
+            return current_k, current_rank, "keep"
+
+    if current_k is not None and current_k > 0:
+        return current_k, current_rank, "keep"
+
+    spot = getattr(getattr(health, "chainlink", None), "last_price", None)
+    if spot is not None and float(spot) > 0:
+        return float(spot), 0, "spot_fallback"
+
+    return None, current_rank, "pending"
+
+
 async def run_paper(
     config: PolybotConfig,
     demo: bool = False,
@@ -460,6 +508,7 @@ async def run_paper(
     current_tokens: Optional[Dict[str, str]] = None
     discovered_markets: Dict[str, Dict[str, Any]] = {}
     discovered_tokens: Dict[str, Dict[str, str]] = {}
+    btc_strike_rank: int = -1  # -1=none, 0=spot fallback, 1=near-TWAP, 2=exact t=0 TWAP, 3=official priceToBeat
     last_discovery_attempt_ts = 0.0
     open_trades_to_settle: List[Dict[str, Any]] = []
     # is_paused already determined above from config/args/env
@@ -560,9 +609,15 @@ async def run_paper(
                 current_tokens = None
                 discovered_markets.clear()
                 discovered_tokens.clear()
+                btc_strike_rank = -1
                 for a in monitored_assets:
                     multi_orch.trackers[a].strike_k = None
-                    cur_k = (health.chainlink.last_price if a == "btc" else None) or multi_orch.trackers[a].spot_p
+                    if a == "btc":
+                        cur_k, btc_strike_rank, _ = resolve_btc_strike_k(
+                            window_start, None, rtds, health, None, -1, now_ts=now
+                        )
+                    else:
+                        cur_k = multi_orch.trackers[a].spot_p
                     if cur_k and cur_k > 0:
                         multi_orch.trackers[a].strike_k = cur_k
                     strategies[a].reset_window(window_start, cur_k)
@@ -601,10 +656,12 @@ async def run_paper(
                             discovered_tokens["btc"] = current_tokens
                             discovered_markets["btc"] = m_info
                             clob.track_tokens(current_tokens)
-                            K_val = health.chainlink.last_price
+                            K_val, btc_strike_rank, k_src = resolve_btc_strike_k(
+                                window_start, m_info, rtds, health, strat.strike_price_K, btc_strike_rank, now_ts=now
+                            )
                             strat.reset_window(window_start, K_val)
-                            dash_state.add_log("INFO", f"Discovered market {current_slug} tokens")
-                            log.info("Market %d discovered: strike K=%s, tokens=%s", window_start, f"${K_val:.2f}" if K_val else "pending", current_tokens)
+                            dash_state.add_log("INFO", f"Discovered market {current_slug} tokens (K=${K_val:.2f} [{k_src}])" if K_val else f"Discovered market {current_slug} tokens")
+                            log.info("Market %d discovered: strike K=%s (%s), tokens=%s", window_start, f"${K_val:.2f}" if K_val else "pending", k_src, current_tokens)
                             try:
                                 await asyncio.wait_for(asyncio.to_thread(clob.poll_rest_fallback), timeout=2.0)
                             except Exception:
@@ -632,14 +689,29 @@ async def run_paper(
                                     discovered_markets[a] = m_info
                                     discovered_tokens[a] = m_info["tokens"]
                                     multi_orch.trackers[a].update_market_info(m_info)
-                                    cur_spot = (health.chainlink.last_price if (a == "btc" and health.chainlink.last_price) else None) or multi_orch.trackers[a].spot_p
-                                    if cur_spot and cur_spot > 0 and multi_orch.trackers[a].strike_k is None:
-                                        multi_orch.trackers[a].strike_k = cur_spot
+                                    if a == "btc":
+                                        cur_spot, btc_strike_rank, k_src = resolve_btc_strike_k(
+                                            window_start,
+                                            m_info,
+                                            rtds,
+                                            health,
+                                            multi_orch.trackers[a].strike_k,
+                                            btc_strike_rank,
+                                            now_ts=now,
+                                        )
+                                        if cur_spot and cur_spot > 0:
+                                            multi_orch.trackers[a].strike_k = cur_spot
+                                    else:
+                                        k_src = "spot"
+                                        cur_spot = multi_orch.trackers[a].spot_p
+                                        if cur_spot and cur_spot > 0 and multi_orch.trackers[a].strike_k is None:
+                                            multi_orch.trackers[a].strike_k = cur_spot
                                     strategies[a].reset_window(window_start, multi_orch.trackers[a].strike_k)
-                                    dash_state.add_log("INFO", f"[{a.upper()}] Discovered market {m_info['slug']} tokens")
-                                    log.info("[%s] Market %d discovered: strike K=%s, tokens=%s",
+                                    dash_state.add_log("INFO", f"[{a.upper()}] Discovered market {m_info['slug']} tokens (K=${multi_orch.trackers[a].strike_k:.2f} [{k_src}])" if multi_orch.trackers[a].strike_k else f"[{a.upper()}] Discovered market {m_info['slug']} tokens")
+                                    log.info("[%s] Market %d discovered: strike K=%s (%s), tokens=%s",
                                              a.upper(), window_start,
                                              f"${multi_orch.trackers[a].strike_k:.2f}" if multi_orch.trackers[a].strike_k else "pending",
+                                             k_src,
                                              m_info["tokens"])
                                     updated_any = True
 
@@ -855,7 +927,26 @@ async def run_paper(
                     initial_side=strat.initial_side,
                 )
             elif isinstance(strat, EdgeStrategy):
-                if strat.strike_price_K is None and health.chainlink.last_price:
+                if not demo:
+                    upd_k, new_rank, k_src = resolve_btc_strike_k(
+                        window_start,
+                        discovered_markets.get("btc"),
+                        rtds,
+                        health,
+                        strat.strike_price_K,
+                        btc_strike_rank,
+                        now_ts=now,
+                    )
+                    if upd_k and new_rank > btc_strike_rank:
+                        old_k = strat.strike_price_K
+                        strat.strike_price_K = upd_k
+                        multi_orch.trackers["btc"].strike_k = upd_k
+                        btc_strike_rank = new_rank
+                        if old_k and abs(old_k - upd_k) >= 0.01:
+                            log.info("Window %d BTC strike K upgraded [%s]: $%.2f -> $%.2f", window_start, k_src, old_k, upd_k)
+                        elif old_k is None:
+                            log.info("Window %d BTC strike K set [%s]: $%.2f", window_start, k_src, upd_k)
+                elif strat.strike_price_K is None and health.chainlink.last_price:
                     strat.strike_price_K = health.chainlink.last_price
                 edge_spot = health.chainlink.last_price or multi_orch.trackers["btc"].spot_p or 0.0
                 btc_books = clob.get_asset_side_books("btc") or clob.side_books

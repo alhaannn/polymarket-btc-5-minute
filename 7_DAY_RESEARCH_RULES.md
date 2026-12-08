@@ -6,8 +6,8 @@
 
 ## Operating Protocol (During Days 1–7)
 
-1. **Keep the Live Control Group Pure:**  
-   Leave `polybot-paper` (`B0`), `polybot-paper1` (`B9`), and `polybot-paper2` (`B11`) running unmodified at `$50` equity / `$5` flat stake across the full 7 days (intervening only for infrastructure bugs such as Day-1's `.env.paper1` cleanup).
+1. **Keep the Live Control Group Pure (With Day-5 Strike `K` Bugfix Exception):**  
+   Leave `polybot-paper` (`B0`), `polybot-paper1` (`B9`), and `polybot-paper2` (`B11`) strategy/filter parameters unmodified at `$50` equity / `$5` flat stake across the full 7 days. On **`2026-12-09 ~01:25 IST` (Start of Day 5)**, deployed only the **Strike `K` (`priceToBeat`) infrastructure bugfix** (`resolve_btc_strike_k`: prioritizing `gamma_ptb` > `Chainlink 60s TWAP` at `t=0` over raw Chainlink Spot, which had drifted `-$13.26` to `+$8.60` in Days 1–4) so Days 5–7 live forward tests align with settlement `priceToBeat`.
 2. **Zero Extra Load on EC2 + Nightly S3 Cloud Backup (`00:00 IST`):**  
    `scripts/s3_nightly_sync.py` runs on EC2 via cron (`30 18 * * *` UTC = `00:00 IST`) via IAM role `EC2-Polymarket-S3-Sync` -> `s3://alphora-polymarket-btc-archive` (`eu-west-1`) with bit-for-bit `tar` + `ContentMD5`/`ETag` verification, crash-safe SQLite DB backups (`PRAGMA integrity_check`), and Telegram daily/failure digests (`.env.s3`). Local EC2 pruning (`--enable-prune --prune-hours 48`) stays **OFF until Day 7 completes**; heavy multi-core replays run locally on laptop (`data/raw_24h/` or synced from S3).
 3. **Exact Cost Realism Everywhere:**  
@@ -130,7 +130,7 @@
 ---
 
 ### Day 5–Day 7 Log Placeholders
-- **Day 5 (`2026-12-09`):** *Pending — monitor `B0` (`$94.39`), `B9` (`$80.06`), `B11` (`$73.59`), and track `B0+R4` vs `B0+R1+R2` vs `B9`.*
+- **Day 5 (`2026-12-09`):** **Strike `K` TWAP fix deployed (`resolve_btc_strike_k` at `~01:25 IST`)** — `polybot-paper`/`paper1`/`paper2` now lock `K` from `Chainlink 60s TWAP` at `t=0` (`gamma_ptb` > `cl_twap_0s` > `cl_twap_near` > `spot_fallback`), removing the `-$13` to `+$8` Day 1–4 live-vs-replay drift. Monitor `B0` (`$94.39`), `B9` (`$80.06`), `B11` (`$73.59`), and track live alignment + `B0+R4` vs `B0+R1+R2` vs `B9`.
 - **Day 6 (`2026-12-10`):** *Pending.*
 - **Day 7 Final Validation (`2026-12-11` → `2026-12-12`):** *Pending.*
 
