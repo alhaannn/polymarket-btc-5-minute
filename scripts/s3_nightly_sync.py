@@ -27,8 +27,14 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # Windows local test environment
+    fcntl = None  # type: ignore[assignment]
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 log = logging.getLogger("polybot.s3_sync")
@@ -333,24 +339,25 @@ def format_daily_telegram_digest(
     is_closed_full_day: bool,
     start_ist_date: str,
 ) -> str:
-    """Formats a crisp, HTML-styled Telegram performance + S3 integrity + weekly backtest message."""
+    """Formats an Apple-minimalist HTML Telegram performance + S3 integrity + weekly digest."""
     d_start = datetime.date.fromisoformat(start_ist_date)
     d_rep = datetime.date.fromisoformat(report_date)
     day_num = max(1, (d_rep - d_start).days + 1)
-    mode_tag = "DAY CLOSED (00:00 IST)" if is_closed_full_day else f"LIVE SNAPSHOT ({status_data.get('last_run_ist', '')})"
+    mode_tag = "Day Closed · 00:00 IST" if is_closed_full_day else f"Live · {status_data.get('last_run_ist', '')}"
 
     s3_ok = status_data.get("overall_status") == "VERIFIED"
-    status_icon = "✅" if s3_ok else "🚨"
+    status_dot = "🟢" if s3_ok else "🔴"
 
     lines = [
-        f"<b>📊 ALPHORA POLYBOT — DAY {day_num} DIGEST</b>",
-        f"<code>{html.escape(report_date)} IST • {html.escape(mode_tag)}</code>",
+        f"<b>Alphora Quant</b> · <i>Day {day_num} Digest</i>",
+        f"<code>{html.escape(report_date)} · {html.escape(mode_tag)}</code>",
         "",
-        "<b>🤖 PAPER FLEET PERFORMANCE ($50 Reset)</b>",
     ]
 
-    table_lines = ["Bot   | Eq($)  | Today W/L  | Day PnL | Cum PnL"]
-    table_lines.append("------+--------+------------+---------+--------")
+    table_lines = [
+        "Bot   Eq($)    Today W/L    Day     Cum",
+        "──────────────────────────────────────────",
+    ]
     split_notes = []
     for short_name, full_key in [("B0 ", "B0 (paper)"), ("B9 ", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
         rep = bot_reports.get(full_key)
@@ -360,78 +367,83 @@ def format_daily_telegram_digest(
         c = rep["cum"]
         e = rep["early"]
         lt = rep["late"]
-        wl = f"{d['w']}/{d['l']}({d['wr']:.0f}%)"
-        table_lines.append(
-            f"{short_name}   | ${rep['equity_usd']:5.2f} | {wl:<10} | ${d['pnl']:+6.2f} | ${c['pnl']:+6.2f}"
-        )
+        wl = f"{d['w']}/{d['l']} ({d['wr']:.0f}%)"
+        eq_s = f"${rep['equity_usd']:.2f}"
+        dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
+        cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
+        table_lines.append(f"{short_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
         split_notes.append(
-            f"• <b>{html.escape(short_name.strip())}:</b> ROI <code>{d['roi']:+.2f}%</code> • DD <code>${d['dd']:.2f}</code> • "
-            f"<code>t≤245s</code>: {e['w']}W/{e['l']}L (<code>${e['pnl']:+.2f}</code>) vs "
-            f"<code>t&gt;245s</code>: {lt['w']}W/{lt['l']}L (<code>${lt['pnl']:+.2f}</code>)"
+            f"<b>{html.escape(short_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
+            f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
         )
 
-    lines.append("<pre>" + html.escape("\n".join(table_lines)) + "</pre>")
+    lines.append("<blockquote><b>Paper Fleet ($50 Reset)</b>\n<pre>" + html.escape("\n".join(table_lines)) + "</pre></blockquote>")
     lines.extend(split_notes)
 
     days_ok = sum(1 for d in status_data.get("days_history", []) if d.get("day_status") == "COMPLETE")
     days_total = len(status_data.get("days_history", []))
     prune_txt = (
-        f"AUTO-PRUNE &gt;{int(status_data.get('prune_hours', 48))}h"
+        f"Auto-Prune &gt;{int(status_data.get('prune_hours', 48))}h"
         if status_data.get("prune_enabled")
-        else "HELD (Keep all on EC2 through Day 7)"
+        else "Held (Keep all through Day 7)"
     )
 
     lines.extend([
         "",
-        f"<b>{status_icon} S3 CLOUD ARCHIVE &amp; INTEGRITY PROOF</b>",
-        f"• <b>Bucket:</b> <code>s3://{html.escape(str(status_data.get('bucket')))}</code> (<code>{html.escape(str(status_data.get('region')))}</code>)",
-        f"• <b>Archives:</b> <code>+{status_data.get('uploaded_new_count', 0)}</code> new uploaded • "
-        f"<b>{status_data.get('verified_total_count', 0)}</b> verified (<code>{status_data.get('s3_total_gb', 0):.2f} GB</code>)",
-        f"• <b>Integrity (MD5+Size):</b> <b>{status_data.get('overall_status')}</b> • "
-        f"Failed: <code>{status_data.get('failed_count', 0)}</code> • Corrupt: <code>{status_data.get('corrupt_count', 0)}</code>",
-        f"• <b>DB Backups:</b> <code>{status_data.get('db_ok_count', 0)}/{status_data.get('db_total_count', 0)} ok</code> "
-        f"(<code>PRAGMA integrity_check</code> + MD5 verified)",
-        f"• <b>Multi-Day Ledger:</b> <b>{days_total} days</b> recorded (<code>{days_ok}</code> complete) • "
-        f"EC2 Free: <code>{status_data.get('ec2_free_gb', 0):.2f} GB</code>",
-        f"• <b>Local Prune:</b> <code>{prune_txt}</code>",
+        f"<blockquote>{status_dot} <b>S3 Archive · {html.escape(str(status_data.get('overall_status')))}</b>\n"
+        f"New <code>+{status_data.get('uploaded_new_count', 0)}</code>  ·  Verified <code>{status_data.get('verified_total_count', 0)}</code>  ·  Size <code>{status_data.get('s3_total_gb', 0):.2f} GB</code>\n"
+        f"Failed <code>{status_data.get('failed_count', 0)}</code>  ·  Corrupt <code>{status_data.get('corrupt_count', 0)}</code>  ·  DBs <code>{status_data.get('db_ok_count', 0)}/{status_data.get('db_total_count', 0)} ok</code>\n"
+        f"Days <code>{days_total} ({days_ok} complete)</code>  ·  EC2 Free <code>{status_data.get('ec2_free_gb', 0):.2f} GB</code>\n"
+        f"Prune <code>{prune_txt}</code></blockquote>",
     ])
 
     if is_closed_full_day and day_num >= 7 and day_num % 7 == 0:
         lines.extend([
             "",
-            f"<b>📅 WEEKLY FULL BACKTEST REMINDER (Day {day_num} Complete!)</b>",
-            f"All <b>{day_num} days</b> (<code>{status_data.get('verified_total_count', 0)}</code> windows, "
-            f"<code>{status_data.get('s3_total_gb', 0):.2f} GB</code>) are verified in S3.",
-            "Pull from S3 to your PC today to run the full multi-regime bake-off (<code>R1–R6</code>, <code>S1-1C</code>, <code>S2</code>, Platt calibration).",
+            f"<blockquote><b>📅 Weekly Backtest Reminder · Day {day_num}</b>\n"
+            f"<b>{day_num} days</b> (<code>{status_data.get('verified_total_count', 0)}</code> windows · <code>{status_data.get('s3_total_gb', 0):.2f} GB</code>) verified in S3.\n"
+            "Ready to pull locally for the multi-regime bake-off (<code>R1–R6</code>, <code>S1-1C</code>, <code>S2</code>).</blockquote>",
         ])
 
     return "\n".join(lines)
 
 
 def format_failure_alert_html(status_data: Dict[str, Any]) -> str:
-    """Formats an urgent Telegram HTML alert listing exact failed or corrupt objects."""
+    """Formats an urgent Apple-clean Telegram HTML alert listing exact failed or corrupt objects."""
     failed = status_data.get("failed_files", [])
     corrupt = status_data.get("corrupt_files", [])
     db_errs = status_data.get("db_errors", [])
     lines = [
-        "<b>🚨 CRITICAL ALERT: S3 SYNC / CORRUPTION FAILURE</b>",
-        f"<code>{html.escape(str(status_data.get('last_run_ist', '')))} • s3://{html.escape(str(status_data.get('bucket')))}</code>",
+        "🔴 <b>CRITICAL ALERT · S3 Backup Integrity Failure</b>",
+        f"<code>{html.escape(str(status_data.get('last_run_ist', '')))} · s3://{html.escape(str(status_data.get('bucket')))}</code>",
         "",
-        f"• Failed Uploads: <b>{len(failed)}</b>",
-        f"• Locally Corrupt Archives: <b>{len(corrupt)}</b>",
-        f"• DB Backup Errors: <b>{len(db_errs)}</b>",
+        f"<blockquote>Failed Uploads: <b>{len(failed)}</b>  ·  Corrupt Local: <b>{len(corrupt)}</b>  ·  DB Errors: <b>{len(db_errs)}</b></blockquote>",
     ]
     samples = []
     for item in corrupt[:5]:
-        samples.append(f"CORRUPT {item.get('file')}: {item.get('error')}")
+        samples.append(f"CORRUPT  {item.get('file')}: {item.get('error')}")
     for item in failed[:5]:
-        samples.append(f"FAILED {item.get('file')}: {item.get('error')}")
+        samples.append(f"FAILED   {item.get('file')}: {item.get('error')}")
     for item in db_errs[:4]:
-        samples.append(f"DB {item.get('db')}: {item.get('error')}")
+        samples.append(f"DB_ERR   {item.get('db')}: {item.get('error')}")
     if samples:
-        lines.append("")
         lines.append("<pre>" + html.escape("\n".join(samples)) + "</pre>")
     return "\n".join(lines)
+
+
+@contextmanager
+def acquire_sync_lock(lock_path: Path = Path("/tmp/polybot_s3_sync.lock")) -> Iterator[None]:
+    """Serializes S3 sync execution across nightly cron and /sync_now on POSIX hosts."""
+    if fcntl is None:
+        yield
+        return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def run_sync(
@@ -749,18 +761,19 @@ def main() -> int:
     bucket = args.bucket or os.getenv("S3_ARCHIVE_BUCKET", "alphora-polymarket-btc-archive")
     region = args.region or os.getenv("AWS_REGION", "eu-west-1")
 
-    res = run_sync(
-        bucket=bucket,
-        region=region,
-        data_dir=Path(args.data_dir),
-        raw_dir=Path(args.raw_dir),
-        status_file=Path(args.status_file),
-        start_ist_date=args.start_ist_date,
-        prune_enabled=bool(args.enable_prune),
-        prune_hours=float(args.prune_hours),
-        report_date_override=args.report_date,
-        send_telegram=not args.no_telegram,
-    )
+    with acquire_sync_lock():
+        res = run_sync(
+            bucket=bucket,
+            region=region,
+            data_dir=Path(args.data_dir),
+            raw_dir=Path(args.raw_dir),
+            status_file=Path(args.status_file),
+            start_ist_date=args.start_ist_date,
+            prune_enabled=bool(args.enable_prune),
+            prune_hours=float(args.prune_hours),
+            report_date_override=args.report_date,
+            send_telegram=not args.no_telegram,
+        )
     log.info(
         "S3 sync finished: status=%s uploaded=%d verified_total=%d failed=%d corrupt=%d db_ok=%d/%d telegram=%s",
         res["overall_status"],

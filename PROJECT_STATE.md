@@ -25,7 +25,7 @@ We are mid-way through a **7-day forward paper test + compact market archive cap
      - Crash-safe `sqlite3 .backup` + `PRAGMA integrity_check` for `paper_ledger.db`, `paper1_ledger.db`, `paper2_ledger.db`, and `live_ledger.db`,
      - Writes `data/s3_sync_status.json` + S3 `status/latest_sync.json`.
    - **Initial Backfill Verified:** `1,065` `.tar.gz` windows (`2.833 GB` across Days 1–4) + `4/4` DBs verified with `0` failed and `0` corrupt.
-   - **Telegram Monitor (`00:00 IST` + Instant Alerts):** Isolated in untracked `.env.s3` (`chmod 600`) on EC2 (so paper/live bots do not send per-trade noise). Delivers HTML-styled daily performance snapshots (`B0`/`B9`/`B11` day + early/late `245s` + cumulative), S3 integrity proof, immediate 🚨 failure/corruption alerts, and a **Weekly Day-7 Backtest Reminder** (`day_num % 7 == 0`).
+   - **Telegram Monitor & Bot Commander (`.env.s3`):** Isolated in untracked `.env.s3` (`chmod 600`) on EC2 (so paper/live bots do not send per-trade noise). Sends Apple-styled HTML daily `00:00 IST` digests, instant failure/corruption alerts, weekly Day-7 reminders, and runs standalone **`polybot-telegram`** (`scripts/telegram_commander.py`) whitelisted strictly to your `chat_id` for `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, and `/help` (no trade execution controls).
    - **`/recorder/` Dashboard S3 Section:** Header **`S3: VERIFIED (Nd)`** pill + **S3 Cloud Backup & Multi-Day Archive Ledger** table powered by `MarketRecorder._get_s3_backup_status()` (`10s` mtime cache).
 
 ### What We Plan to Do Next (Roadmap)
@@ -56,6 +56,7 @@ Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 | **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`EdgeStrategy` (`B9`)**: `$50.00` reset equity, `$5.00` flat, `220–285s`, `0.85–0.95`, `Edge ≥ 3.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + PolyBolt L2 |
 | **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`EdgeStrategy` (`B11`)**: `$50.00` reset equity, `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 4.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + PolyBolt L2 |
 | **`polybot-recorder`** | `/recorder/` (`8084`) | `data/raw/*.tar.gz` | **168h Compact Session (`--no-autorestart`, `started_at_ts=1796418579`)** + **S3 Cloud Backup Ledger UI** + `00:00 IST` S3/Telegram cron |
+| **`polybot-telegram`** | Bot API (Long-Poll) | `.env.s3` (Isolated) | **Whitelisted Command Bot (`scripts/telegram_commander.py`)**: Apple-styled `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, `/help` (read-only + S3 sync) |
 
 Recent commits on branch `feature/new-5m-strategy`:
 - `ca86eed`: Deploy `B0`/`B9`/`B11` Edge paper fleet (`$50` equity / `$5` flat), Edge Quant Dashboard, and history-preserving reset.
@@ -88,7 +89,7 @@ Recent commits on branch `feature/new-5m-strategy`:
 | Strategy | `polybot/strategy.py` | `LegacyStrategy`, `EdgeStrategy` (Brownian + TWAP + filters), `ReversalStrategy`, `InitialRecoveryTracker` |
 | Math & Risk | `polybot/model.py`, `filters.py`, `risk.py`, `tz.py` | `ProbabilityModel` (`compute_probability` & `compute_twap_probability`), `RollingEWMAVol`, `FilterEngine`, `RiskManager`, IST schedule |
 | Recording | `polybot/recorder.py` | 24/7 compact JSONL writer (`WindowWriter`), 100ms Binance flow, active-token CLOB filter, auto-stop limits, telemetry & S3 status cache |
-| S3 & Alerts | `scripts/s3_nightly_sync.py`, `tests/test_s3_sync.py` | Nightly `00:00 IST` S3 archive sync, `tar` + `ContentMD5`/`ETag` verification, SQLite `.backup` + `PRAGMA integrity_check`, Telegram digests & Day-7 reminders |
+| S3 & Alerts | `scripts/s3_nightly_sync.py`, `telegram_commander.py` | Nightly `00:00 IST` S3 archive sync, `tar`/`MD5` verification, SQLite `.backup`, Apple HTML digests & whitelisted Telegram command bot (`tests/test_s3_sync.py`, `tests/test_telegram_commander.py`) |
 | Dashboards | `polybot/dashboard/server.py`, `recorder_server.py`, `auth.py`, `state.py` | Edge Quant Trading UI (`/`, `/paper/`, `/paper1/`, `/paper2/`) and Recorder Monitor + S3 Ledger UI (`/recorder/`) |
 | Backtesting | `polybot/backtest/loader.py`, `engine.py`, `sweep.py`, `report.py`, `calibrate.py` | Parses raw/tar windows, replays ticks via `PaperExecutionEngine` (`_NullLedger`), fits Platt `(a, b)` & evaluates Path-A hypotheses |
 | Runtime | `polybot/main.py`, `polybot/execution/paper.py`, `live.py` | Async loops, UI state sync, `apply_initial_loss_protection`, execution engines & SQLite ledgers |

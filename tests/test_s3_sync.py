@@ -130,8 +130,8 @@ def test_run_sync_idempotent_backup_and_weekly_digest(tmp_path, monkeypatch):
     assert res1["pruned_count"] == 0
     assert arc.exists()
     assert len(sent_msgs) == 1
-    assert "WEEKLY FULL BACKTEST REMINDER" in sent_msgs[0]
-    assert "DAY 7 DIGEST" in sent_msgs[0]
+    assert "Weekly Backtest Reminder" in sent_msgs[0]
+    assert "Day 7 Digest" in sent_msgs[0]
 
     # Second run is idempotent (0 new uploads) and tests --enable-prune deletes verified >48h file
     res2 = run_sync(

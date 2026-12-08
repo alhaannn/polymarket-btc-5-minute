@@ -23,4 +23,7 @@ python -m polybot.main paper --strategy edge --port 8081
 
 # S3 archive sync + tar/MD5 verification + SQLite backups + Telegram digest
 python -u scripts/s3_nightly_sync.py --env-file .env.s3
+
+# Whitelisted Apple-styled Telegram command bot (/status, /pnl, /losses, /compare, /recorder, /s3, /sync_now, /logs)
+python -u scripts/telegram_commander.py
 ```
