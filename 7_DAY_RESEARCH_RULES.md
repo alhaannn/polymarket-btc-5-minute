@@ -156,11 +156,65 @@
 
 ---
 
-## Day-7 Rigorous Evaluation & Promotion Checklist
+## Day-7 Rigorous Evaluation & Promotion Checklist (`15 Models × 15 Rules × 5 Compounding`)
 
-Before modifying production configs or funding `polybot-live`, every surviving candidate (`R1`, `R2`, `R4`, `R5` regime-switching, `R6` `20–22 IST` NYSE-open filter, `S1-1C` `15%`/`20%` smooth compounding vs `S1-1B`, and `S2` Black-Swan circuit breakers) must pass all 4 checks on the full `~2,016`-window archive:
+> **Primary Optimization Objective:** **Maximize Net Daily Profit (`$/day`) and Compounded Weekly Profit (`$/week`) with Minimal Losses & ZERO Premature Daily Halts.** Unlimited daily trade frequency is allowed — we never artificially cap trade count or chase high `ROI%` by starving profitable volume.
 
-1. **Chronological Walk-Forward Split:** Tune only on Days `1–4`, score strictly untouched on Days `5–7`.
-2. **Regime Stratification:** Positive exact-fee ROI in **both** calm/flat quartiles AND high-volatility crash/rally quartiles (reject any rule that relies only on Day-1 crash losses or starves calm-day trade volume).
-3. **Minimum Statistical Sample:** `>= 250` OOS trades over the week (`>= 35/day`) with exact-fee ROI `>= +3.0%` and lower MaxDD than `B0`/`B9`/`B11` baselines.
-4. **Live-Paper Alignment:** Confirm live paper execution (`B0`/`B9`/`B11` DBs) matches deterministic replay slippage (`~0.8–1.1¢`) without hidden feed degradation.
+Before modifying production configs or funding `polybot-live`, every surviving configuration must be evaluated on the complete `~2,016`-window 7-day archive across the full **15 × 15 × 5** matrix:
+
+### A. `15` Base Strategy Models (`M1–M15`, Unrestricted `24/7` Replay)
+
+| ID | Model | Time Window | Price Band | `MIN_EDGE` | `Z_MIN` | Execution / Model Focus |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`M1`** | **`B0` Baseline** *(EC2)* | `220–285s` | `0.85–0.96` | `2.5%` | `1.2` | Control Group baseline |
+| **`M2`** | **`B9` Mid-Tight** *(EC2)* | `220–285s` | `0.85–0.95` | `3.0%` | `1.5` | Tighter upper band & `Z` |
+| **`M3`** | **`B11` Edge-Selective** *(EC2)* | `220–285s` | `0.85–0.96` | `4.0%` | `1.5` | Higher mispricing filter |
+| **`M4`** | **`M4_Wide180` High-Vol** | `180–285s` | `0.82–0.96` | `2.0%` | `1.1` | Maximum daily volume test |
+| **`M5`** | **`M5_180_245` Early-Sniper** | `180–245s` | `0.85–0.96` | `2.5%` | `1.2` | Early capture + pre-`245s` cutoff |
+| **`M6`** | **`M6_200_255` Balanced** | `200–255s` | `0.85–0.96` | `2.5%` | `1.2` | Mid-window volume balance |
+| **`M7`** | **`M7_E35_Z13` Core-Plus** | `220–285s` | `0.85–0.96` | `3.5%` | `1.3` | Intermediate `B0`→`B11` threshold |
+| **`M8`** | **`M8_087_095` Sweet-Spot** | `220–285s` | `0.87–0.95` | `2.5%` | `1.3` | Trims `0.85–0.86` traps & `0.96` tail |
+| **`M9`** | **`M9_088_094` Core-Band** | `220–285s` | `0.88–0.94` | `2.5%` | `1.3` | Pure middle payoff sweet spot |
+| **`M10`** | **`M10_Z16` Strict-Z (`Z2`)** | `220–285s` | `0.85–0.95` | `3.0%` | `1.6` | High sigma conviction |
+| **`M11`** | **`M11_E45_Z11` Alpha-Only** | `220–285s` | `0.85–0.96` | `4.5%` | `1.1` | Pure edge mispricing regardless of `Z` |
+| **`M12`** | **`M12_240_280` Late-Sprint** | `240–280s` | `0.88–0.96` | `3.0%` | `1.5` | Late high-certainty test |
+| **`M13`** | **`M13_BnLead` Binance-Spot** | `220–285s` | `0.85–0.96` | `2.5%` | `1.2` | `prefer_binance_spot=True` *(faster lead)* |
+| **`M14`** | **`M14_PlattWF` Walk-Fwd** | `220–285s` | `0.85–0.96` | `2.5%` | `1.2` | Days `1–4` fitted Platt `(a, b)` on Days `5–7` |
+| **`M15`** | **`M15_EarlyExit` Cut-Loss** | `220–285s` | `0.85–0.96` | `2.5%` | `1.2` | `early_exit=True, exit_p=0.35` *(cut reversals early)* |
+
+*(Plus `A_bench` `180–210s` kept purely as the retired negative-expectancy reference line.)*
+
+### B. `15` Guard & Alpha Filter Rules (`R1–R15`, Individual & Stacked)
+
+1. **`R1` Late Coinflip Cutoff:** `ENTRY_END_SEC = 245.0` *(Day 1–5 #1 loss-cutter; also sweep `240s` / `250s`)*.
+2. **`R2` Counter-Flow Shock Veto:** Block if `30s` signed Binance taker flow `<= -5.0 BTC` *(sweep `-3.0` / `-5.0` / `-8.0`)*.
+3. **`R3` Positive-Flow Bias (`> 0`):** Block whenever `30s` taker flow opposes our side (`signed_flow_30s <= 0.0`).
+4. **`R4` Price-Floor Tune:** Raise `PRICE_MIN` to `0.87` or `0.88` *(eliminates low-price chop traps)*.
+5. **`R5` Regime-Switching Meta-Model:** Auto-switch `Z_MIN` / `PRICE_MIN` / `ENTRY_END` from prior-hour realized volatility (`Calm` vs `Trend` vs `Crash`) fitted on Days `1–4`.
+6. **`R6` Hour-Session Audit:** Benchmark `24/7` unrestricted vs skipping `20–22 IST` (`US Open`) or `23–02 IST` (`US Close`) **only if** OOS net `$` profit rises.
+7. **`R7` TWAP-Side Alignment *(Day-5 Insight)*:** Require live Chainlink `60s TWAP` itself to ALREADY lead `K` on our side (`signed_twap_lead > 0`, blocking lagging-TWAP bets like `1796820000`).
+8. **`R8` Volatility-Normalized Lead (`lead / sigma`):** Dynamic `min_lead_usd` scaled by current `5m` EWMA volatility instead of fixed `$5` or `$40`.
+9. **`R9` Adverse-Drift Guard (`15–30s`):** Tighten `adverse_drift_max_pct` (`0.15` / `0.25` vs `0.50`) to block fading leads.
+10. **`R10` Vol-Spike Freeze (`vol_spike_ratio_max`):** Sweep `1.6` / `2.0` vs `2.5` to dodge chaotic news spikes.
+11. **`R11` Tight Spread & Book Depth Gate:** Sweep `spread_max` (`0.02` vs `0.05`) + minimum top-of-book depth (`$15` / `$25`) to prevent thin-book slippage.
+12. **`R12` Early-Window Stabilization (`>= 225s`):** Delay `ENTRY_START_SEC` from `220s` to `225s` to avoid `t=220s` initial book noise *(caught 3 Day-5 AM losses at `220.7s`)*.
+13. **`R13` Top-Price Ceiling Cap (`0.94` vs `0.96`):** Test `PRICE_MAX = 0.94` *(cuts `0.95–0.96` `-5.02` losses where 1 loss wipes ~20 wins)*.
+14. **`R14` Maker Passive Execution (`order_style="maker"`):** Test `0%`-fee inside-spread maker posting vs `taker` execution.
+15. **`R15` Retry-On-Adverse-Drop Unlock (`EdgeStrategy.on_order_rejected`):** Test allowing `EdgeStrategy` to re-enter after a `3s` cooldown following an `adverse drop` rejection (`b53244e` follow-up).
+
+### C. `5` Position-Sizing & Compounding Sections (`C1–C5` — **No Premature Daily Halts!**)
+
+Evaluated from both `$5.00` micro-start and `$50.00` account equity **with NO daily shutdown (`24/7` continuous trading so recoveries are never blocked like Day-5 `B9`)**:
+1. **`C1` Flat Unit Benchmark:** Fixed `$5.00` / `$10.00` stake per trade *(baseline $/day without compounding)*.
+2. **`C2` Smooth Proportional Fractional (`S1-1C`):** `stake = max($1, round(equity * f, 2))` across `f = 10%, 15%, 20%, 25%` with liquidity caps (`$25`, `$50`, `$75`).
+3. **`C3` Edge-Weighted Fractional Kelly:** `stake = equity * clamp(k * edge / (1 - fill), f_min, f_max)` — sizes higher on mispriced `0.88–0.90` edges and lighter on thin `0.94–0.95` entries so rare tail losses hurt far less.
+4. **`C4` Profit-Ratchet Vault Compounding:** Compound smoothly (`15%`) and automatically lock `25–50%` of new daily profits into protected vault equity at profit milestones, **never halting active trading**.
+5. **`C5` Volatility-Adaptive Fractional Sizing:** Scales trade fraction up (`18–20%`) during calm `96%+` regimes and dials down (`8–10%`) during high-vol crash regimes without halting.
+
+*(Optional extreme catastrophe stress test only: verify `-40%` catastrophic drawdown guard vs unhalted `C1–C5` to confirm zero recovery-blocking interference.)*
+
+### D. Mandatory Promotion Gates (Profit-First, Minimal Losses)
+1. **Chronological Walk-Forward Validation:** Tune thresholds strictly on Days `1–4`, score completely untouched on Days `5–7` (`~864` OOS windows).
+2. **All-Regime Resilience:** Positive Net Daily `$` Profit across **every regime** (Day-1 `-15%` crash, Day-2–3 trend/recovery, Day-4 `$1.9k` tight chop, Day-5 `+$4.1k` rally, and Days `6–7`) without needing daily halts.
+3. **Profit vs. Loss Balance:** Highest **OOS Net Daily `$` Profit** and **Profit-to-MaxDD ratio (`Net$ / MaxDD$`)**, lowest max consecutive loss streak (`<= 2`), and stable `WR > BreakEven + 2.5%` across high daily volume (no artificial trade cap).
+4. **Live-Paper Execution Parity:** Confirm Day-6 and Day-7 live paper DBs (`cl_twap_0s` exact `K`) match deterministic Replay fills (`~0.3–1.0¢` slippage) and `b53244e` rejection behavior cleanly.
