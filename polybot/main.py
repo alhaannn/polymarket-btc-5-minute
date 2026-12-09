@@ -518,8 +518,10 @@ async def run_paper(
     def handle_order_rejected(rej_order: Order, reason: str):
         rej_asset = rej_order.slug.split("-")[0].lower() if "-" in rej_order.slug else "btc"
         s = strategies.get(rej_asset, strat)
+        unlatched = False
         if hasattr(s, "on_order_rejected"):
             s.on_order_rejected(rej_order.signal_type, cooldown_sec=1.0, current_ts=time.time())
+            unlatched = True
         if not is_live:
             multi_orch.arbiter.release(rej_asset)
         if hasattr(risk, "record_trade_rejected"):
@@ -530,7 +532,8 @@ async def run_paper(
             if it.get("order_id") != rej_order.order_id
         ]
         dash_state.add_log("REJECTED", f"{rej_order.signal_type} fill rejected: {reason}")
-        log.warning("[ORDER_REJECTED_CALLBACK] %s fill rejected (%s) - state unlatched", rej_order.signal_type, reason)
+        state_msg = "state unlatched" if unlatched else "strategy remains latched for window"
+        log.warning("[ORDER_REJECTED_CALLBACK] %s fill rejected (%s) - %s", rej_order.signal_type, reason, state_msg)
 
     engine.on_order_rejected = handle_order_rejected
 
