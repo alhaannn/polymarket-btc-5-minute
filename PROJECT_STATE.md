@@ -6,7 +6,7 @@
 
 ---
 
-## 1. Current Status & Roadmap (Updated `2026-12-10 00:55 IST` — Day 5 Complete)
+## 1. Current Status & Roadmap (Updated `2026-12-11 00:35 IST` — Day 6 Complete)
 
 We are mid-way through a **7-day forward paper test + compact market archive capture (`2026-12-05` → `2026-12-12 IST`)** on AWS Ireland (`eu-west-1`).
 
@@ -24,15 +24,15 @@ We are mid-way through a **7-day forward paper test + compact market archive cap
      - `ContentMD5` single-part PUT upload + `head_object` `ContentLength + ETag` bit-for-bit verification,
      - Crash-safe `sqlite3 .backup` + `PRAGMA integrity_check` for `paper_ledger.db`, `paper1_ledger.db`, `paper2_ledger.db`, and `live_ledger.db`,
      - Writes `data/s3_sync_status.json` + S3 `status/latest_sync.json`.
-   - **S3 Nightly Verification (`Day 5 — 2026-12-10 00:00 IST`):** `1,403` `.tar.gz` windows verified (`3.938 GB` across Days 1–5, `5/5` days complete, `0` failed, `0` corrupt, `4/4` DBs ok, `10 GB` free on EC2); `1,416/1,416` files bit-verified locally.
+   - **S3 Nightly Verification (`Day 6 — 2026-12-11 00:00 IST`):** `1,691` `.tar.gz` windows verified (`4.940 GB` across Days 1–6, `6/6` days complete, `0` failed, `0` corrupt, `4/4` DBs ok, `9.18 GB` free on EC2); `1,696` compressed windows synced locally (`286/288` Day-6 `.tar.gz` + tail resolved).
    - **Telegram Monitor & Bot Commander (`.env.s3`):** Isolated in untracked `.env.s3` (`chmod 600`) on EC2 (so paper/live bots do not send per-trade noise). Sends Apple-styled HTML daily `00:00 IST` digests, instant failure/corruption alerts, weekly Day-7 reminders, and runs standalone **`polybot-telegram`** (`scripts/telegram_commander.py`) whitelisted strictly to your `chat_id` for `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, and `/help` (no trade execution controls).
    - **`/recorder/` Dashboard S3 Section:** Header **`S3: VERIFIED (Nd)`** pill + **S3 Cloud Backup & Multi-Day Archive Ledger** table powered by `MarketRecorder._get_s3_backup_status()` (`10s` mtime cache).
 
 4. **Strike `K` (`priceToBeat`) Live Fix (`2026-12-09` — Early Day 5):**
    - **Root Cause Fixed:** During Days 1–4, live `run_paper` initialized `strike_price_K` using raw Chainlink Spot (`health.chainlink.last_price` at `t=0`), which drifted `-$13.26` to `+$8.60` away from Polymarket's official settlement `priceToBeat` (which equals Chainlink 60s TWAP at `t=0.0s`, while Gamma's open-window `eventMetadata.priceToBeat` is `None`).
-   - **Day-5 Strike `K` Fix & First OOS Replay (`288`w, `1,406`w 5-Day Cumulative):**
-     - `cl_twap_0s` locked `K` within `$0.00–$0.66` of `priceToBeat` post-`01:27 IST` (avoiding a `-$108.35` Spot error on `1796820000`) and brought shared Live vs Replay PnL into close agreement (`B0` `+$0.29` vs `+$1.51`, `B11` `+$13.21` vs `+$13.97`).
-     - **`R1` (`t <= 245s`)** led every model on Day-5 `+$4.1k` rally (`B0+R1` `+$9.66`, `B11+R1` `+$12.34`; 5D `B0+R1` `+$64.50 / 94.7% WR`, PM Replay `33W/0L` `+$16.32`), while live `B9`'s `-$15` daily halt at `04:21 IST` showed premature daily shutdowns lock in AM losses and miss recovery.
+   - **Day-5 & Day-6 OOS Replays (`1,694`w 6-Day Cumulative, Full 24h `cl_twap_0s` Active):**
+     - `cl_twap_0s` locked `K` cleanly (`256` Day-6 locks, `$0.00–$0.67` from `priceToBeat`) and delivered tight shared Live vs Replay alignment across all 3 bots (`B0` `+$15.54` vs `+$16.31`, `B9` `+$19.77` vs `+$21.15`, `B11` `+$16.90` vs `+$18.17`).
+     - Day-6 Live **all 3 profitable**: `B0` `$97.11` (`+$8.67`), **`B9` `72W/2L (97.3%) +$23.61`** (`$86.73`), `B11` `$76.06` (`+$8.48`). **`R1` (`t <= 245s`)** raised Replay `B0` `+$14.29`, `B9` `+$21.24`, `B11` `+$19.62` (6D `B0+R1` **`+$78.79`**, `B11+R1` **`+$74.14`**), while previews **`M5_180_245` (`112W/7L +$22.01`)** and **`M8_087_095` (`54W/1L, 98.2% +$18.48`)** demonstrated huge unhalted daily `$` & WR upside for Day 7's **`15 × 15 × 5`** evaluation.
 
 ### What We Plan to Do Next (Roadmap)
 1. **Through Day 7 (`2026-12-12 IST`) — Keep Collection & Control Group Pure:**
@@ -40,9 +40,7 @@ We are mid-way through a **7-day forward paper test + compact market archive cap
    - Keep **`prune_enabled = false`** on EC2 through Day 7 so all 7 days stay locally on EC2 (`~10.99 GB` free) as well as backed up nightly in S3.
    - Run daily `00:00 IST` digest monitoring & local/EC2 diagnostics for Days 4–7.
 2. **Day 7 Full Validation (`~2,016` Windows):**
-   - Pull the complete 7-day archive from S3/EC2 locally and run the strict chronological walk-forward (`Days 1–4` tune → `Days 5–7` untouched OOS) evaluation across:
-     - Strategy & filter rules (`R1`, `R2`, `R4`, `R5` regime-switching meta-model vs static `B0+R1+R2`, `R6` `20–22 IST` filter),
-     - Sizing & protection rules (`S1-1C` Smooth `15%` vs `20%` compounding with optional `$10–$25` caps + `S2` Black-Swan daily/consecutive-loss circuit breakers).
+   - **Day 7 Full Validation (`~2,016` Windows):** Pull complete 7-day archive and run the full **`15 Models × 15 Rules × 5 Unhalted Compounding`** chronological walk-forward (`Days 1–4` tune → `Days 5–7` untouched OOS) evaluation optimizing for **maximum Net Daily Profit (`$/day`) with minimal losses & zero premature halts** (see `7_DAY_RESEARCH_RULES.md`).
 3. **Post-Day-7 30+ Day Continuous Mode & Live Promotion:**
    - Enable `--enable-prune --prune-hours 48` on EC2's `00:00 IST` cron so EC2 runs 30+ days indefinitely at `~1–2 GB` used while S3 holds full multi-week/month history (`~$0.30–$0.53/mo` per 21 GB).
    - Promote winning validated strategy/sizing config to `polybot-live` only after all Day-7 OOS gates pass.
@@ -72,7 +70,8 @@ Recent commits on branch `feature/new-5m-strategy`:
 - `80cfcc3`: `scripts/s3_nightly_sync.py` (MD5/tar verification + SQLite backups + HTML Telegram digests), `/recorder/` S3 UI ledger, and `R6`/`S1`/`S2` research rules.
 - `0a4b954`: Standalone `polybot-telegram` (`scripts/telegram_commander.py`) Apple-styled HTML command bot + `/telegram` docs.
 - `2984cc6`: Full Day-4 `288`w (`1,118`w cumulative) replay & live audit (`B0`/`B9`/`B11`/`Z2`/`R4`) in `7_DAY_RESEARCH_RULES.md`.
-- **Day-5 Patch (`resolve_btc_strike_k`):** Live Strike `K` TWAP/`priceToBeat` initialization fix deployed to `polybot-paper`, `polybot-paper1`, and `polybot-paper2`.
+- `89177b9`: Day-5 OOS `288`w (`1,406`w cumulative) microforensics & Strike `K` live alignment.
+- `b53244e` / `97eb281`: `BacktestEngine` rejection callback parity (`on_order_rejected`) + expanded Day-7 **`15 × 15 × 5`** unhalted profit-first matrix in `7_DAY_RESEARCH_RULES.md`.
 
 ---
 
