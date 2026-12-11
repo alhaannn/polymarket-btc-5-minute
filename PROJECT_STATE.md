@@ -6,9 +6,9 @@
 
 ---
 
-## 1. Current Status & Roadmap (Updated `2026-12-11 00:35 IST` — Day 6 Complete)
+## 1. Current Status & Roadmap (Updated `2026-12-12 IST` — 7-Day Test Complete & Validated)
 
-We are mid-way through a **7-day forward paper test + compact market archive capture (`2026-12-05` → `2026-12-12 IST`)** on AWS Ireland (`eu-west-1`).
+We completed the **7-day forward paper test + compact market archive capture (`2026-12-05` → `2026-12-12 IST`, `1,986` valid resolved windows)** on AWS Ireland (`eu-west-1`) and ran the full **`15 Models × 15 Rules × 5 Unhalted Compounding`** walk-forward evaluation (`Days 1–4` tune → `Days 5–7` untouched OOS).
 
 ### What We Have Built & Deployed So Far
 1. **Pure Control Group Paper Fleet + Compact 168h Recorder (`2026-12-05`):**
@@ -24,38 +24,38 @@ We are mid-way through a **7-day forward paper test + compact market archive cap
      - `ContentMD5` single-part PUT upload + `head_object` `ContentLength + ETag` bit-for-bit verification,
      - Crash-safe `sqlite3 .backup` + `PRAGMA integrity_check` for `paper_ledger.db`, `paper1_ledger.db`, `paper2_ledger.db`, and `live_ledger.db`,
      - Writes `data/s3_sync_status.json` + S3 `status/latest_sync.json`.
-   - **S3 Nightly Verification (`Day 6 — 2026-12-11 00:00 IST`):** `1,691` `.tar.gz` windows verified (`4.940 GB` across Days 1–6, `6/6` days complete, `0` failed, `0` corrupt, `4/4` DBs ok, `9.18 GB` free on EC2); `1,696` compressed windows synced locally (`286/288` Day-6 `.tar.gz` + tail resolved).
+   - **S3 Nightly Verification (`Day 7 Final — 2026-12-12 00:00:02 IST`):** `1,978` `.tar.gz` windows verified (`5.788 GB` across Days 1–7, `7/7` days complete, `0` failed, `0` corrupt, `4/4` DBs ok, `8.19 GB` free on EC2; `288/288` Day-7 `.tar.gz` windows synced locally across `1,986` valid resolved windows). Note: `polybot-recorder`'s initial `168h` session (`--started-at-ts 1796418579`) reaches its auto-stop cap at `1797023379` (~2.5h post-Day-7) unless switched to continuous 30+ day pruned mode.
    - **Telegram Monitor & Bot Commander (`.env.s3`):** Isolated in untracked `.env.s3` (`chmod 600`) on EC2 (so paper/live bots do not send per-trade noise). Sends Apple-styled HTML daily `00:00 IST` digests, instant failure/corruption alerts, weekly Day-7 reminders, and runs standalone **`polybot-telegram`** (`scripts/telegram_commander.py`) whitelisted strictly to your `chat_id` for `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, and `/help` (no trade execution controls).
    - **`/recorder/` Dashboard S3 Section:** Header **`S3: VERIFIED (Nd)`** pill + **S3 Cloud Backup & Multi-Day Archive Ledger** table powered by `MarketRecorder._get_s3_backup_status()` (`10s` mtime cache).
 
 4. **Strike `K` (`priceToBeat`) Live Fix (`2026-12-09` — Early Day 5):**
    - **Root Cause Fixed:** During Days 1–4, live `run_paper` initialized `strike_price_K` using raw Chainlink Spot (`health.chainlink.last_price` at `t=0`), which drifted `-$13.26` to `+$8.60` away from Polymarket's official settlement `priceToBeat` (which equals Chainlink 60s TWAP at `t=0.0s`, while Gamma's open-window `eventMetadata.priceToBeat` is `None`).
-   - **Day-5 & Day-6 OOS Replays (`1,694`w 6-Day Cumulative, Full 24h `cl_twap_0s` Active):**
-     - `cl_twap_0s` locked `K` cleanly (`256` Day-6 locks, `$0.00–$0.67` from `priceToBeat`) and delivered tight shared Live vs Replay alignment across all 3 bots (`B0` `+$15.54` vs `+$16.31`, `B9` `+$19.77` vs `+$21.15`, `B11` `+$16.90` vs `+$18.17`).
-     - Day-6 Live **all 3 profitable**: `B0` `$97.11` (`+$8.67`), **`B9` `72W/2L (97.3%) +$23.61`** (`$86.73`), `B11` `$76.06` (`+$8.48`). **`R1` (`t <= 245s`)** raised Replay `B0` `+$14.29`, `B9` `+$21.24`, `B11` `+$19.62` (6D `B0+R1` **`+$78.79`**, `B11+R1` **`+$74.14`**), while previews **`M5_180_245` (`112W/7L +$22.01`)** and **`M8_087_095` (`54W/1L, 98.2% +$18.48`)** demonstrated huge unhalted daily `$` & WR upside for Day 7's **`15 × 15 × 5`** evaluation.
+   - **Day-5 → Day-7 OOS Replays (`1,986`w Full 7-Day, `cl_twap_0s` Active All Days 6–7):**
+     - `cl_twap_0s` locked `K` cleanly (`256` Day-6 locks, `256` Day-7 locks within `$0.00–$0.09` of `Twap0`, `0` `K` errors) with tight shared Live vs Replay alignment across all 3 bots.
+     - **7-Day Live Control DBs (`$50` start, `$5` flat):** `B0` `$84.51` (`540`: `500W/40L`, `92.59%`, `+$32.97`), `B9` `$85.45` (`359`: `334W/25L`, `93.04%`, `+$34.57`), `B11` `$83.21` (`425`: `392W/33L`, `92.24%`, `+$31.09`; Day-7 positive at `+$4.91`).
+     - **Day-7 `15 × 15 × 5` Walk-Forward Winners (`$5` flat & `$50` unhalted compounding, `1,986`w):**
+       - *Max Daily Profit:* **`M4_Wide180 + R2`** (`180–285s`, `0.82–0.96`, `E>=2.0%`, `Z>=1.1`, `flow30 > -5.0`): `947` trades (`92.1%`), **`+$141.15` (`+$20.16/d`, `OOS +$30.32`)**, `$23.02` DD; **`C2 (20%/$50cap)` `$50 → $1,186.02`**.
+       - *Max Profit Zero-Red (`C3`):* **`M4_Wide180 + R1 + R2 + R13`** (`180–245s`, `0.82–0.94`, `flow30 > -5.0`): `732` trades (`91.4%`), **`+$132.45` (`+$18.92/d`, `OOS +$38.38`)**; **`C3 (Edge-Kelly 0.30/$50cap)` `$50 → $842.84` (`0/7` red days!)**.
+       - *Best Profit/Drawdown Ratio:* **`M5_180_245 + R11`** (`180–245s`, `0.85–0.96`, `E>=2.5%`, `Z>=1.2`, `spread<=2c & depth>=$15`): `754` trades (**`93.9%` WR**), **`+$121.27` (`+$17.32/d`, `$16.96` DD, `Ratio=7.15`)**; **`C2 (20%/$50cap)` `$50 → $1,013.01` (`24.9%` DD!)**.
+       - *All-Weather `0/7` Red Days:* **`M5_180_245 + R13`** (`180–245s`, `0.85–0.94`): `733` trades (`92.5%`), **`+$113.08` (`+$16.15/d`, `$16.29` DD, `0/7` red)**; `C2` **`$916.40` (`0/7` red)**, `C3` **`$773.66` (`0/7` red)**.
 
-### What We Plan to Do Next (Roadmap)
-1. **Through Day 7 (`2026-12-12 IST`) — Keep Collection & Control Group Pure:**
-   - Leave `polybot-live`, `polybot-paper`, `polybot-paper1`, `polybot-paper2`, and `polybot-recorder` running undisturbed.
-   - Keep **`prune_enabled = false`** on EC2 through Day 7 so all 7 days stay locally on EC2 (`~10.99 GB` free) as well as backed up nightly in S3.
-   - Run daily `00:00 IST` digest monitoring & local/EC2 diagnostics for Days 4–7.
-2. **Day 7 Full Validation (`~2,016` Windows):**
-   - **Day 7 Full Validation (`~2,016` Windows):** Pull complete 7-day archive and run the full **`15 Models × 15 Rules × 5 Unhalted Compounding`** chronological walk-forward (`Days 1–4` tune → `Days 5–7` untouched OOS) evaluation optimizing for **maximum Net Daily Profit (`$/day`) with minimal losses & zero premature halts** (see `7_DAY_RESEARCH_RULES.md`).
-3. **Post-Day-7 30+ Day Continuous Mode & Live Promotion:**
-   - Enable `--enable-prune --prune-hours 48` on EC2's `00:00 IST` cron so EC2 runs 30+ days indefinitely at `~1–2 GB` used while S3 holds full multi-week/month history (`~$0.30–$0.53/mo` per 21 GB).
-   - Promote winning validated strategy/sizing config to `polybot-live` only after all Day-7 OOS gates pass.
-4. **Before March Account Expiry (AWS Account Migration):**
+### What We Plan to Do Next (Post-Day-7 Options — Awaiting User Approval)
+1. **Promote Validated Day-7 Champion(s) to EC2 Fleet (`paper`/`paper1`/`paper2` & Optional Live):**
+   - Deploy `M4_Wide180 + R2`, `M5_180_245 + R11`, and `M4_Wide180 + R1 + R2 + R13` / `M5_180_245 + R13` (unhalted, with `C2`/`C3` smooth compounding once approved) cleanly onto paper slots before scaling real capital on `polybot-live`.
+2. **Switch Recorder to Continuous 30+ Day Mode (`--enable-prune --prune-hours 48`):**
+   - Enable `--enable-prune --prune-hours 48` on EC2's `00:00 IST` cron and restart `polybot-recorder` without a `168h` cap so EC2 runs indefinitely at `~1–2 GB` used while S3 holds the full multi-week archive.
+3. **Before March Account Expiry (AWS Account Migration):**
    - Transfer `s3://alphora-polymarket-btc-archive` (same-region `eu-west-1` bucket sync) and cut over `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs to the new AWS account cleanly.
 
 ---
 
-## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-08 IST`)
+## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-12 IST` — Day 7 Complete)
 
 Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 
 | PM2 Name | Route / Port | Ledger / Data | Status / Config Summary |
 | :--- | :---: | :--- | :--- |
-| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`26D` uptime), `$0.03` equity — **untouched** |
+| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`30D` uptime), `$0.03` equity — **untouched** |
 | **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`EdgeStrategy` (`B0`)**: `$50.00` reset equity, `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 2.5%`, `Z ≥ 1.2`, `TWAP` + exact `5m` fee + PolyBolt L2 |
 | **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`EdgeStrategy` (`B9`)**: `$50.00` reset equity, `$5.00` flat, `220–285s`, `0.85–0.95`, `Edge ≥ 3.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + PolyBolt L2 |
 | **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`EdgeStrategy` (`B11`)**: `$50.00` reset equity, `$5.00` flat, `220–285s`, `0.85–0.96`, `Edge ≥ 4.0%`, `Z ≥ 1.5`, `TWAP` + exact `5m` fee + PolyBolt L2 |

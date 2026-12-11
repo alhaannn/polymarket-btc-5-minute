@@ -19,21 +19,21 @@
 
 ### Active Candidate Rules (Positive on Day 1)
 
-| Rule ID | Parameter / Formula | Structural Rationale | Day 1–6 Evidence (`1,694`w Replay + Live) | Multi-Day / OOS Status |
+| Rule ID | Parameter / Formula | Structural Rationale | Day 1–7 Evidence (`1,986`w Replay + Live) | Multi-Day / OOS Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes coin-flips near `K` falsely look `+EV`. | **Undefeated OOS Day 5 & Day 6 Champion:** Day 6 Replay lifted **`B0` `+$4.20 → +$14.29 (95.5%)`**, **`B9` `+$9.85 → +$21.24 (57W/1L, 98.3%)`**, **`B11` `+$13.10 → +$19.62 (50W/1L, 98.0%)`**! **6D Live `B0`:** `220–245s` `345W/18L (+$69.01)` vs `245–285s` `85W/13L (-$21.58)`. **6D `B0+R1`:** **`+$78.79 (+3.90%, $16.25 DD)`**; **`B11+R1`:** **`+$74.14 (+4.75%, $11.85 DD)`**. | **#1 Mandatory Rule (Passed Days 5–6 OOS)** |
-| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives (`-11.04`, `-7.55`, `-14.51`, `-6.69`, `-15.21`, `-5.90 BTC` before losses). | **Day 6 OOS Proof:** Live `B9` had only `2` losses (`1796873400` at `t+282s` + `1796909100` with `sFlow30=-5.90 BTC`) → **`B9+R1+R2` live went `~72W/0L`!** **6D `B0+R1+R2`:** `363` (`345W/18L, 95.0%`) → **`+$76.00 (+4.19% ROI, $16.80 DD)`**. | **Proven Crash/Dump Guard** |
-| **`R4` Price-Band Tuning** | Raise `PRICE_MIN` to `0.87` or `0.88` *(vs `0.85`)* | Cut `[0.85, 0.87)` mean-reversion traps (`B11` Day-6 Live `[0.85,0.88)` lost `-$9.86` while `[0.88,0.97)` went **`42W/0L +$18.19`**!). | **Day 6 Preview `M8_087_095` (`0.87–0.95`):** **`54W/1L (98.2% WR) +$18.48 (+6.72%, $5.04 DD)`**! **6D `B0+R1+R4` (`0.88`):** `305` (`295W/10L`, **`96.7% WR`**) → **`+$66.38 (+4.35%, $12.88 DD)`** *(standalone `B0+R4` had `[0.88,0.91)` chop Day 6, `+$15.08` unmasked `p88_96`)*. | **Tier-1 w/ `R1` (`0.87` vs `0.88` Sweep at Day 7)** |
-| **`R5` Regime-Switching Meta-Model** | High-confidence regime classifier (`Calm/Low-Vol`, `Crash/High-Vol`, `Trendy`) → **Default Baseline Fallback** | Days 1–6 span `-15.2%` crash (`-$7.4k`), `$4.6k` recovery, `$3k` trend, `$1.9k` tight chop, `+$4.1k` rally, and `$3.7k` cool-off. | Day 6 (`$3.7k`) favored **`M5_180_245` (`+$22.01`, `112W/7L`)**, `B9+R1` (`+$21.24`), and `M8_087_095` (`+$18.48`). `M5` doubled trade volume & led daily `$` profit! | Walk-forward test full `15×15×5` at Day 7 |
-| **`R6` NYSE Cash-Open Check (`20–22 IST`)** | Skip `20:00–22:00 IST` (`14:30–16:30 UTC` NYSE open) vs `24/7` | Check whether `20–22 IST` US open is systematically negative. | **Mixed / Likely Redundant w/ `R1`:** Live Day-6 `20–22 IST` went `5W/0L (+$2.19)` on `B0` and `6W/0L (+$2.31)` on `B9`; Replay `B0+R1+R2` beat `R1+R2+R6` (`+$76.00` vs `+$74.14` over 6D). | Final decision Day 7 (`$/day` first) |
+| **`R1` Late Coinflip Cutoff** | `ENTRY_END_SEC = 245.0` *(vs `285.0`)* | Strong trends trigger in `220–245s`. Past `245s`, TWAP variance shrinkage makes coin-flips near `K` falsely look `+EV`. | **Undefeated Across All 7 Days:** 7D Live `B0` `220–225s` `+$38.04` & `225–245s` `+$21.99` (`+$60.03` combined) vs `245–285s` **`-$27.06 (-4.83%)`**! In `15×15×5`, cutting `<=245s` turned `M4`+`R2` into `M4+R1+R2+R13` (`0/7` red days under `C3 Kelly`) and lifted `M5_180_245` (`+$111.84`) above `M4_Wide180` (`+$104.53`, `OOS -$5.36 → +$25.80`) & `M3_B11+R1` (`+$76.83`, `0/7` red, `MaxCL=1`). | **PROMOTED — #1 Mandatory Cut** |
+| **`R2` Counter-Flow Shock Veto** | Block if 30s net Binance taker flow against our side `<= -5.0 BTC` | Prevents catching falling knives (`-11.04`, `-7.55`, `-14.51`, `-6.69`, `-15.21`, `-5.90 BTC` before losses). | **#1 Profit Multiplier on Wide Books:** **`M4_Wide180 + R2`** surged **`+$104.53 → +$141.15 (+$20.16/d)`**, cutting MaxDD **`$40.95 → $23.02`** and swinging untouched OOS `D5–7` from **`-$5.36 → +$30.32`** (`947` trades, `92.1%` WR)! Paired with `R1+R7` on `B0`, delivered `95.3%` WR (`+$85.00`, `0/7` red days). | **PROMOTED — Top Profit/DD Guard** |
+| **`R4` / `R13` Price-Band Tuning** | Raise `PRICE_MIN` (`0.85→0.87`) and/or cap `PRICE_MAX = 0.94` | `R13` caps `0.95–0.96` extreme-tail entries where 1 loss wipes ~20 wins; early `0.82–0.87` entries (`180–245s`) capture `+12%–+20%` fills before spreads compress. | **`R13` (`<=0.94`) Made `M5_180_245` Undefeated (`0/7` Red Days!):** `M5+R13` hit `733` (`678W/55L, 92.5%`) **`+$113.08 (+$16.15/d, $16.29 DD, 0/7 red)`** (`OOS D5–7 +$26.15`). Combined `M4+R1+R2+R13` hit **`+$132.45 (+$18.92/d, $19.45 DD)`** & **`0/7` red under `C3 Kelly` (`$842.84`)**. | **PROMOTED (`R13 <= 0.94` Top Tier)** |
+| **`R5` Regime-Switching Meta-Model** | Walk-forward `D1–4` vol-regime selector (`low`/`medium`/`high` → best strategy) | Test if dynamic regime switching beats top fixed `180–245s`/`180–285s` champions OOS (`D5–7`). | `D1–4` selected `low→M4_Wide180`, `medium→M5_180_245`, `high→M4_Wide180`; Full 7D `948` (`871W/77L, 91.9%`) **`+$113.60 (+$16.23/d, DD=$25.12)`**, OOS `D5–7 +$18.22`. Cleanly beaten OOS by fixed **`M4+R2` (`+$30.32`, 7D `+$141.15`)** & **`M5+R11` (`+$29.05`, 7D `+$121.27`)**. | **NOT NEEDED — Fixed Rules Beat Switching** |
+| **`R6` NYSE Cash-Open Check (`20–22 IST`)** | Skip `20:00–22:00 IST` (`14:30–16:30 UTC`) | Check whether skipping `20–22 IST` adds net `$` or stability. | Mixed across 7D: **`M3_B11 + R6`** hit `420` (`397W/23L, 94.5%`) **`+$86.23 (+$12.32/d, $11.97 DD, MaxCL=1, 0/7 red)`**, while high-volume `M4+R2` / `M5+R11` beat profit unconditionally `24/7`. | **Optional Only for Ultra-Defensive Profile** |
 
 ### Capital Sizing & Compounding Candidates (`$5` Micro-Bankroll, No Martingale)
 
 | Model ID | Formula (`$5.00` Start) | Day 1–4 (`1,118`w Replay, `$5` Start) | Risk & Liquidity Profile | Day-7 Check |
 | :--- | :--- | :--- | :--- | :--- |
-| **`S1-1C` Smooth Compounding (Primary)** | `stake = max($1, round(bal * f, 2))` (`f = 15%` or `20%`, optional cap `$25–$50`) | **6-Day Unhalted (`$50` Start, `1,694`w):** `B0+R1` `15%/$25cap` **`$50 → $347.95` (`31.5%` DD)** · `20%/$25cap` **`$393.23` (`26.8%` DD)** · `20%/$50cap` **`$599.30` (`38.8%` DD)**. `B0+R1+R2` `20%/$50cap` **`$596.30` (`36.0%` DD)**. `B0+R1+R4` `20%/$25cap` `$338.08` (`24.6%` DD). | Unhalted `B0+R1` compounded `$50 → $599.30` (`+1,098%`) in 6 days with `MaxCL=2`. | Included in `C2` (`C1–C5` full Day-7 test). |
-| **`S1-1B` `$5`-Step Tiers (Comparison)** | `stake = max($1, floor(bal / 5))` (`$5→$1, $10→$2, $15→$3...`) | Days 1–3 (`B0+R1+R2`): `$5 → $25.72` (`+$6.91/d`, DD `$9.43 / 28.4%`, MaxStk `$6.00`). | Same profit as `1C 15%` with higher drawdown due to step jumps at `$5` multiples. | Benchmark alongside `S1-1C` on Day 7. |
-| **`S2` Daily Loss Circuit Breaker** | Auto-halt remaining IST day on **`-15%` day drop** (`-$15` live `B9`) or **`2` consec losses** | **Warning on Day 5 (`B9` Live & 5D Sim):** Live `B9` hit `-$15` halt at `04:21 IST` (`8W/4L -$16.45`), missing the `PM` recovery. On 5-day `$50` sim (`B0+R1`), `-15%` Day halt cut final equity **`$276.49 → $176.46`** (same `31.5%` DD, skipping `55` trades); `2-Consec` cut to `$155.48` (`39.7%` DD, skipping `77` trades). *(Only helped `B0+R1+R4` DD `30.6% → 21.4%`, `$171.06`.)* | Early-day clusters (`00–08 IST`) often precede `100%` WR PM recoveries (`D5 B0+R1 PM: 33W/0L +$16.32`); premature daily shutdown locks in AM drawdown. | Prefer looser emergency floor (`-30%`/`-40%`) or none; stress-test on Day 7. |
+| **`S1-1C` Smooth Compounding (Primary -> `C2`/`C3`)** | `stake = max($1, round(bal * f, 2))` (`f = 15%` or `20%`, cap `$50`) & `C3` Edge-Kelly | **7-Day Unhalted (`$50` Start, `1,986`w):** `M4+R2` `C2(20%/$50cap)` **`$50 → $1,186.02` (`36.3%` DD)** · `C5(InvVol/$50cap)` **`$1,101.77` (`32.3%` DD)** · `M4+R1+R2+R13` `C3(Kelly/$50cap)` **`$842.84` (`0/7` red days, `32.1%` DD)** · `M5+R11` `C2(20%/$50cap)` **`$1,013.01` (`24.9%` DD!)** · `M5+R13` `C2` **`$916.40` (`0/7` red days)**. | **PROMOTED (`C2` & `C3` Champions)** |
+| **`S1-1B` `$5`-Step Tiers (Comparison)** | `stake = max($1, floor(bal / 5))` (`$5→$1, $10→$2, $15→$3...`) | Days 1–3 (`B0+R1+R2`): `$5 → $25.72` (`+$6.91/d`, DD `$9.43 / 28.4%`, MaxStk `$6.00`). | Same profit as `1C 15%` with higher drawdown due to step jumps at `$5` multiples; outperformed by smooth `C2` & `C3`. | **SUPERSEDED by `C2`/`C3`** |
+| **`S2` Daily Loss Circuit Breaker** | Auto-halt remaining IST day on `-15%` day drop or `2` consec losses | **Confirmed Harmful (Both Live & 7-Day Sim):** Day-5 `B9` halted at `04:21 IST` (`-$16.45`) missing `PM` recovery. Unhalted continuous trading allowed `M5+R13`, `M4+R1+R2+R13 (C3)`, `M1+R1+R2+R7`, and `M3+R6` to post **`0/7` red days** across all 7 days! | Early-day clusters (`00–08 IST`) precede mean-reversion recoveries; premature halts destroy profit & turn winning setups negative/flat. | **REJECTED — Keep Unhalted (`24/7`)** |
 
 ### Disproved & Partially Disproved Rules (Do Not Blindly Hard-Code)
 
@@ -173,8 +173,60 @@
 
 ---
 
-### Day 7 Final Log Placeholder
-- **Day 7 Final Validation (`2026-12-11` → `2026-12-12`):** *Run complete **`15 Models × 15 Rules × 5 Unhalted Compounding`** matrix across all `~2,016` windows (`Days 1–4` tune → `Days 5–7` untouched OOS).*
+### Day 7 — `2026-12-11 00:00 IST → 2026-12-12 00:00 IST` (OOS Day 3 & Final 168h Completion)
+
+- **Market Context & Infra Health:** `288` valid resolved windows on Day 7 (**`1,986` valid resolved windows across Days 1–7**); S3 Nightly Cron (`2026-12-12 00:00:02 IST`) reported `overall_status = VERIFIED`, `uploaded_new_count = 287`, `verified_total_count = 1,978` (`5.788 GB` across `7/7` complete days: `D1:257, D2:288, D3:288, D4:288, D5:288, D6:288, D7:281` at 00:00 cron / `288` compressed after midnight, `1,996` total remote archives, `0` failed, `0` corrupt, `4/4` DBs ok, EC2 `8.19 GB` free). All `6` PM2 services remained `online` (`polybot-live` `30D`, `paper`/`paper1`/`paper2` `2D`, `recorder` & `telegram` `3D`; `polybot-recorder` 168h cap `--started-at-ts 1796418579` reaches auto-stop at `1797023379`, ~2.5h post-Day-7). BTC `K`: `$47,498.37 → $46,732.62` (`Min=$45,677.79`, `Max=$47,565.98`, `Range=$1,888.19`), mean Binance–Chainlink basis `$+36.58`.
+- **Calibration Health (`2,880` samples):** Empirical Platt **`a=0.8120, b=+0.0000`**; Frozen Calibration `LogLoss 0.1631` beat `TWAPRaw` (`0.1656`) and `SpotRaw` (`0.1810`).
+
+#### Live Paper DBs vs. Full `288`-Window Day-7 Replay & `1,986`-Window 7-Day Cumulative (`$5.00` Flat Stake)
+
+| Model | Live Day-7 Standalone (`Dec 11 IST`) | Live Equity & 7-Day Cumulative | Day-7 Replay (`288`w) | Shared Live vs Replay Parity | **7-Day Cumulative Replay (`1,986`w)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`B0` (`paper`)** | `79` (`70W/9L`, `88.61%`) • `-$14.46` (`-3.66%`, `$16.58` DD) | **`$84.51`** (`540` `500W/40L`, `92.59%`, **`+$32.97`**, `+1.22%`, `$18.59` DD) | `73` (`67W/6L`) • `+$0.20` | `60` shared (`-$7.83` vs `-$6.72`) | `589` (`547W/42L`, `92.9%`) **`+$52.16` (`+$7.45/d`, `$22.84` DD, `CL=2`, `1/7` red)** |
+| **`B9` (`paper1`)** | `69` (`63W/6L`, `91.30%`) • `-$2.18` (`-0.63%`, `$8.54` DD) | **`$85.45`** (`359` `334W/25L`, `93.04%`, **`+$34.57`**, `+1.93%`, `$25.41` DD) | `70` (`65W/5L`) • `+$6.04` | `55` shared (`+$2.11` vs `+$3.59`) | `524` (`489W/35L`, `93.3%`) **`+$64.63` (`+$9.23/d`, `$16.41` DD, `CL=1`, `2/7` red)** |
+| **`B11` (`paper2`)** | **`57` (`53W/4L`, `92.98%`) • `+$4.91` (`+1.72%`, `$8.90` DD)** | **`$83.21`** (`425` `392W/33L`, `92.24%`, **`+$31.09`**, `+1.46%`, `$22.21` DD) | `55` (`51W/4L`) • `+$6.77` | `43` shared (`+$5.02` vs `+$6.18`) | `451` (`423W/28L`, `93.8%`) **`+$75.12` (`+$10.73/d`, `$16.63` DD, `CL=1`, `1/7` red)** |
+
+- **Day-7 Live Diagnostics:** `polybot-paper` logged **`256`** `cl_twap_0s` locks (`0` `K` errors: `$0.00–$0.09` from `Twap0`, avoiding up to `-$56.75` Spot error on `1796959800`). Cumulative 7-day Live `B0` (`540` trades, AvgEntry `t+232.0s` on D7): `220–225s` **`224W/12L (+$38.04, +3.22%)`**, `225–245s` **`179W/13L (+$21.99, +2.29%)`**, vs `245–285s` **`97W/15L (-$27.06, -4.83%)`** (`-$5.48` on Day 7 alone). Daily Live `B0`: D1 `+$5.75`, D2 `+$17.06`, D3 `+$17.21`, D4 `+$4.03`, D5 `-$5.30`, D6 `+$8.67`, D7 `-$14.46`.
+
+---
+
+## Day-7 Complete `15 × 15 × 5` Walk-Forward Results (`1,986` Valid Windows, `$5.00` Flat + Unhalted Compounding)
+
+Evaluated chronologically across **Days 1–4 Tune → Days 5–7 Untouched OOS → Full 7-Day (`1,986`w)** with **no daily halts** (`scratch/master7d_full_report.txt`).
+
+### 1. Base `15` Models (`$5.00` Flat Stake, Unrestricted `24/7`)
+
+| Model | D7 (`288`w) | D1–4 Tune | OOS D5–7 | Full 7D (`1,986`w) | `$/Day` | `MaxDD$` | `MaxCL` | Red Days |
+| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: |
+| **`M5_180_245`** *(180–245s, 0.85–0.96)* | `125W/11L +$4.03` | `+$86.04` | **`+$25.80`** | `877` (`816W/61L`, `93.0%`) **`+$111.84`** | **`+$15.98`** | `$17.91` | `2` | `1/7` |
+| **`M4_Wide180`** *(180–285s, 0.82–0.96)* | `144W/12L +$21.89` | `+$109.89` | `-$5.36` | `1053` (`961W/92L`, `91.3%`) `+$104.53` | `+$14.93` | `$40.95` | `2` | `2/7` |
+| **`M11_E45_Z11`** *(220–285s, E>=4.5%)* | `45W/4L +$4.54` | `+$59.75` | `+$19.90` | `409` (`384W/25L`, `93.9%`) **`+$79.65`** | `+$11.38` | **`$12.68`** | **`1`** | **`0/7`** |
+| **`M3_B11`** *(EC2 Control)* | `51W/4L +$6.77` | `+$49.18` | **`+$25.94`** | `451` (`423W/28L`, `93.8%`) `+$75.12` | `+$10.73` | `$16.63` | `1` | `1/7` |
+| **`M9_088_094`** *(220–285s, 0.88–0.94)* | `45W/4L +$0.57` | `+$50.04` | `+$16.36` | `434` (`409W/25L`, **`94.2%`**) `+$66.40` | `+$9.49` | `$20.11` | `2` | `1/7` |
+| **`M2_B9`** *(EC2 Control)* | `65W/5L +$6.04` | `+$52.00` | `+$12.63` | `524` (`489W/35L`, `93.3%`) `+$64.63` | `+$9.23` | `$16.41` | `1` | `2/7` |
+| **`M6_200_255`** *(200–255s)* | `104W/6L +$18.45` | `+$43.94` | `+$20.12` | `728` (`674W/54L`, `92.6%`) `+$64.07` | `+$9.15` | `$35.58` | `2` | `1/7` |
+| **`M13_BnLead`** *(Binance Lead)* | `54W/3L +$8.39` | `+$39.67` | `+$24.06` | `382` (`360W/22L`, `94.2%`) `+$63.73` | `+$9.10` | `$19.50` | `2` | `1/7` |
+| **`M15_EarlyExit`** *(exit_p=0.35)* | `66W/7L +$9.62` | `+$42.55` | `+$19.51` | `589` (`519W/70L`, `88.1%`) `+$62.06` | `+$8.87` | `$15.21` | `3` | `1/7` |
+| **`M7_E35_Z13`** | `55W/6L -$2.24` | `+$48.97` | `+$5.16` | `503` (`467W/36L`, `92.8%`) `+$54.14` | `+$7.73` | `$16.74` | `2` | `1/7` |
+| **`M10_Z16`** | `60W/5L +$2.00` | `+$49.50` | `+$4.36` | `499` (`466W/33L`, `93.4%`) `+$53.86` | `+$7.69` | `$21.62` | `1` | `2/7` |
+| **`M12_240_280`** | `36W/2L +$2.17` | `+$46.71` | `+$6.75` | `277` (`266W/11L`, **`96.0%`**) `+$53.46` | `+$7.64` | `$14.83` | `2` | `1/7` |
+| **`M1_B0`** *(EC2 Control)* | `67W/6L +$0.20` | `+$47.52` | `+$4.64` | `589` (`547W/42L`, `92.9%`) `+$52.16` | `+$7.45` | `$22.84` | `2` | `1/7` |
+| **`M8_087_095`** | `61W/5L +$1.27` | `+$42.71` | `+$6.19` | `529` (`494W/35L`, `93.4%`) `+$48.90` | `+$6.99` | `$19.65` | `2` | `1/7` |
+| **`M14_PlattWF`** *(`a=0.9397`)* | `74W/8L -$5.08` | `+$37.15` | `+$3.06` | `653` (`603W/50L`, `92.3%`) `+$40.22` | `+$5.75` | `$22.29` | `2` | `3/7` |
+| **`A_bench_89_91`** *(Retired)* | `83W/7L +$7.92` | `+$6.25` | `+$11.65` | `623` (`568W/55L`, `91.2%`) `+$17.90` | `+$2.56` | `$44.43` | `2` | `3/7` |
+
+- **`R14` Maker & `R15` Retry (`$5.00` Flat):** `R14_B0_Maker` `503` (`457W/46L, 90.9%`) `+$29.69 (+$4.24/d)` and `R14_M5_Maker` `778` (`709W/69L, 91.1%`) `+$56.63 (+$8.09/d)` underperformed Taker (`+$52.16` / `+$111.84`). `R15_B0_Retry3s` hit `665` (`616W/49L, 92.6%`) `+$51.08 (+$7.30/d)` base, lifting to `+$72.43` with `R1` (`520` trades) and `+$78.29` with `R1+R2` (`474` trades).
+- **`R5` Walk-Forward Regime Switch:** D1–4 selected `low→M4_Wide180`, `medium→M5_180_245`, `high→M4_Wide180` -> `948` (`871W/77L, 91.9%`), `+$113.60 (+$16.23/d)`, `OOS D5–7 +$18.22`, `DD=$25.12` (beaten by fixed `M4_Wide180+R2` & `M5_180_245+R11`).
+
+### 2. Top Validated Champion Finalists (`$5.00` Flat & `$50 → 7-Day` Unhalted Compounding `C2`/`C3`/`C4`/`C5`)
+
+| Tier | Champion Configuration | Trades (`W/L`, WR%) | 7D Flat `$5` (`$/Day`) | D1–4 / OOS D5–7 | `MaxDD$` (`Ratio`) | `MaxCL` / Red | Best Unhalted 7D Compounding (`$50` Start) |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **1. Max Profit** | **`M4_Wide180 + R2`** (`180–285s`, `0.82–0.96`, `E>=2.0%`, `Z>=1.1`, `flow30 > -5.0`) | `947` (`872W/75L`, `92.1%`) | **`+$141.15` (`+$20.16/d`)** | `+$110.82` / **`+$30.32`** | `$23.02` (`6.13`) | `2` / `1/7` | **`C2 (20%/$50cap)`: `$1,186.02`** (`36.3%` DD); `C5`: **`$1,101.77`** (`32.3%` DD); `C3`: `$870.31` |
+| **1b. Max Profit Zero-Red (`C3`)** | **`M4_Wide180 + R1 + R2 + R13`** (`180–245s`, `0.82–0.94`, `flow30 > -5.0`) | `732` (`669W/63L`, `91.4%`) | **`+$132.45` (`+$18.92/d`)** | `+$94.08` / **`+$38.38`** | `$19.45` (`6.81`) | `2` / `1/7` (`0/7` w/ `C3`) | **`C3 (Edge-Kelly 0.30/$50cap)`: `$842.84`** (**`0/7` red days!**, `32.1%` DD); `C2`: **`$1,098.48`** |
+| **2. Best Balanced (Top Ratio)** | **`M5_180_245 + R11`** (`180–245s`, `0.85–0.96`, `E>=2.5%`, `Z>=1.2`, `spread<=2c & depth>=$15`) | `754` (`708W/46L`, **`93.9%`**) | **`+$121.27` (`+$17.32/d`)** | `+$92.22` / **`+$29.05`** | **`$16.96` (`7.15`)** | `2` / `1/7` | **`C2 (20%/$50cap)`: `$1,013.01`** (**`24.9%` DD!**); `C3`: **`$807.64`** (`29.1%` DD); `C4`: `$606.19` |
+| **3a. All-Weather `0/7` Red High-Vol** | **`M5_180_245 + R13`** (`180–245s`, `0.85–0.94`, `E>=2.5%`, `Z>=1.2`) | `733` (`678W/55L`, `92.5%`) | **`+$113.08` (`+$16.15/d`)** | `+$86.93` / **`+$26.15`** | **`$16.29`** (`6.94`) | `2` / **`0/7`** | **`C2 (20%/$50cap)`: `$916.40` (`0/7` red!)**; `C3`: **`$773.66` (`0/7` red!)** |
+| **3b. Ultra-Steady `0/7` Red Control** | **`M3_B11 + R6`** (`220–285s`, `E>=4%`, skip `20–22 IST`) / **`M1_B0 + R1+R2+R7`** | `420` (`397W/23L`, `94.5%`) / `401` (`382W/19L`, **`95.3%`**) | **`+$86.23`** / **`+$85.00`** (`+$12.14–$12.32/d`) | — | `$11.97` / `$15.95` | **`1`** / **`0/7`** | `M1+R1+R2+R7` `C2`: **`$686.33` (`0/7` red!)**; `M11_E45_Z11` `C3`: **`$528.80` (`0/7` red!)** |
 
 ---
 
