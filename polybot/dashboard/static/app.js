@@ -325,12 +325,21 @@ function renderState(state) {
         titleEl.textContent = 'Polymarket 5-Minute Live Trading Workstation';
       }
     } else if (isEdge) {
-      const isVault10 = (state.sizing_mode === 'vault_10') || (state.capital && state.capital.sizing_mode === 'vault_10');
+      const sMode = state.sizing_mode || (state.capital && state.capital.sizing_mode) || 'fixed';
+      const isVault10 = sMode === 'vault_10';
+      const isSmooth10 = sMode === 'smooth_10';
+      const isVolAdapt = sMode === 'vol_adapt';
+      const isDyn = isVault10 || isSmooth10 || isVolAdapt;
       modePill.className = 'status-pill mode-paper';
-      const label = state.bot_label || (state.execution_mode === 'paper2' ? 'PAPER 2 • B11' : (state.execution_mode === 'paper1' ? 'PAPER 1 • B9' : (isVault10 ? 'PAPER • CFG_0934 (M13+R7+C4)' : 'PAPER • B0')));
+      const fallbackLbl = isVault10
+        ? 'PAPER • CFG_0934 (M13+R7+C4)'
+        : (isSmooth10 ? 'PAPER 1 • CFG_0932 (M13+R7+C2)'
+          : (isVolAdapt ? 'PAPER 2 • CFG_0935 (M13+R7+C5)'
+            : (state.execution_mode === 'paper2' ? 'PAPER 2 • B11' : (state.execution_mode === 'paper1' ? 'PAPER 1 • B9' : 'PAPER • B0'))));
+      const label = state.bot_label || fallbackLbl;
       modePill.innerHTML = `<span class="status-dot"></span> ${escapeHtml(label)}`;
-      modePill.title = isVault10
-        ? 'Winner CFG_0934: M13 Binance-Led + R7 TWAP Lead + C4 Profit-Ratchet Vault (Paper).'
+      modePill.title = isDyn
+        ? `${variantTag}: M13 Binance-Led + R7 TWAP Lead + ${isVault10 ? 'C4 Profit-Ratchet Vault' : (isSmooth10 ? 'C2 Smooth 10%' : 'C5 Vol-Adaptive 12/9/5%')} (Paper).`
         : 'Path-A 60s TWAP Edge Paper Simulation (No real orders).';
       if (titleEl) {
         titleEl.textContent = `Polymarket 5m Quant Workstation (${variantTag})`;
@@ -342,6 +351,12 @@ function renderState(state) {
         const zStr = `${Number(telem.z_min).toFixed(1)}`;
         if (isVault10) {
           subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10% ($${Number(state.stake_usd || 2).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
+        } else if (isSmooth10) {
+          subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C2 Smooth 10% Active ($${Number(state.stake_usd || 2).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
+        } else if (isVolAdapt) {
+          const vr = (telem.vol_regime || 'low').toUpperCase();
+          const vPct = vr === 'LOW' ? '12%' : (vr === 'MEDIUM' ? '9%' : '5%');
+          subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C5 Vol-Adapt ${vr} ${vPct} ($${Number(state.stake_usd || 2.4).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
         } else {
           subTitleEl.innerHTML = `60s TWAP Edge (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; $${Number(state.stake_usd || 5).toFixed(0)} Flat ($${Number(state.starting_equity_usd || 50).toFixed(0)} Seed)`;
         }
@@ -983,13 +998,15 @@ function renderPerformanceTab() {
   const splitEl = document.getElementById('val-order-split');
   if (ordersEl) ordersEl.textContent = metrics.total_trades;
   const isEdge = dashState && dashState.strategy_name === 'edge';
-  const isVault10 = dashState && ((dashState.sizing_mode === 'vault_10') || (dashState.capital && dashState.capital.sizing_mode === 'vault_10'));
-  const curInitStake = (dashState && dashState.stake_usd) || (dashState && dashState.capital && dashState.capital.current_initial_budget) || (isVault10 ? 2 : 5);
+  const sMode = (dashState && (dashState.sizing_mode || (dashState.capital && dashState.capital.sizing_mode))) || 'fixed';
+  const isDyn = ['vault_10', 'smooth_10', 'vol_adapt'].includes(sMode);
+  const curInitStake = (dashState && dashState.stake_usd) || (dashState && dashState.capital && dashState.capital.current_initial_budget) || (isDyn ? 2 : 5);
   if (splitEl) {
     if (isEdge) {
       const wagered = Number(metrics.total_staked_usd || 0).toFixed(2);
       const roi = Number(metrics.roi_pct || 0);
-      const stakeLabel = isVault10 ? `$${Number(curInitStake).toFixed(2)} C4 (10%)` : `$${Number(curInitStake).toFixed(0)} Flat`;
+      const modeTag = sMode === 'vault_10' ? 'C4 (10%)' : (sMode === 'smooth_10' ? 'C2 (10%)' : (sMode === 'vol_adapt' ? 'C5 (Vol)' : 'Flat'));
+      const stakeLabel = isDyn ? `$${Number(curInitStake).toFixed(2)} ${modeTag}` : `$${Number(curInitStake).toFixed(0)} Flat`;
       splitEl.textContent = `${stakeLabel} • Wagered $${wagered} (${roi >= 0 ? '+' : ''}${roi.toFixed(2)}% ROI)`;
     } else {
       splitEl.textContent = `${metrics.initial_trades} Initial ($${curInitStake}) • Pure Early Exit`;
@@ -1087,7 +1104,8 @@ function renderTradesTable(trades) {
       } else if (dashState && dashState.strategy_name === 'edge' && !isPreReset) {
         const numStake = Number(t.stake_usd || 5);
         const stakeVal = Number.isInteger(numStake) ? numStake.toFixed(0) : numStake.toFixed(2);
-        const vLabel = (dashState.sizing_mode === 'vault_10') ? 'M13' : 'EDGE';
+        const isDynMode = ['vault_10', 'smooth_10', 'vol_adapt'].includes(dashState.sizing_mode || '');
+        const vLabel = isDynMode ? 'M13' : 'EDGE';
         typeBadge = `<span class="badge-tag-edge">${vLabel} $${stakeVal}</span>`;
       } else {
         const stakeVal = t.stake_usd ? Math.round(t.stake_usd) : 2;
@@ -1439,19 +1457,24 @@ function renderCapital(cap) {
   if (totalEl) totalEl.textContent = `$${totEq.toFixed(2)}`;
 
   const isEdge = typeof dashState !== 'undefined' && dashState && dashState.strategy_name === 'edge';
-  const isVault10 = (cap.sizing_mode === 'vault_10') || (typeof dashState !== 'undefined' && dashState && dashState.sizing_mode === 'vault_10');
-  const seedBase = Number((dashState && dashState.starting_equity_usd) || (isVault10 ? 20.0 : (isEdge ? 50.0 : 11.0)));
+  const sMode = cap.sizing_mode || (typeof dashState !== 'undefined' && dashState && dashState.sizing_mode) || 'fixed';
+  const isVault10 = sMode === 'vault_10';
+  const isSmooth10 = sMode === 'smooth_10';
+  const isVolAdapt = sMode === 'vol_adapt';
+  const isDynComp = isVault10 || isSmooth10 || isVolAdapt;
+  const seedBase = Number((dashState && dashState.starting_equity_usd) || (isDynComp ? 20.0 : (isEdge ? 50.0 : 11.0)));
   const totalSubEl = document.getElementById('val-cap-total-sub');
   if (totalSubEl) {
-    if (isLive && !isVault10) {
+    if (isLive && !isDynComp) {
       if (totEq < 1.0) {
         totalSubEl.textContent = 'Live Wallet (Awaiting Deposit, Min $1.00)';
       } else {
         totalSubEl.textContent = 'Live Polymarket Collateral';
       }
-    } else if (isVault10) {
+    } else if (isDynComp) {
       const diff = totEq - seedBase;
-      totalSubEl.textContent = `C4 Vault ($${seedBase.toFixed(2)} Start • Net ${diff >= 0 ? '+' : ''}$${diff.toFixed(2)})`;
+      const modeLbl = isVault10 ? 'C4 Vault' : (isSmooth10 ? 'C2 Smooth 10%' : 'C5 Vol-Adapt');
+      totalSubEl.textContent = `${modeLbl} ($${seedBase.toFixed(2)} Start • Net ${diff >= 0 ? '+' : ''}$${diff.toFixed(2)})`;
     } else if (isEdge) {
       const diff = totEq - seedBase;
       totalSubEl.textContent = `Session Base: $${seedBase.toFixed(2)} (${diff >= 0 ? '+' : ''}$${diff.toFixed(2)})`;
@@ -1481,12 +1504,14 @@ function renderCapital(cap) {
   if (protEl) {
     protEl.textContent = `$${protCap.toFixed(2)}`;
     if (protLblEl) {
-      protLblEl.textContent = isVault10 ? 'Protected Profit Vault (C4)' : 'Protected Reserve Capital';
+      protLblEl.textContent = isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital');
     }
     if (protSubEl) {
       protSubEl.textContent = isVault10
         ? '8.75% swept at each +$5 milestone (immune to losses)'
-        : (isEdge ? 'Flat-stake forward validation (no vault lock)' : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone'));
+        : (isSmooth10 ? 'C2 Smooth 10%: 100% stays in Active pool'
+          : (isVolAdapt ? 'C5 Vol-Adapt: 100% stays in Active pool'
+            : (isEdge ? 'Flat-stake forward validation (no vault lock)' : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone'))));
     }
   }
 
@@ -1496,12 +1521,16 @@ function renderCapital(cap) {
   if (edgeCapPanel) edgeCapPanel.style.display = isEdge ? '' : 'none';
   if (msPanel) msPanel.style.display = isEdge ? 'none' : '';
   if (vaultStrip) vaultStrip.style.display = (isEdge && isVault10) ? '' : 'none';
+  const curVolReg = (typeof dashState !== 'undefined' && dashState && dashState.edge_telemetry && dashState.edge_telemetry.vol_regime) || 'low';
+  const volAdaptPct = curVolReg === 'low' ? '12%' : (curVolReg === 'medium' ? '9%' : '5%');
   if (isEdge) {
-    const stakeVal = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || (isVault10 ? 2.0 : 5.0));
+    const stakeVal = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || (isDynComp ? 2.0 : 5.0));
     const seedStakeEl = document.getElementById('val-edge-seed-stake');
     if (seedStakeEl) {
-      if (isVault10) {
+      if (isVault10 || isSmooth10) {
         seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} Stake (10% Active)`;
+      } else if (isVolAdapt) {
+        seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} (${curVolReg.toUpperCase()} ${volAdaptPct})`;
       } else {
         const pct = seedBase > 0 ? ((stakeVal / seedBase) * 100).toFixed(0) : '10';
         seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} Flat (${pct}%)`;
@@ -1512,8 +1541,14 @@ function renderCapital(cap) {
     const vTag = (dashState && dashState.strategy_variant) || (dashState && dashState.execution_mode === 'paper2' ? 'B11' : (dashState && dashState.execution_mode === 'paper1' ? 'B9' : 'B0'));
     if (oosEl) {
       if (isVault10) {
-        if (oosLbl) oosLbl.textContent = 'CFG_0934 7D OOS TARGET';
-        oosEl.textContent = '95.7% WR • 0/7 Red Days • 0% Ruin';
+        if (oosLbl) oosLbl.textContent = 'CFG_0934 (#1) BENCHMARK';
+        oosEl.textContent = '+292% 7D | 95.7% WR | 0/7 Red';
+      } else if (isSmooth10) {
+        if (oosLbl) oosLbl.textContent = 'CFG_0932 (#2) BENCHMARK';
+        oosEl.textContent = '+358% 7D | 95.7% WR | 0/7 Red';
+      } else if (isVolAdapt) {
+        if (oosLbl) oosLbl.textContent = 'CFG_0935 (#3) BENCHMARK';
+        oosEl.textContent = '+443% 7D | 95.7% WR | 0/7 Red';
       } else {
         if (oosLbl) oosLbl.textContent = 'DAY-3 OOS BENCHMARK';
         if (vTag === 'B11') oosEl.textContent = 'B11 Day-3 OOS: 92.7% WR | +2.44% ROI';
@@ -1524,7 +1559,10 @@ function renderCapital(cap) {
     const msPillEdge = document.getElementById('pill-cap-ms44');
     if (msPillEdge) {
       msPillEdge.className = 'status-pill status-running';
-      msPillEdge.textContent = isVault10 ? `C4 VAULT 10%: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`;
+      msPillEdge.textContent = isVault10
+        ? `C4 VAULT 10%: $${stakeVal.toFixed(2)}`
+        : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
+          : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`));
     }
     if (isVault10) {
       const nextMs = Number(cap.vault_next_milestone_usd || (seedBase + 5.0));
@@ -1552,6 +1590,16 @@ function renderCapital(cap) {
       optBEl.textContent = `$${nextMs.toFixed(2)}`;
       optBEl.className = 'metric-large text-gold';
       if (optBSubEl) optBSubEl.textContent = `$${away.toFixed(2)} active away (8.75% profit lock)`;
+    } else if (isSmooth10) {
+      if (optBLblEl) optBLblEl.textContent = 'C2 Compounding Mode';
+      optBEl.textContent = '10% ACTIVE';
+      optBEl.className = 'metric-large text-green';
+      if (optBSubEl) optBSubEl.textContent = '$1.00 min • $25.00 cap • Unvaulted';
+    } else if (isVolAdapt) {
+      if (optBLblEl) optBLblEl.textContent = 'Vol-Adaptive Tier';
+      optBEl.textContent = `${curVolReg.toUpperCase()} (${volAdaptPct})`;
+      optBEl.className = 'metric-large text-green';
+      if (optBSubEl) optBSubEl.textContent = 'Low 12% • Med 9% • High 5% ($25 cap)';
     } else if (cap.next_day_activation_eligible) {
       if (optBLblEl) optBLblEl.textContent = 'Option B Reserve Status';
       optBEl.textContent = 'ELIGIBLE';
@@ -1736,7 +1784,13 @@ function renderCapital(cap) {
   if (budgetsEl) {
     if (isVault10) {
       const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.0);
-      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (10% Active • $1 Min • $25 Cap • No Halts)`;
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C4 10% Active • $1 Min • $25 Cap • No Halts)`;
+    } else if (isSmooth10) {
+      const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.0);
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C2 10% Active • $1 Min • $25 Cap • Unvaulted)`;
+    } else if (isVolAdapt) {
+      const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.4);
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C5 ${curVolReg.toUpperCase()} ${volAdaptPct} • $1 Min • $25 Cap)`;
     } else if (isEdge) {
       const st = Number((dashState && dashState.stake_usd) || cap.current_initial_budget || 5.0);
       budgetsEl.textContent = `$${st.toFixed(2)} Flat (60s TWAP Edge • No Martingale)`;

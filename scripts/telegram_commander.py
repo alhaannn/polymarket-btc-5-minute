@@ -35,6 +35,7 @@ from scripts.s3_nightly_sync import (
     acquire_sync_lock,
     load_env_file,
     query_bot_snapshot,
+    resolve_paper_slot_meta,
     run_sync,
     send_telegram_html,
 )
@@ -406,8 +407,8 @@ class TelegramCommander:
         d_num = max(1, (datetime.date.fromisoformat(day_str) - datetime.date.fromisoformat(self.start_ist_date)).days + 1)
 
         tbl = [
-            "Bot   Eq($)    Today W/L    Day     Cum",
-            "──────────────────────────────────────────",
+            "Bot     Eq($)    Today W/L    Day     Cum",
+            "─────────────────────────────────────────────",
         ]
         notes = []
         for short_name, full_key in [("B0 ", "B0 (paper)"), ("B9 ", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
@@ -415,8 +416,7 @@ class TelegramCommander:
             rep = query_bot_snapshot(self.data_dir / db_name, d_start, d_end)
             if not rep:
                 continue
-            is_vault_slot = (full_key == "B0 (paper)") and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0)
-            disp_name = "M13" if is_vault_slot else short_name
+            disp_name, mode_note = resolve_paper_slot_meta(self.data_dir, short_name, full_key, rep)
             d = rep["day"]
             c = rep["cum"]
             e = rep["early"]
@@ -425,15 +425,12 @@ class TelegramCommander:
             eq_s = f"${rep['equity_usd']:.2f}"
             dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
             cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
-            tbl.append(f"{disp_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
-            vault_line = (
-                f"\n<code>  Active ${rep.get('active_usd', rep['equity_usd']):.2f} · Vault ${rep.get('vault_usd', 0.0):.2f} · Next Sweep ${rep.get('vault_next_ms', 0.0):.2f}</code>"
-                if is_vault_slot else ""
-            )
+            tbl.append(f"{disp_name:<6}  {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+            extra_line = f"\n<code>  {html.escape(mode_note)}</code>" if mode_note else ""
             notes.append(
-                f"<b>{html.escape(disp_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
+                f"<b>{html.escape(disp_name)}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
                 f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
-                f"{vault_line}"
+                f"{extra_line}"
             )
 
         lines = [
@@ -454,6 +451,7 @@ class TelegramCommander:
         ]
         any_loss = False
         for short_name, full_key in [("B0", "B0 (paper)"), ("B9", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
+            disp_name, _ = resolve_paper_slot_meta(self.data_dir, short_name, full_key, None)
             db_path = self.data_dir / dict(BOT_LEDGERS)[full_key]
             rows = _ro_sqlite_query(
                 db_path,
@@ -476,7 +474,7 @@ class TelegramCommander:
                     f"{t_ist}  {slug_ts}  t+{off:5.1f}s  {r['side']}->{r['winner']}  "
                     f"p={float(r['avg_price']):.2f} ({slip:+.2f})  ${float(r['pnl_usd']):+.2f}"
                 )
-            lines.append(f"<blockquote><b>{short_name} · {len(rows)} {'Loss' if len(rows)==1 else 'Losses'}</b>\n<pre>" + html.escape("\n".join(block)) + "</pre></blockquote>")
+            lines.append(f"<blockquote><b>{html.escape(disp_name)} · {len(rows)} {'Loss' if len(rows)==1 else 'Losses'}</b>\n<pre>" + html.escape("\n".join(block)) + "</pre></blockquote>")
 
         if not any_loss:
             lines.append("<blockquote>🟢 <b>Zero Losses Today</b>\nAll three paper bots are undefeated since 00:00 IST.</blockquote>")

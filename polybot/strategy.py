@@ -301,6 +301,11 @@ class EdgeStrategy(BaseStrategy):
             return self._dynamic_stake_usd
         return float(self.config.stake_usd)
 
+    def get_vol_regime(self) -> str:
+        """Returns current short EWMA volatility regime ('low', 'medium', 'high')."""
+        vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
+        return "low" if vol_per_sec < 0.0001 else ("medium" if vol_per_sec < 0.0003 else "high")
+
     @staticmethod
     def _official_twap(health: Optional[FeedHealthTracker]) -> Optional[float]:
         if health is None or not hasattr(health, "chainlink_twap"):

@@ -206,3 +206,60 @@ def test_dashboard_and_telegram_render_cfg0934_vault_and_r7(tmp_path: Path):
     assert "Vault" in msg
     assert "Next Sweep" in msg
 
+
+def test_top3_finalists_smooth10_and_vol_adapt(tmp_path: Path):
+    import datetime
+    from starlette.testclient import TestClient
+
+    from polybot.dashboard.server import create_dashboard_app
+    from polybot.dashboard.state import DashboardState
+    from polybot.execution.ledger import TradeLedger
+    from scripts.s3_nightly_sync import IST
+    from scripts.telegram_commander import TelegramCommander
+
+    # 1. C2_Smooth10 (CFG_0932): 10% active compounding, 0 Vault skim
+    mgr_c2 = CapitalManager(db_path=tmp_path / "c2.db", starting_equity_usd=20.0, sizing_mode="smooth_10", disable_daily_shutdown=True)
+    mgr_c2.process_settlement("c2-w1", net_pnl_usd=8.00, fee_usd=0.04, signal_type="EDGE")
+    assert mgr_c2.state.active_capital == pytest.approx(28.00)
+    assert mgr_c2.state.protected_capital == pytest.approx(0.00)
+    assert mgr_c2.get_dynamic_edge_stake_usd() == pytest.approx(2.80)
+
+    # 2. C5_VolAdapt (CFG_0935): 12% low / 9% medium / 5% high, 0 Vault skim
+    mgr_c5 = CapitalManager(db_path=tmp_path / "c5.db", starting_equity_usd=20.0, sizing_mode="vol_adapt", disable_daily_shutdown=True)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="low") == pytest.approx(2.40)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="medium") == pytest.approx(1.80)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="high") == pytest.approx(1.00)
+    mgr_c5.process_settlement("c5-w1", net_pnl_usd=6.00, fee_usd=0.04, signal_type="EDGE")
+    assert mgr_c5.state.active_capital == pytest.approx(26.00)
+    assert mgr_c5.state.protected_capital == pytest.approx(0.00)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="low") == pytest.approx(3.12)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="medium") == pytest.approx(2.34)
+    assert mgr_c5.get_dynamic_edge_stake_usd(vol_regime="high") == pytest.approx(1.30)
+
+    # Dashboard /api/capital reflects live vol_regime budget for vol_adapt
+    state = DashboardState()
+    state.execution_mode = "paper2"
+    state.strategy_name = "edge"
+    state.sizing_mode = "vol_adapt"
+    state.edge_telemetry = {"vol_regime": "medium"}
+    app = create_dashboard_app(state, TradeLedger(tmp_path / "c5.db"), capital_mgr=mgr_c5)
+    cap_resp = TestClient(app).get("/api/capital").json()
+    assert cap_resp["sizing_mode"] == "vol_adapt"
+    assert cap_resp["current_initial_budget"] == pytest.approx(2.34)
+
+    # Telegram resolves Top 3 labels dynamically when .env.paper* files exist
+    root = tmp_path / "proj"
+    data_d = root / "data"
+    data_d.mkdir(parents=True)
+    (root / ".env.paper").write_text("SIZING_MODE=vault_10\n", encoding="utf-8")
+    (root / ".env.paper1").write_text("SIZING_MODE=smooth_10\n", encoding="utf-8")
+    (root / ".env.paper2").write_text("SIZING_MODE=vol_adapt\n", encoding="utf-8")
+    for dbn, sm in [("paper_ledger.db", "vault_10"), ("paper1_ledger.db", "smooth_10"), ("paper2_ledger.db", "vol_adapt")]:
+        TradeLedger(data_d / dbn)
+        CapitalManager(db_path=data_d / dbn, starting_equity_usd=20.0, sizing_mode=sm, disable_daily_shutdown=True)
+    msg = TelegramCommander(bot_token="tok", allowed_chat_id="1", data_dir=data_d).cmd_pnl(
+        now_ts=datetime.datetime(2026, 12, 12, 22, 0, 0, tzinfo=IST).timestamp()
+    )
+    assert "M13·C4" in msg and "M13·C2" in msg and "M13·C5" in msg
+
+

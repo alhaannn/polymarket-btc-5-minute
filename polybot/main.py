@@ -278,9 +278,9 @@ async def run_paper(
     v_label = getattr(config.strategy, "strategy_variant", "") or ""
     mode_label = (
         "LIVE TRADING" if is_live
-        else ("PAPER 1 (B9)" if exec_mode == "paper1"
-              else ("PAPER 2 (B11)" if exec_mode == "paper2"
-                    else (f"PAPER ({v_label})" if v_label else "PAPER MODE")))
+        else (f"{exec_mode.upper()} ({v_label})" if v_label
+              else ("PAPER 1 (B9)" if exec_mode == "paper1"
+                    else ("PAPER 2 (B11)" if exec_mode == "paper2" else "PAPER MODE")))
     )
 
     starting_equity_usd = float(os.getenv("STARTING_EQUITY_USD", "11.0"))
@@ -400,8 +400,8 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    if config.strategy.strategy_name == "edge" and sizing_mode == "vault_10":
-        init_b = capital_mgr.get_vault_stake_usd()
+    if config.strategy.strategy_name == "edge" and sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+        init_b = capital_mgr.get_dynamic_edge_stake_usd()
         rev_b = 0.0
         dash_state.stake_usd = init_b
     elif not is_live and config.strategy.strategy_name == "edge":
@@ -971,8 +971,8 @@ async def run_paper(
                     strat.strike_price_K = health.chainlink.last_price
                 edge_spot = health.chainlink.last_price or multi_orch.trackers["btc"].spot_p or 0.0
                 btc_books = clob.get_asset_side_books("btc") or clob.side_books
-                if sizing_mode == "vault_10":
-                    cur_edge_b = capital_mgr.get_vault_stake_usd()
+                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                    cur_edge_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime())
                     strat.set_dynamic_budgets(cur_edge_b, 0.0)
                     if cur_edge_b >= 1.0:
                         dash_state.stake_usd = cur_edge_b
@@ -1013,8 +1013,8 @@ async def run_paper(
                     cur_price = health.chainlink.last_price or 0.0
                     skip_live_tick = False
                     if isinstance(strat, EdgeStrategy):
-                        if sizing_mode == "vault_10":
-                            live_edge_b = capital_mgr.get_vault_stake_usd()
+                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                            live_edge_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime())
                             if live_edge_b < 1.0 or capital_mgr.state.active_capital < 1.0:
                                 skip_live_tick = True
                             else:
@@ -1159,8 +1159,8 @@ async def run_paper(
                             continue
 
                         if isinstance(strat_a, EdgeStrategy):
-                            if sizing_mode == "vault_10":
-                                init_b = capital_mgr.get_vault_stake_usd()
+                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                                init_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat_a.get_vol_regime())
                                 if init_b < 1.0 or capital_mgr.state.active_capital < 1.0:
                                     continue
                                 dash_state.stake_usd = init_b
@@ -1411,8 +1411,8 @@ async def run_paper(
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
                             if isinstance(strat, EdgeStrategy):
-                                if sizing_mode == "vault_10":
-                                    next_init_b = capital_mgr.get_vault_stake_usd()
+                                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                                    next_init_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime())
                                     dash_state.stake_usd = next_init_b
                                 else:
                                     next_init_b = float(config.strategy.stake_usd)

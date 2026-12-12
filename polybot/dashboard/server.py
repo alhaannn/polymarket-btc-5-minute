@@ -243,13 +243,19 @@ def create_dashboard_app(
         cap_dict = dict(state.capital_state)
         if capital_mgr:
             cap_dict.update(capital_mgr.state.to_dict())
-            init_b, rev_b = capital_mgr.get_trade_budgets()
-            if getattr(capital_mgr, "sizing_mode", "") != "vault_10" and getattr(state, "strategy_name", "") == "edge":
-                init_b = float(getattr(state, "stake_usd", init_b) or init_b)
+            mgr_mode = getattr(capital_mgr, "sizing_mode", getattr(state, "sizing_mode", "canonical"))
+            if mgr_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                vr = ((getattr(state, "edge_telemetry", None) or {}).get("vol_regime") or "low")
+                init_b = round(capital_mgr.get_dynamic_edge_stake_usd(vol_regime=vr), 2)
                 rev_b = 0.0
+            else:
+                init_b, rev_b = capital_mgr.get_trade_budgets()
+                if getattr(state, "strategy_name", "") == "edge":
+                    init_b = float(getattr(state, "stake_usd", init_b) or init_b)
+                    rev_b = 0.0
             cap_dict["current_initial_budget"] = init_b
             cap_dict["current_reversal_budget"] = rev_b
-            cap_dict["sizing_mode"] = getattr(capital_mgr, "sizing_mode", getattr(state, "sizing_mode", "canonical"))
+            cap_dict["sizing_mode"] = mgr_mode
         cap_dict["execution_mode"] = getattr(state, "execution_mode", "paper")
         return secure_response(JSONResponse(cap_dict))
 

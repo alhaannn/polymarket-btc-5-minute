@@ -406,7 +406,7 @@ class CapitalManager:
                 f"Invariant 4 violated: Total equity ({self.state.total_equity_cents}c) != "
                 f"Active ({self.state.active_capital_cents}c) + Protected ({self.state.protected_capital_cents}c)"
             )
-        if self.sizing_mode != "vault_10" and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
+        if self.sizing_mode not in ("vault_10", "smooth_10", "vol_adapt") and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
             violations.append("Protected capital > 0 before $44 milestone activation")
 
         if violations:
@@ -417,7 +417,7 @@ class CapitalManager:
 
     def get_vault_stake_usd(self, active_capital_usd: Optional[float] = None) -> float:
         """
-        C4_Vault Sizing:
+        C4_Vault / C2_Smooth10 Sizing:
         stake = min(active, vault_max_stake_usd ($25), max(vault_min_stake_usd ($1), round(active * 0.10, 2))).
         Returns 0.0 if active < vault_min_stake_usd.
         """
@@ -426,6 +426,33 @@ class CapitalManager:
             return 0.0
         raw = round(active * self.vault_stake_pct, 2)
         return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
+
+    def get_vol_adapt_stake_usd(
+        self,
+        vol_regime: str = "low",
+        active_capital_usd: Optional[float] = None,
+    ) -> float:
+        """
+        C5_VolAdapt Sizing:
+        Scales trade fraction by live EWMA volatility regime: 12% low, 9% medium, 5% high.
+        """
+        active = self.state.active_capital if active_capital_usd is None else float(active_capital_usd)
+        if active + 1e-9 < self.vault_min_stake_usd:
+            return 0.0
+        vr = (vol_regime or "low").lower()
+        pct = 0.12 if vr == "low" else (0.09 if vr == "medium" else 0.05)
+        raw = round(active * pct, 2)
+        return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
+
+    def get_dynamic_edge_stake_usd(
+        self,
+        vol_regime: str = "low",
+        active_capital_usd: Optional[float] = None,
+    ) -> float:
+        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), and vol_adapt (C5)."""
+        if self.sizing_mode == "vol_adapt":
+            return self.get_vol_adapt_stake_usd(vol_regime=vol_regime, active_capital_usd=active_capital_usd)
+        return self.get_vault_stake_usd(active_capital_usd=active_capital_usd)
 
     def _process_vault_settlement(
         self,
@@ -475,7 +502,7 @@ class CapitalManager:
                 next_ms_c = baseline_c + self.vault_milestone_step_cents
                 self.state.vault_next_milestone_cents = next_ms_c
 
-            if self.state.active_capital_cents >= next_ms_c:
+            if self.sizing_mode == "vault_10" and self.state.active_capital_cents >= next_ms_c:
                 gain_above_base = max(0, self.state.active_capital_cents - baseline_c)
                 skim_cents = min(gain_above_base, int(round(gain_above_base * self.vault_skim_fraction)))
                 v_act_before = self.state.active_capital_cents
@@ -561,8 +588,8 @@ class CapitalManager:
             log.warning("Trade budgets set to $0: %s", reason)
             return 0, 0
 
-        if self.sizing_mode == "vault_10":
-            return round(self.get_vault_stake_usd(), 2), 0
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+            return round(self.get_dynamic_edge_stake_usd(), 2), 0
 
         active_usd = self.state.active_capital
         from polybot.capital.sizing import DynamicTradeBudgetCalculator
@@ -624,7 +651,7 @@ class CapitalManager:
         net_pnl_cents = int(round(net_pnl_usd * 100))
         fee_cents = int(round(fee_usd * 100))
 
-        if self.sizing_mode == "vault_10":
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
             return self._process_vault_settlement(settlement_id, net_pnl_usd, net_pnl_cents, fee_cents, day_key)
 
         active_before = self.state.active_capital_cents

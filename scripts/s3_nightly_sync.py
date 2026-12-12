@@ -46,6 +46,42 @@ BOT_LEDGERS: List[Tuple[str, str]] = [
     ("LIVE", "live_ledger.db"),
 ]
 
+SLOT_ENV_MAP: Dict[str, str] = {
+    "B0 (paper)": ".env.paper",
+    "B9 (paper1)": ".env.paper1",
+    "B11 (paper2)": ".env.paper2",
+}
+
+
+def resolve_paper_slot_meta(
+    data_dir: Path,
+    default_short: str,
+    full_key: str,
+    rep: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    """Returns (compact_label_3_to_6_chars, sizing_note) from the slot's .env.paper* or capital_state."""
+    env_name = SLOT_ENV_MAP.get(full_key)
+    sizing_mode = ""
+    if env_name:
+        env_path = Path(data_dir).parent / env_name
+        if env_path.exists():
+            for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = raw.strip()
+                if s.startswith("SIZING_MODE="):
+                    sizing_mode = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                    break
+    if not sizing_mode and rep and full_key == "B0 (paper)" and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0):
+        sizing_mode = "vault_10"
+
+    if sizing_mode == "vault_10":
+        r = rep or {}
+        return "M13·C4", f"Active ${r.get('active_usd', r.get('equity_usd', 0.0)):.2f} · Vault ${r.get('vault_usd', 0.0):.2f} · Next Sweep ${r.get('vault_next_ms', 0.0):.2f}"
+    if sizing_mode == "smooth_10":
+        return "M13·C2", "C2 Smooth 10% Active ($1 Min · $25 Cap)"
+    if sizing_mode == "vol_adapt":
+        return "M13·C5", "C5 Vol-Adapt 12/9/5% ($1 Min · $25 Cap)"
+    return default_short.strip(), ""
+
 
 def load_env_file(env_path: Path) -> None:
     """Loads simple KEY=VALUE lines from an env file without overwriting existing env vars."""
@@ -255,18 +291,21 @@ def query_bot_snapshot(db_path: Path, day_start_ts: float, day_end_ts: float) ->
         except sqlite3.Error:
             reset_ts = 0.0
 
-        settled = [
-            dict(r)
-            for r in conn.execute(
-                """
-                SELECT slug, exec_ts, stake_usd, pnl_usd
-                FROM paper_trades
-                WHERE exec_ts >= ? AND status = 'SETTLED' AND pnl_usd IS NOT NULL
-                ORDER BY exec_ts ASC
-                """,
-                (reset_ts,),
-            ).fetchall()
-        ]
+        try:
+            settled = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT slug, exec_ts, stake_usd, pnl_usd
+                    FROM paper_trades
+                    WHERE exec_ts >= ? AND status = 'SETTLED' AND pnl_usd IS NOT NULL
+                    ORDER BY exec_ts ASC
+                    """,
+                    (reset_ts,),
+                ).fetchall()
+            ]
+        except sqlite3.Error:
+            settled = []
     finally:
         conn.close()
 
@@ -369,16 +408,16 @@ def format_daily_telegram_digest(
     ]
 
     table_lines = [
-        "Bot   Eq($)    Today W/L    Day     Cum",
-        "──────────────────────────────────────────",
+        "Bot     Eq($)    Today W/L    Day     Cum",
+        "─────────────────────────────────────────────",
     ]
     split_notes = []
+    data_root = Path(status_data.get("data_dir") or "data")
     for short_name, full_key in [("B0 ", "B0 (paper)"), ("B9 ", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
         rep = bot_reports.get(full_key)
         if not rep:
             continue
-        is_vault_slot = (full_key == "B0 (paper)") and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0)
-        disp_name = "M13" if is_vault_slot else short_name
+        disp_name, mode_note = resolve_paper_slot_meta(data_root, short_name, full_key, rep)
         d = rep["day"]
         c = rep["cum"]
         e = rep["early"]
@@ -387,15 +426,12 @@ def format_daily_telegram_digest(
         eq_s = f"${rep['equity_usd']:.2f}"
         dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
         cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
-        table_lines.append(f"{disp_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
-        vault_note = (
-            f"\n<code>  Active ${rep.get('active_usd', rep['equity_usd']):.2f} · Vault ${rep.get('vault_usd', 0.0):.2f} · Next Sweep ${rep.get('vault_next_ms', 0.0):.2f}</code>"
-            if is_vault_slot else ""
-        )
+        table_lines.append(f"{disp_name:<6}  {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+        extra_note = f"\n<code>  {html.escape(mode_note)}</code>" if mode_note else ""
         split_notes.append(
-            f"<b>{html.escape(disp_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
+            f"<b>{html.escape(disp_name)}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
             f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
-            f"{vault_note}"
+            f"{extra_note}"
         )
 
     lines.append("<blockquote><b>Paper Fleet Summary</b>\n<pre>" + html.escape("\n".join(table_lines)) + "</pre></blockquote>")
