@@ -43,13 +43,13 @@ log = logging.getLogger("polybot.telegram")
 
 TELEGRAM_MENU_COMMANDS = [
     {"command": "status", "description": "System, PM2 fleet, feeds & S3 health"},
-    {"command": "pnl", "description": "Today IST & cumulative B0/B9/B11 PnL"},
+    {"command": "pnl", "description": "Today IST & cumulative M13 Vault / B9 / B11 PnL"},
     {"command": "losses", "description": "Today losing trades & slippage detail"},
-    {"command": "compare", "description": "Live B0 vs R1+R2+R6 & 1C compounding"},
-    {"command": "recorder", "description": "168h recorder progress & live market feeds"},
+    {"command": "compare", "description": "Live M13/B0 vs R1+R2+R6 & 1C compounding"},
+    {"command": "recorder", "description": "Recorder status & live market feeds"},
     {"command": "s3", "description": "Multi-day S3 cloud archive & DB ledger"},
     {"command": "sync_now", "description": "Run immediate S3 upload & MD5 verification"},
-    {"command": "logs", "description": "Tail last 15 lines (recorder/paper/s3)"},
+    {"command": "logs", "description": "Tail last 15 lines (paper/m13/recorder/s3)"},
     {"command": "help", "description": "Show command directory"},
 ]
 
@@ -57,6 +57,7 @@ LOG_TARGET_MAP = {
     "recorder": ("polybot-recorder-out.log", "polybot-recorder-error.log"),
     "paper": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "b0": ("polybot-paper-out.log", "polybot-paper-error.log"),
+    "m13": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "paper1": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
     "b9": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
     "paper2": ("polybot-paper2-out.log", "polybot-paper2-error.log"),
@@ -379,6 +380,8 @@ class TelegramCommander:
             rep = query_bot_snapshot(self.data_dir / db_name, d_start, d_end)
             if not rep:
                 continue
+            is_vault_slot = (full_key == "B0 (paper)") and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0)
+            disp_name = "M13" if is_vault_slot else short_name
             d = rep["day"]
             c = rep["cum"]
             e = rep["early"]
@@ -387,17 +390,22 @@ class TelegramCommander:
             eq_s = f"${rep['equity_usd']:.2f}"
             dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
             cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
-            tbl.append(f"{short_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+            tbl.append(f"{disp_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+            vault_line = (
+                f"\n<code>  Active ${rep.get('active_usd', rep['equity_usd']):.2f} · Vault ${rep.get('vault_usd', 0.0):.2f} · Next Sweep ${rep.get('vault_next_ms', 0.0):.2f}</code>"
+                if is_vault_slot else ""
+            )
             notes.append(
-                f"<b>{html.escape(short_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
+                f"<b>{html.escape(disp_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
                 f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
+                f"{vault_line}"
             )
 
         lines = [
             f"<b>Alphora Quant</b> · <i>Day {d_num} Performance</i>",
             f"<code>{day_str} · 00:00 IST → Now · {_now_ist_str(now_ts)}</code>",
             "",
-            "<blockquote><b>Paper Fleet ($50 Reset)</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>",
+            "<blockquote><b>Paper Fleet Live Equity</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>",
         ]
         lines.extend(notes if notes else ["<i>No settled trade databases found yet.</i>"])
         return "\n".join(lines)

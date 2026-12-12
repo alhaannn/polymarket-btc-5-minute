@@ -275,10 +275,12 @@ async def run_paper(
     else:
         ledger_db_name = "paper_ledger.db"
 
+    v_label = getattr(config.strategy, "strategy_variant", "") or ""
     mode_label = (
         "LIVE TRADING" if is_live
         else ("PAPER 1 (B9)" if exec_mode == "paper1"
-              else ("PAPER 2 (B11)" if exec_mode == "paper2" else "PAPER MODE"))
+              else ("PAPER 2 (B11)" if exec_mode == "paper2"
+                    else (f"PAPER ({v_label})" if v_label else "PAPER MODE")))
     )
 
     starting_equity_usd = float(os.getenv("STARTING_EQUITY_USD", "11.0"))
@@ -286,6 +288,11 @@ async def run_paper(
         db_path=config.recorder.data_dir / ledger_db_name,
         starting_equity_usd=starting_equity_usd,
         sizing_mode=sizing_mode,
+        vault_stake_pct=config.risk.vault_stake_pct,
+        vault_min_stake_usd=config.risk.vault_min_stake_usd,
+        vault_max_stake_usd=config.risk.vault_max_stake_usd,
+        vault_milestone_step_usd=config.risk.vault_milestone_step_usd,
+        vault_skim_fraction=config.risk.vault_skim_fraction,
     )
     budget_calc = DynamicTradeBudgetCalculator(
         min_order_usd=1.0,
@@ -305,6 +312,7 @@ async def run_paper(
     dash_state.strategy_name = config.strategy.strategy_name
     dash_state.strategy_variant = getattr(config.strategy, "strategy_variant", "")
     dash_state.bot_label = getattr(config.strategy, "bot_label", "")
+    dash_state.sizing_mode = sizing_mode
     dash_state.starting_equity_usd = starting_equity_usd
     dash_state.stake_usd = float(config.strategy.stake_usd)
     dash_state.prime_hours_only = getattr(config.strategy, "prime_hours_only", True)
@@ -392,7 +400,11 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    if not is_live and config.strategy.strategy_name == "edge":
+    if config.strategy.strategy_name == "edge" and sizing_mode == "vault_10":
+        init_b = capital_mgr.get_vault_stake_usd()
+        rev_b = 0.0
+        dash_state.stake_usd = init_b
+    elif not is_live and config.strategy.strategy_name == "edge":
         init_b = float(config.strategy.stake_usd)
         rev_b = 0.0
     elif not is_live and sizing_mode == "fixed":
@@ -402,6 +414,7 @@ async def run_paper(
         init_b, rev_b = capital_mgr.get_trade_budgets(today)
     dash_cap = capital_mgr.state.to_dict()
     dash_cap.update({
+        "sizing_mode": sizing_mode,
         "current_initial_budget": init_b,
         "current_reversal_budget": rev_b,
         "spendable_active_funds": capital_mgr.state.active_capital,
@@ -480,7 +493,10 @@ async def run_paper(
         clob.track_multi_tokens({a: {"Up": f"demo-{a}-up", "Down": f"demo-{a}-down"} for a in monitored_assets})
     else:
         def handle_twap_tick(t: Dict[str, Any]) -> None:
-            dash_state.chainlink_twap = t.get("price")
+            px = t.get("price")
+            dash_state.chainlink_twap = px
+            if px is not None and px > 0:
+                health.record_twap_tick(float(px), int(t.get("timestamp_ms") or time.time() * 1000))
 
         rtds = RTDSFeed(
             ws_url=config.feeds.rtds_ws_url,
@@ -753,6 +769,8 @@ async def run_paper(
 
                 health.record_tick("chainlink", cur_btc, int(now * 1000))
                 health.record_tick("binance", cur_btc, int(now * 1000))
+                health.record_twap_tick(cur_btc, int(now * 1000))
+                dash_state.chainlink_twap = cur_btc
 
                 for a in monitored_assets:
                     tr = multi_orch.trackers[a]
@@ -953,6 +971,11 @@ async def run_paper(
                     strat.strike_price_K = health.chainlink.last_price
                 edge_spot = health.chainlink.last_price or multi_orch.trackers["btc"].spot_p or 0.0
                 btc_books = clob.get_asset_side_books("btc") or clob.side_books
+                if sizing_mode == "vault_10":
+                    cur_edge_b = capital_mgr.get_vault_stake_usd()
+                    strat.set_dynamic_budgets(cur_edge_b, 0.0)
+                    if cur_edge_b >= 1.0:
+                        dash_state.stake_usd = cur_edge_b
                 telem = strat.snapshot_telemetry(
                     edge_spot,
                     now,
@@ -988,7 +1011,18 @@ async def run_paper(
                 if is_live:
                     # STRICT LIVE TRADING: ONLY BTC!
                     cur_price = health.chainlink.last_price or 0.0
-                    if isinstance(strat, ReversalStrategy):
+                    skip_live_tick = False
+                    if isinstance(strat, EdgeStrategy):
+                        if sizing_mode == "vault_10":
+                            live_edge_b = capital_mgr.get_vault_stake_usd()
+                            if live_edge_b < 1.0 or capital_mgr.state.active_capital < 1.0:
+                                skip_live_tick = True
+                            else:
+                                strat.set_dynamic_budgets(live_edge_b, 0.0)
+                                dash_state.stake_usd = live_edge_b
+                        else:
+                            strat.set_dynamic_budgets(float(config.strategy.stake_usd), 0.0)
+                    elif isinstance(strat, ReversalStrategy):
                         if sizing_mode == "fixed":
                             strat.set_dynamic_budgets(float(config.strategy.initial_stake_usd), float(config.strategy.reversal_stake_usd))
                         else:
@@ -1003,7 +1037,7 @@ async def run_paper(
                                     rev_b = exec_rev
                             strat.set_dynamic_budgets(init_b, rev_b)
 
-                    sig = strat.on_tick(cur_price, now, clob.side_books, health)
+                    sig = None if skip_live_tick else strat.on_tick(cur_price, now, clob.side_books, health)
                     if sig:
                         if sig.action == "SELL":
                             tok_id = current_tokens.get(sig.side) if current_tokens else None
@@ -1125,9 +1159,15 @@ async def run_paper(
                             continue
 
                         if isinstance(strat_a, EdgeStrategy):
-                            if capital_mgr.state.active_capital < float(config.strategy.stake_usd):
-                                continue
-                            init_b = float(config.strategy.stake_usd)
+                            if sizing_mode == "vault_10":
+                                init_b = capital_mgr.get_vault_stake_usd()
+                                if init_b < 1.0 or capital_mgr.state.active_capital < 1.0:
+                                    continue
+                                dash_state.stake_usd = init_b
+                            else:
+                                if capital_mgr.state.active_capital < float(config.strategy.stake_usd):
+                                    continue
+                                init_b = float(config.strategy.stake_usd)
                             rev_b = 0.0
                         elif sizing_mode == "fixed":
                             init_b = initial_recovery.current_stake(
@@ -1371,7 +1411,11 @@ async def run_paper(
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
                             if isinstance(strat, EdgeStrategy):
-                                next_init_b = float(config.strategy.stake_usd)
+                                if sizing_mode == "vault_10":
+                                    next_init_b = capital_mgr.get_vault_stake_usd()
+                                    dash_state.stake_usd = next_init_b
+                                else:
+                                    next_init_b = float(config.strategy.stake_usd)
                                 next_rev_b = 0.0
                             elif sizing_mode == "fixed":
                                 next_init_b = initial_recovery.current_stake(
@@ -1382,6 +1426,7 @@ async def run_paper(
                                 next_init_b = cell.get_initial_budget()
                                 next_rev_b = cell.get_reversal_budget()
                             dash_cap.update({
+                                "sizing_mode": sizing_mode,
                                 "current_initial_budget": next_init_b,
                                 "current_reversal_budget": next_rev_b,
                                 "open_exposure": round(open_exp, 2),

@@ -186,6 +186,7 @@ class StrategyConfig:
     # Edge / TWAP Calibration & Anti-Adverse-Selection Parameters
     use_twap_model: bool = False
     prefer_binance_spot: bool = False
+    require_twap_lead: bool = False
     platt_a: float = 1.0
     platt_b: float = 0.0
     twap_window_sec: float = 60.0
@@ -263,6 +264,7 @@ class StrategyConfig:
             high_equity_initial_ratio=_get_env_val("HIGH_EQUITY_INITIAL_RATIO", 0.08, float),
             use_twap_model=_get_env_val("USE_TWAP_MODEL", False, bool),
             prefer_binance_spot=_get_env_val("PREFER_BINANCE_SPOT", False, bool),
+            require_twap_lead=_get_env_val("REQUIRE_TWAP_LEAD", False, bool),
             platt_a=_get_env_val("PLATT_A", 1.0, float),
             platt_b=_get_env_val("PLATT_B", 0.0, float),
             twap_window_sec=_get_env_val("TWAP_WINDOW_SEC", 60.0, float),
@@ -282,9 +284,14 @@ class RiskConfig:
     pause_duration_windows: int = 3
     max_open_exposure_usd: float = 100.0
     kill_switch_file: str = "STOP"
-    sizing_mode: str = "fixed"  # "fixed" or "fractional_kelly"
+    sizing_mode: str = "fixed"  # "fixed", "fractional_kelly", "vault_10"
     kelly_fraction: float = 0.25
     kelly_max_stake_usd: float = 15.0
+    vault_stake_pct: float = 0.10
+    vault_min_stake_usd: float = 1.0
+    vault_max_stake_usd: float = 25.0
+    vault_milestone_step_usd: float = 5.0
+    vault_skim_fraction: float = 0.0875  # 0.35 * 0.25 at every +$5 milestone above baseline
     disable_daily_shutdown: bool = False
     session_aligned_reset: bool = False
     prime_hours_only: bool = False
@@ -307,6 +314,11 @@ class RiskConfig:
             sizing_mode=os.getenv("SIZING_MODE", "fixed"),
             kelly_fraction=_get_env_val("KELLY_FRACTION", 0.25, float),
             kelly_max_stake_usd=_get_env_val("KELLY_MAX_STAKE_USD", 15.0, float),
+            vault_stake_pct=_get_env_val("VAULT_STAKE_PCT", 0.10, float),
+            vault_min_stake_usd=_get_env_val("VAULT_MIN_STAKE_USD", 1.0, float),
+            vault_max_stake_usd=_get_env_val("VAULT_MAX_STAKE_USD", 25.0, float),
+            vault_milestone_step_usd=_get_env_val("VAULT_MILESTONE_STEP_USD", 5.0, float),
+            vault_skim_fraction=_get_env_val("VAULT_SKIM_FRACTION", 0.0875, float),
             disable_daily_shutdown=_get_env_val("DISABLE_DAILY_SHUTDOWN", False, bool),
             session_aligned_reset=_get_env_val("SESSION_ALIGNED_RESET", False, bool),
             prime_hours_only=_get_env_val("PRIME_HOURS_ONLY", False, bool),

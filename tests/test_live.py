@@ -285,4 +285,60 @@ def test_clob_v2_order_builder_truncation_guard():
     assert taker_amt == 1_130_000, f"taker_amt {taker_amt} truncated below 1.13 shares!"
 
 
+def test_live_exact_5m_crypto_and_standard_fee_calculation(tmp_path: Path):
+    """Verify LiveExecutionEngine passes (price, shares, order_type, schedule, is_5m_crypto) accurately."""
+    from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
+
+    # 1. Exact 5-minute crypto taker fee: shares * 0.07 * p * (1 - p)
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.use_5m_crypto_fee = True
+
+    ledger_5m = TradeLedger(tmp_path / "test_fee_5m.db")
+    engine_5m = LiveExecutionEngine(cfg, clob_client=MockClobClient(), ledger=ledger_5m)
+    order_5m = Order(
+        order_id="ord-fee-5m",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.90,
+        usd_amount=2.00,
+        shares=0.0,
+        created_at_ts=1000.0,
+    )
+    res_5m = engine_5m.submit_order(order_5m)
+    assert res_5m.status == "FILLED"
+    expected_5m_fee = calculate_polymarket_5m_crypto_fee(res_5m.shares, 0.90)
+    assert abs(engine_5m.all_fills[-1].fee_usd - expected_5m_fee) < 1e-7
+    assert ledger_5m.get_recent_trades(limit=1)[0]["fee_usd"] == pytest.approx(expected_5m_fee, abs=1e-7)
+
+    # 2. Standard fallback fee when use_5m_crypto_fee=False (notional * taker_rate)
+    cfg_std = PolybotConfig()
+    cfg_std.live.is_live_requested = True
+    cfg_std.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg_std.strategy.use_5m_crypto_fee = False
+    cfg_std.strategy.taker_fee_rate = 0.001
+
+    ledger_std = TradeLedger(tmp_path / "test_fee_std.db")
+    engine_std = LiveExecutionEngine(cfg_std, clob_client=MockClobClient(), ledger=ledger_std)
+    order_std = Order(
+        order_id="ord-fee-std",
+        slug="btc-updown-5m-1000",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        price=0.80,
+        usd_amount=4.00,
+        shares=0.0,
+        created_at_ts=1000.0,
+    )
+    res_std = engine_std.submit_order(order_std)
+    assert res_std.status == "FILLED"
+    expected_std_fee = round(res_std.shares * 0.80 * 0.001, 6)
+    assert engine_std.all_fills[-1].fee_usd == pytest.approx(expected_std_fee, abs=1e-6)
+
+
+
 

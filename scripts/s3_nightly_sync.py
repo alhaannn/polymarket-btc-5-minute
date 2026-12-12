@@ -223,10 +223,21 @@ def query_bot_snapshot(db_path: Path, day_start_ts: float, day_end_ts: float) ->
     conn.row_factory = sqlite3.Row
     try:
         equity_usd: Optional[float] = None
+        active_usd: Optional[float] = None
+        vault_usd: float = 0.0
+        vault_next_ms: float = 0.0
         try:
-            cs = conn.execute("SELECT total_equity_cents, daily_shutdown_status FROM capital_state LIMIT 1").fetchone()
-            if cs and cs["total_equity_cents"] is not None:
-                equity_usd = float(cs["total_equity_cents"]) / 100.0
+            cs = conn.execute("SELECT * FROM capital_state LIMIT 1").fetchone()
+            if cs:
+                ckeys = cs.keys()
+                if "total_equity_cents" in ckeys and cs["total_equity_cents"] is not None:
+                    equity_usd = float(cs["total_equity_cents"]) / 100.0
+                if "active_capital_cents" in ckeys and cs["active_capital_cents"] is not None:
+                    active_usd = float(cs["active_capital_cents"]) / 100.0
+                if "protected_capital_cents" in ckeys and cs["protected_capital_cents"] is not None:
+                    vault_usd = float(cs["protected_capital_cents"]) / 100.0
+                if "vault_next_milestone_cents" in ckeys and cs["vault_next_milestone_cents"] is not None:
+                    vault_next_ms = float(cs["vault_next_milestone_cents"]) / 100.0
         except sqlite3.Error:
             cs = None
 
@@ -279,6 +290,9 @@ def query_bot_snapshot(db_path: Path, day_start_ts: float, day_end_ts: float) ->
 
     return {
         "equity_usd": round(equity_usd, 2),
+        "active_usd": round(active_usd if active_usd is not None else equity_usd, 2),
+        "vault_usd": round(vault_usd, 2),
+        "vault_next_ms": round(vault_next_ms, 2),
         "cum": cum_st,
         "day": day_st,
         "early": _calc_trade_stats(early_rows),
@@ -363,6 +377,8 @@ def format_daily_telegram_digest(
         rep = bot_reports.get(full_key)
         if not rep:
             continue
+        is_vault_slot = (full_key == "B0 (paper)") and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0)
+        disp_name = "M13" if is_vault_slot else short_name
         d = rep["day"]
         c = rep["cum"]
         e = rep["early"]
@@ -371,13 +387,18 @@ def format_daily_telegram_digest(
         eq_s = f"${rep['equity_usd']:.2f}"
         dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
         cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
-        table_lines.append(f"{short_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+        table_lines.append(f"{disp_name}   {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
+        vault_note = (
+            f"\n<code>  Active ${rep.get('active_usd', rep['equity_usd']):.2f} · Vault ${rep.get('vault_usd', 0.0):.2f} · Next Sweep ${rep.get('vault_next_ms', 0.0):.2f}</code>"
+            if is_vault_slot else ""
+        )
         split_notes.append(
-            f"<b>{html.escape(short_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
+            f"<b>{html.escape(disp_name.strip())}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
             f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
+            f"{vault_note}"
         )
 
-    lines.append("<blockquote><b>Paper Fleet ($50 Reset)</b>\n<pre>" + html.escape("\n".join(table_lines)) + "</pre></blockquote>")
+    lines.append("<blockquote><b>Paper Fleet Summary</b>\n<pre>" + html.escape("\n".join(table_lines)) + "</pre></blockquote>")
     lines.extend(split_notes)
 
     days_ok = sum(1 for d in status_data.get("days_history", []) if d.get("day_status") == "COMPLETE")

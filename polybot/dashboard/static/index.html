@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="static/style.css?v=3.0">
+  <link rel="stylesheet" href="static/style.css?v=4.0">
 </head>
 <body>
   <!-- Header Bar -->
@@ -213,6 +213,7 @@
         </div>
         <div class="header-right" style="display: flex; gap: 8px; align-items: center;">
           <span class="status-pill status-running" id="pill-edge-variant">EDGE STRATEGY</span>
+          <span class="status-pill status-cold" id="pill-edge-signal-src" style="display: none;">M13 BN LEAD + R7 TWAP</span>
           <span class="status-pill mode-paper" id="pill-edge-fee-mode">EXACT 5M TAKER FEE</span>
         </div>
       </div>
@@ -369,7 +370,7 @@
         </div>
       </div>
 
-      <!-- Edge Strategy 6-Gate Pipeline (Shown in Edge Mode) -->
+      <!-- Edge Strategy 6/7-Gate Pipeline (Shown in Edge Mode) -->
       <div class="edge-gates-panel" id="panel-edge-gates" style="display: none;">
         <div class="gate-chip" id="gate-window"><span class="gate-dot"></span><span>1. Window (220–285s)</span></div>
         <div class="gate-chip" id="gate-feed"><span class="gate-dot"></span><span>2. Feed &amp; Basis</span></div>
@@ -377,6 +378,7 @@
         <div class="gate-chip" id="gate-vol"><span class="gate-dot"></span><span>4. Vol &amp; Drift</span></div>
         <div class="gate-chip" id="gate-band"><span class="gate-dot"></span><span>5. Band &amp; Spread</span></div>
         <div class="gate-chip" id="gate-edge"><span class="gate-dot"></span><span>6. Net Edge + Drop Guard</span></div>
+        <div class="gate-chip" id="gate-twap-lead" style="display: none;"><span class="gate-dot"></span><span>7. R7 TWAP Lead</span></div>
       </div>
 
       <!-- Current Window Strategy Execution State -->
@@ -433,22 +435,22 @@
           <div class="metric-sublabel" id="val-cap-active-sub">Reserved Exposure: $0.00</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">Protected Reserve Capital</div>
+          <div class="metric-label" id="lbl-cap-protected">Protected Vault Capital</div>
           <div class="metric-large" id="val-cap-protected">$0.00</div>
           <div class="metric-sublabel" id="val-cap-protected-sub">Isolated from trading losses</div>
         </div>
         <div class="metric-card">
-          <div class="metric-label">Option B Reserve Status</div>
+          <div class="metric-label" id="lbl-cap-option-b">Option B Reserve Status</div>
           <div class="metric-large" id="val-cap-option-b" style="font-size: 16px; padding-top: 4px;">INACTIVE</div>
           <div class="metric-sublabel" id="val-cap-option-b-sub">50% release on next-day rollover</div>
         </div>
       </div>
 
-      <!-- Path-A Flat-Stake Capital Summary (Shown in Edge Mode) -->
+      <!-- Edge / C4 Vault Capital Summary (Shown in Edge Mode) -->
       <div class="edge-capital-panel" id="panel-edge-capital" style="display: none;">
         <div class="edge-cap-item">
-          <span class="edge-cap-lbl">SESSION SEED / STAKE</span>
-          <strong class="edge-cap-val" id="val-edge-seed-stake">$50.00 Seed &bull; $5.00 Flat (10%)</strong>
+          <span class="edge-cap-lbl" id="lbl-edge-seed-stake">SESSION SEED / STAKE</span>
+          <strong class="edge-cap-val" id="val-edge-seed-stake">$20.00 Seed &bull; $2.00 Stake (10%)</strong>
         </div>
         <div class="edge-cap-item">
           <span class="edge-cap-lbl">SESSION ROI (POST-RESET)</span>
@@ -459,8 +461,19 @@
           <strong class="edge-cap-val" id="val-edge-fees-paid">$0.000</strong>
         </div>
         <div class="edge-cap-item">
-          <span class="edge-cap-lbl">DAY-3 OOS BENCHMARK</span>
+          <span class="edge-cap-lbl" id="lbl-edge-oos-target">RESEARCH BENCHMARK</span>
           <strong class="edge-cap-val" id="val-edge-oos-target">Calibration Active</strong>
+        </div>
+      </div>
+
+      <!-- C4 Vault Milestone Progress Bar (Shown in C4 Vault Mode) -->
+      <div class="vault-milestone-strip" id="strip-vault-progress" style="display: none;">
+        <div class="vault-strip-top">
+          <span class="vault-strip-title" id="val-vault-strip-title">C4 PROFIT-RATCHET VAULT &bull; 8.75% LOCKED EVERY +$5.00 MILESTONE</span>
+          <span class="vault-strip-meta" id="val-vault-strip-meta">Active $20.00 / Next Sweep $25.00 ($5.00 away)</span>
+        </div>
+        <div class="twap-mini-track" style="height: 8px; margin-top: 6px;">
+          <div class="vault-progress-fill" id="fill-vault-progress" style="width: 0%;"></div>
         </div>
       </div>
 
@@ -718,6 +731,6 @@
     </div>
   </div>
 
-  <script src="static/app.js?v=3.0"></script>
+  <script src="static/app.js?v=4.0"></script>
 </body>
 </html>

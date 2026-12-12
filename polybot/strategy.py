@@ -289,7 +289,24 @@ class EdgeStrategy(BaseStrategy):
         self._twap_last_ts: float = 0.0
         self._cl_bn_basis: float = 0.0
         self._last_cl_price: Optional[float] = None
+        self._dynamic_stake_usd: Optional[float] = None
         self._last_telemetry: Dict[str, Any] = {}
+
+    def set_dynamic_budgets(self, initial_budget_usd: float, _reversal_budget_usd: float = 0.0) -> None:
+        """Sets per-tick dynamic stake budget (used by C4_Vault compounding) while keeping config safe."""
+        self._dynamic_stake_usd = float(initial_budget_usd) if initial_budget_usd and initial_budget_usd > 0 else None
+
+    def _active_stake_usd(self) -> float:
+        if self._dynamic_stake_usd is not None and self._dynamic_stake_usd > 0:
+            return self._dynamic_stake_usd
+        return float(self.config.stake_usd)
+
+    @staticmethod
+    def _official_twap(health: Optional[FeedHealthTracker]) -> Optional[float]:
+        if health is None or not hasattr(health, "chainlink_twap"):
+            return None
+        px = getattr(health.chainlink_twap, "last_price", None)
+        return float(px) if px is not None and px > 0 else None
 
     def get_telemetry(self) -> Dict[str, Any]:
         """Returns latest real-time EdgeStrategy diagnostic snapshot for dashboard UI."""
@@ -401,6 +418,8 @@ class EdgeStrategy(BaseStrategy):
 
         twap_w = float(getattr(self.config, "twap_window_sec", 60.0) or 60.0)
         locked_twap = (self._twap_sum / self._twap_count) if (getattr(self.config, "use_twap_model", False) and elapsed >= (300.0 - twap_w) and self._twap_count > 0) else None
+        eff_official_twap = official_twap if (official_twap and official_twap > 0) else self._official_twap(health)
+        active_stake = self._active_stake_usd()
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
         vol_spike_ratio = self.ewma_vol.get_vol_spike_ratio()
         vol_regime = "low" if vol_per_sec < 0.0001 else ("medium" if vol_per_sec < 0.0003 else "high")
@@ -436,18 +455,26 @@ class EdgeStrategy(BaseStrategy):
 
             if entry_price is not None and entry_price > 0 and m_out is not None:
                 if self.config.order_style == "taker" and getattr(self.config, "use_5m_crypto_fee", False):
-                    est_shares = self.config.stake_usd / entry_price
+                    est_shares = active_stake / entry_price
                     fee_per_share = calculate_polymarket_5m_crypto_fee(est_shares, entry_price) / est_shares
                 else:
                     rate = self.config.maker_fee_rate if self.config.order_style == "maker" else self.config.taker_fee_rate
                     fee_per_share = entry_price * rate
                 net_edge = m_out.p_calibrated - entry_price - fee_per_share
 
+            twap_err = self.filter_engine.check_twap_lead(side, eff_official_twap, self.strike_price_K)
+            twap_lead_side = (
+                ((1.0 if side == "Up" else -1.0) * (eff_official_twap - self.strike_price_K))
+                if (eff_official_twap and self.strike_price_K) else None
+            )
+
             if blocker is None and m_out is not None:
                 lead_err = self.filter_engine.check_lead_size(m_out.z_score, m_out.lead_usd)
                 drift_err = self.filter_engine.check_adverse_drift(side, window_sec=30.0)
                 if lead_err:
                     blocker = lead_err
+                elif twap_err:
+                    blocker = twap_err
                 elif vol_err:
                     blocker = vol_err
                 elif drift_err:
@@ -466,6 +493,7 @@ class EdgeStrategy(BaseStrategy):
                 "p_cal": round(m_out.p_calibrated, 4) if m_out else None,
                 "z_score": round(m_out.z_score, 2) if m_out else 0.0,
                 "lead_usd": round(m_out.lead_usd, 2) if m_out else 0.0,
+                "twap_lead_usd": round(twap_lead_side, 2) if twap_lead_side is not None else None,
                 "best_ask": round(best_ask, 4) if best_ask is not None else None,
                 "best_bid": round(best_bid, 4) if best_bid is not None else None,
                 "spread": round(spread, 4) if spread is not None else None,
@@ -480,6 +508,11 @@ class EdgeStrategy(BaseStrategy):
         twap_locked_pct = min(100.0, max(0.0, ((elapsed - (300.0 - twap_w)) / twap_w) * 100.0)) if twap_w > 0 and elapsed >= (300.0 - twap_w) else 0.0
         div_ratio, is_div = health.get_divergence() if health else (None, False)
         bn_cl_basis = (bn_spot - cl_spot) if (bn_spot and cl_spot) else (-self._cl_bn_basis if self._cl_bn_basis else None)
+        official_twap_lead_up = (eff_official_twap - self.strike_price_K) if (eff_official_twap and self.strike_price_K) else None
+        twap_lead_ok = bool(
+            (not bool(getattr(self.config, "require_twap_lead", False)))
+            or (official_twap_lead_up is not None and abs(official_twap_lead_up) > 0)
+        )
 
         self._last_telemetry = {
             "variant": getattr(self.config, "strategy_variant", "") or "EDGE",
@@ -490,15 +523,19 @@ class EdgeStrategy(BaseStrategy):
             "price_max": self.config.price_max,
             "min_edge": required_edge,
             "z_min": self.config.z_min,
-            "stake_usd": self.config.stake_usd,
+            "stake_usd": active_stake,
             "use_twap_model": bool(getattr(self.config, "use_twap_model", False)),
+            "prefer_binance_spot": bool(getattr(self.config, "prefer_binance_spot", False)),
+            "require_twap_lead": bool(getattr(self.config, "require_twap_lead", False)),
             "use_5m_crypto_fee": bool(getattr(self.config, "use_5m_crypto_fee", False)),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "platt_a": self.model.platt_a,
             "platt_b": self.model.platt_b,
             "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
             "chainlink_spot": round(cl_spot, 2) if cl_spot else None,
-            "chainlink_twap": round(official_twap, 2) if official_twap else None,
+            "chainlink_twap": round(eff_official_twap, 2) if eff_official_twap else None,
+            "official_twap_lead_usd": round(official_twap_lead_up, 2) if official_twap_lead_up is not None else None,
+            "twap_lead_ok": twap_lead_ok,
             "locked_twap": round(locked_twap, 2) if locked_twap else None,
             "twap_locked_pct": round(twap_locked_pct, 1),
             "binance_spot": round(bn_spot, 2) if bn_spot else None,
@@ -553,6 +590,8 @@ class EdgeStrategy(BaseStrategy):
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
         vol_spike_ratio = self.ewma_vol.get_vol_spike_ratio()
         required_edge = self.get_dynamic_min_edge(time_left)
+        active_stake = self._active_stake_usd()
+        official_twap = self._official_twap(health)
 
         for side in ("Up", "Down"):
             opp_side = "Down" if side == "Up" else "Up"
@@ -573,9 +612,11 @@ class EdgeStrategy(BaseStrategy):
                 lead_usd=m_output.lead_usd,
                 vol_spike_ratio=vol_spike_ratio,
                 book=book,
-                stake_usd=self.config.stake_usd,
+                stake_usd=active_stake,
                 health=health,
                 current_ts=timestamp_sec,
+                official_twap=official_twap,
+                strike_k=self.strike_price_K,
             )
 
             if not filter_res.passed or fill is None:

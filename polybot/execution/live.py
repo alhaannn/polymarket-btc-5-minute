@@ -371,7 +371,13 @@ class LiveExecutionEngine(ExecutionEngine):
                     if taking_amt > 0:
                         order.usd_amount = taking_amt
 
-            fee_usd = calculate_fee(order.usd_amount, self.fee_schedule.taker_rate)
+            fee_usd = calculate_fee(
+                order.price,
+                order.shares,
+                getattr(order, "order_type", "taker"),
+                self.fee_schedule,
+                is_5m_crypto=bool(getattr(self.config.strategy, "use_5m_crypto_fee", False)),
+            )
             now_ts = time.time()
             fill = Fill(
                 fill_id=str(uuid.uuid4())[:8],

@@ -49,6 +49,11 @@ class CapitalManager:
         high_equity_initial_ratio: Optional[float] = None,
         disable_daily_shutdown: Optional[bool] = None,
         enable_milestone_split: Optional[bool] = None,
+        vault_stake_pct: Optional[float] = None,
+        vault_min_stake_usd: Optional[float] = None,
+        vault_max_stake_usd: Optional[float] = None,
+        vault_milestone_step_usd: Optional[float] = None,
+        vault_skim_fraction: Optional[float] = None,
     ):
         self.disable_daily_shutdown = (
             disable_daily_shutdown if disable_daily_shutdown is not None
@@ -59,6 +64,22 @@ class CapitalManager:
             else not (os.getenv("DISABLE_MILESTONE_SPLIT", "false").lower() in ("true", "1", "yes"))
         )
         self.sizing_mode = sizing_mode or os.getenv("SIZING_MODE", "canonical")
+        self.vault_stake_pct = float(
+            vault_stake_pct if vault_stake_pct is not None else os.getenv("VAULT_STAKE_PCT", "0.10")
+        )
+        self.vault_min_stake_usd = float(
+            vault_min_stake_usd if vault_min_stake_usd is not None else os.getenv("VAULT_MIN_STAKE_USD", "1.0")
+        )
+        self.vault_max_stake_usd = float(
+            vault_max_stake_usd if vault_max_stake_usd is not None else os.getenv("VAULT_MAX_STAKE_USD", "25.0")
+        )
+        self.vault_milestone_step_cents = max(
+            100,
+            int(round(float(vault_milestone_step_usd if vault_milestone_step_usd is not None else os.getenv("VAULT_MILESTONE_STEP_USD", "5.0")) * 100)),
+        )
+        self.vault_skim_fraction = float(
+            vault_skim_fraction if vault_skim_fraction is not None else os.getenv("VAULT_SKIM_FRACTION", "0.0875")
+        )
         self.enable_high_equity_transition = (
             enable_high_equity_transition if enable_high_equity_transition is not None
             else (self.sizing_mode in ("dynamic", "high_equity"))
@@ -73,6 +94,11 @@ class CapitalManager:
         if self.state is None:
             self._initialize_starting_capital(starting_equity_usd)
         else:
+            if self.sizing_mode == "vault_10" and self.state.vault_next_milestone_cents <= 0:
+                base_c = int(round(starting_equity_usd * 100))
+                self.state.vault_baseline_cents = base_c
+                self.state.vault_next_milestone_cents = max(self.state.active_capital_cents, base_c) + self.vault_milestone_step_cents
+                self.ledger.save_state(self.state)
             self.verify_invariants()
 
     def reset(self, starting_equity_usd: float = 11.0) -> None:
@@ -80,6 +106,11 @@ class CapitalManager:
         from polybot.tz import ist_today_str
         self.ledger.reset_ledger(starting_equity_usd=starting_equity_usd, trading_day=ist_today_str())
         self.state = self.ledger.get_state()
+        if self.state is not None and self.sizing_mode == "vault_10":
+            cents = int(round(starting_equity_usd * 100))
+            self.state.vault_baseline_cents = cents
+            self.state.vault_next_milestone_cents = cents + self.vault_milestone_step_cents
+            self.ledger.save_state(self.state)
         log.info("[CAPITAL_RESET] CapitalManager state reset to $%.2f starting equity", starting_equity_usd)
 
     def reset_equity_preserve_history(self, starting_equity_usd: float = 20.0) -> CapitalState:
@@ -112,6 +143,8 @@ class CapitalManager:
         self.state.reconciliation_blocked = False
         self.state.last_reconciliation_diff_cents = 0
         self.state.last_reconciliation_status = "OK"
+        self.state.vault_baseline_cents = new_cents
+        self.state.vault_next_milestone_cents = new_cents + self.vault_milestone_step_cents
 
         tx = CapitalTransaction(
             tx_id=f"tx-eqrst-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
@@ -230,6 +263,8 @@ class CapitalManager:
             daily_failed_reversal_count=0,
             daily_failure_trading_day=today,
             next_day_activation_eligible=False,
+            vault_baseline_cents=cents,
+            vault_next_milestone_cents=cents + self.vault_milestone_step_cents,
             updated_at_ts=time.time(),
         )
         tx = CapitalTransaction(
@@ -371,7 +406,7 @@ class CapitalManager:
                 f"Invariant 4 violated: Total equity ({self.state.total_equity_cents}c) != "
                 f"Active ({self.state.active_capital_cents}c) + Protected ({self.state.protected_capital_cents}c)"
             )
-        if not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
+        if self.sizing_mode != "vault_10" and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
             violations.append("Protected capital > 0 before $44 milestone activation")
 
         if violations:
@@ -380,7 +415,140 @@ class CapitalManager:
 
         return True, violations
 
-    def get_trade_budgets(self, current_trading_day: Optional[str] = None) -> Tuple[int, int]:
+    def get_vault_stake_usd(self, active_capital_usd: Optional[float] = None) -> float:
+        """
+        C4_Vault Sizing:
+        stake = min(active, vault_max_stake_usd ($25), max(vault_min_stake_usd ($1), round(active * 0.10, 2))).
+        Returns 0.0 if active < vault_min_stake_usd.
+        """
+        active = self.state.active_capital if active_capital_usd is None else float(active_capital_usd)
+        if active + 1e-9 < self.vault_min_stake_usd:
+            return 0.0
+        raw = round(active * self.vault_stake_pct, 2)
+        return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
+
+    def _process_vault_settlement(
+        self,
+        settlement_id: str,
+        net_pnl_usd: float,
+        net_pnl_cents: int,
+        fee_cents: int,
+        day_key: str,
+    ) -> CapitalState:
+        """C4_Vault accounting: profits grow Active until milestone sweep locks skim_fraction into Vault."""
+        active_before = self.state.active_capital_cents
+        protected_before = self.state.protected_capital_cents
+        total_before = self.state.total_equity_cents
+        tx_list: List[CapitalTransaction] = []
+
+        if net_pnl_cents >= 0:
+            self.state.realized_profit_cents += net_pnl_cents
+            if self.state.active_shortfall_cents > 0:
+                offset = min(net_pnl_cents, self.state.active_shortfall_cents)
+                self.state.active_shortfall_cents -= offset
+                rem_profit = net_pnl_cents - offset
+            else:
+                rem_profit = net_pnl_cents
+
+            self.state.active_capital_cents += rem_profit
+            self.state.total_equity_cents = self.state.active_capital_cents + self.state.protected_capital_cents
+            tx_list.append(CapitalTransaction(
+                tx_id=f"tx-pnl-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}",
+                event_type=TransactionType.PROFIT_ALLOCATION,
+                amount_cents=net_pnl_cents,
+                active_before_cents=active_before,
+                active_after_cents=self.state.active_capital_cents,
+                protected_before_cents=protected_before,
+                protected_after_cents=self.state.protected_capital_cents,
+                total_before_cents=total_before,
+                total_after_cents=self.state.total_equity_cents,
+                fee_cents=fee_cents,
+                settlement_id=settlement_id,
+                trading_day=day_key,
+                reason=f"C4 Vault active profit +${net_pnl_usd:.2f} -> Active ${self.state.active_capital:.2f}",
+                idempotency_key=f"settle-{settlement_id}",
+            ))
+
+            baseline_c = self.state.vault_baseline_cents
+            next_ms_c = self.state.vault_next_milestone_cents
+            if next_ms_c <= 0:
+                next_ms_c = baseline_c + self.vault_milestone_step_cents
+                self.state.vault_next_milestone_cents = next_ms_c
+
+            if self.state.active_capital_cents >= next_ms_c:
+                gain_above_base = max(0, self.state.active_capital_cents - baseline_c)
+                skim_cents = min(gain_above_base, int(round(gain_above_base * self.vault_skim_fraction)))
+                v_act_before = self.state.active_capital_cents
+                v_prot_before = self.state.protected_capital_cents
+                v_tot_before = self.state.total_equity_cents
+                if skim_cents > 0:
+                    self.state.active_capital_cents -= skim_cents
+                    self.state.protected_capital_cents += skim_cents
+                    self.state.total_equity_cents = self.state.active_capital_cents + self.state.protected_capital_cents
+                self.state.vault_next_milestone_cents = self.state.active_capital_cents + self.vault_milestone_step_cents
+                if skim_cents > 0:
+                    tx_list.append(CapitalTransaction(
+                        tx_id=f"tx-vault-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}",
+                        event_type=TransactionType.VAULT_SWEEP,
+                        amount_cents=skim_cents,
+                        active_before_cents=v_act_before,
+                        active_after_cents=self.state.active_capital_cents,
+                        protected_before_cents=v_prot_before,
+                        protected_after_cents=self.state.protected_capital_cents,
+                        total_before_cents=v_tot_before,
+                        total_after_cents=self.state.total_equity_cents,
+                        fee_cents=0,
+                        settlement_id=settlement_id,
+                        trading_day=day_key,
+                        reason=(
+                            f"C4 Vault sweep (+${self.vault_milestone_step_cents / 100:.2f} milestone): "
+                            f"locked ${skim_cents / 100:.2f} into isolated Vault (next @ ${self.state.vault_next_milestone_cents / 100:.2f})"
+                        ),
+                        idempotency_key=f"vault-sweep-{settlement_id}",
+                    ))
+                    log.info(
+                        "[C4_VAULT_SWEEP] Locked $%.2f into Vault | Active=$%.2f Vault=$%.2f NextMs=$%.2f",
+                        skim_cents / 100.0, self.state.active_capital, self.state.protected_capital,
+                        self.state.vault_next_milestone_cents / 100.0,
+                    )
+        else:
+            self.state.realized_loss_cents += abs(net_pnl_cents)
+            new_active = active_before + net_pnl_cents
+            if new_active < 0:
+                self.state.active_shortfall_cents += abs(new_active)
+                self.state.active_capital_cents = 0
+            else:
+                self.state.active_capital_cents = new_active
+            self.state.total_equity_cents = self.state.active_capital_cents + self.state.protected_capital_cents
+            tx_list.append(CapitalTransaction(
+                tx_id=f"tx-loss-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}",
+                event_type=TransactionType.LOSS_DEDUCTION,
+                amount_cents=net_pnl_cents,
+                active_before_cents=active_before,
+                active_after_cents=self.state.active_capital_cents,
+                protected_before_cents=protected_before,
+                protected_after_cents=self.state.protected_capital_cents,
+                total_before_cents=total_before,
+                total_after_cents=self.state.total_equity_cents,
+                fee_cents=fee_cents,
+                settlement_id=settlement_id,
+                trading_day=day_key,
+                reason=f"C4 Vault active-only loss -${abs(net_pnl_usd):.2f} (Vault ${self.state.protected_capital:.2f} untouched)",
+                idempotency_key=f"settle-{settlement_id}",
+            ))
+
+        self.state.last_processed_settlement_id = settlement_id
+        self.verify_invariants()
+        settlement_record = {
+            "settlement_id": settlement_id,
+            "net_pnl_cents": net_pnl_cents,
+            "fee_cents": fee_cents,
+        }
+        for tx in tx_list:
+            self.ledger.save_state_and_transaction(self.state, tx, processed_settlement=settlement_record)
+        return self.state
+
+    def get_trade_budgets(self, current_trading_day: Optional[str] = None) -> Tuple[int | float, int]:
         """
         Calculates whole-dollar order budgets based on current active capital:
         - Initial budget = round(Active / 11)
@@ -392,6 +560,9 @@ class CapitalManager:
         if blocked:
             log.warning("Trade budgets set to $0: %s", reason)
             return 0, 0
+
+        if self.sizing_mode == "vault_10":
+            return round(self.get_vault_stake_usd(), 2), 0
 
         active_usd = self.state.active_capital
         from polybot.capital.sizing import DynamicTradeBudgetCalculator
@@ -452,6 +623,9 @@ class CapitalManager:
         self.check_day_rollover(day_key)
         net_pnl_cents = int(round(net_pnl_usd * 100))
         fee_cents = int(round(fee_usd * 100))
+
+        if self.sizing_mode == "vault_10":
+            return self._process_vault_settlement(settlement_id, net_pnl_usd, net_pnl_cents, fee_cents, day_key)
 
         active_before = self.state.active_capital_cents
         protected_before = self.state.protected_capital_cents

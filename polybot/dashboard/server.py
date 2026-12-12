@@ -244,8 +244,12 @@ def create_dashboard_app(
         if capital_mgr:
             cap_dict.update(capital_mgr.state.to_dict())
             init_b, rev_b = capital_mgr.get_trade_budgets()
+            if getattr(capital_mgr, "sizing_mode", "") != "vault_10" and getattr(state, "strategy_name", "") == "edge":
+                init_b = float(getattr(state, "stake_usd", init_b) or init_b)
+                rev_b = 0.0
             cap_dict["current_initial_budget"] = init_b
             cap_dict["current_reversal_budget"] = rev_b
+            cap_dict["sizing_mode"] = getattr(capital_mgr, "sizing_mode", getattr(state, "sizing_mode", "canonical"))
         cap_dict["execution_mode"] = getattr(state, "execution_mode", "paper")
         return secure_response(JSONResponse(cap_dict))
 

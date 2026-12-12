@@ -62,6 +62,8 @@ class CapitalLedger:
                     last_reconciliation_status TEXT NOT NULL DEFAULT 'OK',
                     last_reconciliation_diff_cents INTEGER NOT NULL DEFAULT 0,
                     reconciliation_blocked INTEGER NOT NULL DEFAULT 0,
+                    vault_baseline_cents INTEGER NOT NULL DEFAULT 0,
+                    vault_next_milestone_cents INTEGER NOT NULL DEFAULT 0,
                     capital_ledger_version INTEGER NOT NULL DEFAULT 1,
                     updated_at_ts REAL NOT NULL
                 )
@@ -87,6 +89,10 @@ class CapitalLedger:
                 conn.execute("ALTER TABLE capital_state ADD COLUMN last_reconciliation_diff_cents INTEGER NOT NULL DEFAULT 0")
             if "reconciliation_blocked" not in cols:
                 conn.execute("ALTER TABLE capital_state ADD COLUMN reconciliation_blocked INTEGER NOT NULL DEFAULT 0")
+            if "vault_baseline_cents" not in cols:
+                conn.execute("ALTER TABLE capital_state ADD COLUMN vault_baseline_cents INTEGER NOT NULL DEFAULT 0")
+            if "vault_next_milestone_cents" not in cols:
+                conn.execute("ALTER TABLE capital_state ADD COLUMN vault_next_milestone_cents INTEGER NOT NULL DEFAULT 0")
 
             # 2. Immutable transaction history table
             conn.execute("""
@@ -182,6 +188,8 @@ class CapitalLedger:
                 last_reconciliation_status=row["last_reconciliation_status"] if "last_reconciliation_status" in row_keys else "OK",
                 last_reconciliation_diff_cents=row["last_reconciliation_diff_cents"] if "last_reconciliation_diff_cents" in row_keys else 0,
                 reconciliation_blocked=bool(row["reconciliation_blocked"]) if "reconciliation_blocked" in row_keys else False,
+                vault_baseline_cents=row["vault_baseline_cents"] if "vault_baseline_cents" in row_keys else 0,
+                vault_next_milestone_cents=row["vault_next_milestone_cents"] if "vault_next_milestone_cents" in row_keys else 0,
                 capital_ledger_version=row["capital_ledger_version"],
                 updated_at_ts=row["updated_at_ts"],
             )
@@ -212,9 +220,10 @@ class CapitalLedger:
                     last_activation_trading_day, last_processed_settlement_id,
                     last_reconciliation_ts, last_reconciliation_status,
                     last_reconciliation_diff_cents, reconciliation_blocked,
+                    vault_baseline_cents, vault_next_milestone_cents,
                     capital_ledger_version, updated_at_ts
                 ) VALUES (
-                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
             """, (
                 state.total_equity_cents,
@@ -239,6 +248,8 @@ class CapitalLedger:
                 state.last_reconciliation_status,
                 state.last_reconciliation_diff_cents,
                 1 if state.reconciliation_blocked else 0,
+                state.vault_baseline_cents,
+                state.vault_next_milestone_cents,
                 state.capital_ledger_version,
                 state.updated_at_ts,
             ))
@@ -327,9 +338,10 @@ class CapitalLedger:
                     last_activation_trading_day, last_processed_settlement_id,
                     last_reconciliation_ts, last_reconciliation_status,
                     last_reconciliation_diff_cents, reconciliation_blocked,
+                    vault_baseline_cents, vault_next_milestone_cents,
                     capital_ledger_version, updated_at_ts
                 ) VALUES (
-                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
             """, (
                 state.total_equity_cents,
@@ -354,6 +366,8 @@ class CapitalLedger:
                 state.last_reconciliation_status,
                 state.last_reconciliation_diff_cents,
                 1 if state.reconciliation_blocked else 0,
+                state.vault_baseline_cents,
+                state.vault_next_milestone_cents,
                 state.capital_ledger_version,
                 state.updated_at_ts,
             ))
@@ -506,11 +520,12 @@ class CapitalLedger:
                     last_activation_trading_day, last_processed_settlement_id,
                     last_reconciliation_ts, last_reconciliation_status,
                     last_reconciliation_diff_cents, reconciliation_blocked,
+                    vault_baseline_cents, vault_next_milestone_cents,
                     capital_ledger_version, updated_at_ts
                 ) VALUES (
-                    1, ?, ?, 0, 0, 0, 0, 0, 0, '', '', 0, 0, ?, 0, NULL, NULL, NULL, NULL, 0.0, 'OK', 0, 0, 1, ?
+                    1, ?, ?, 0, 0, 0, 0, 0, 0, '', '', 0, 0, ?, 0, NULL, NULL, NULL, NULL, 0.0, 'OK', 0, 0, ?, ?, 1, ?
                 )
-            """, (cents, cents, day, now))
+            """, (cents, cents, day, cents, cents + 500, now))
 
             tx_id = f"tx-init-{int(now * 1000)}"
             conn.execute("""

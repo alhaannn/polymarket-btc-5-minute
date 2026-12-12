@@ -42,7 +42,21 @@ class FeedHealthTracker:
         self.max_divergence_pct = max_divergence_pct
 
         self.chainlink = FeedState()
+        self.chainlink_twap = FeedState()
         self.binance = FeedState()
+
+    def record_twap_tick(
+        self,
+        price: float,
+        timestamp_ms: int,
+        now_ts: Optional[float] = None,
+    ) -> None:
+        """Record an incoming official Chainlink 60s TWAP tick."""
+        now = float(now_ts) if now_ts is not None else time.time()
+        self.chainlink_twap.last_price = price
+        self.chainlink_twap.last_tick_ts_ms = timestamp_ms
+        self.chainlink_twap.last_received_local_ts = now
+        self.chainlink_twap.tick_count += 1
 
     def record_tick(
         self,

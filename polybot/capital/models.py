@@ -13,6 +13,7 @@ class TransactionType(str, Enum):
     INITIAL_CAPITAL = "INITIAL_CAPITAL"
     PRE_MILESTONE_PNL = "PRE_MILESTONE_PNL"
     MILESTONE_44_ACTIVATION = "MILESTONE_44_ACTIVATION"
+    VAULT_SWEEP = "VAULT_SWEEP"
     PROFIT_ALLOCATION = "PROFIT_ALLOCATION"
     LOSS_DEDUCTION = "LOSS_DEDUCTION"
     SHORTFALL_RECOVERY = "SHORTFALL_RECOVERY"
@@ -54,6 +55,8 @@ class CapitalState:
     last_reconciliation_status: str = "OK"
     last_reconciliation_diff_cents: int = 0
     reconciliation_blocked: bool = False
+    vault_baseline_cents: int = 0
+    vault_next_milestone_cents: int = 0
     capital_ledger_version: int = 1
     updated_at_ts: float = 0.0
 
@@ -109,6 +112,10 @@ class CapitalState:
             "last_reconciliation_status": self.last_reconciliation_status,
             "last_reconciliation_diff_cents": self.last_reconciliation_diff_cents,
             "reconciliation_blocked": self.reconciliation_blocked,
+            "vault_baseline_cents": self.vault_baseline_cents,
+            "vault_next_milestone_cents": self.vault_next_milestone_cents,
+            "vault_baseline_usd": round(self.vault_baseline_cents / 100.0, 2),
+            "vault_next_milestone_usd": round(self.vault_next_milestone_cents / 100.0, 2),
             "capital_ledger_version": self.capital_ledger_version,
             "updated_at_ts": self.updated_at_ts,
         }

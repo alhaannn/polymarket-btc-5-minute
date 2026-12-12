@@ -83,6 +83,23 @@ class FilterEngine:
             return f"Vol spike: short/long ratio {vol_spike_ratio:.2f} > {self.config.vol_spike_ratio_max:.2f}"
         return None
 
+    def check_twap_lead(
+        self,
+        side: str,
+        official_twap: Optional[float],
+        strike_k: Optional[float],
+    ) -> Optional[str]:
+        """R7_TwapLead: requires official Chainlink 60s TWAP to lead strike K on trade side."""
+        if not bool(getattr(self.config, "require_twap_lead", False)):
+            return None
+        if official_twap is None or official_twap <= 0 or strike_k is None or strike_k <= 0:
+            return "Awaiting Chainlink 60s TWAP"
+        sgn = 1.0 if side == "Up" else -1.0
+        tw_lead = sgn * (official_twap - strike_k)
+        if tw_lead <= 0.0:
+            return f"R7 TWAP lead {tw_lead:+.2f} <= $0.00"
+        return None
+
     def check_order_book(
         self,
         book: Optional[TokenOrderBook],
@@ -139,6 +156,8 @@ class FilterEngine:
         stake_usd: float,
         health: Optional[FeedHealthTracker],
         current_ts: Optional[float] = None,
+        official_twap: Optional[float] = None,
+        strike_k: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
@@ -148,22 +167,30 @@ class FilterEngine:
         if f_lead:
             res.add_failure(f_lead)
 
-        # 2. Adverse drift
+        # 2. R7 Official TWAP Lead alignment (when enabled)
+        twap_val = official_twap
+        if twap_val is None and health is not None and hasattr(health, "chainlink_twap"):
+            twap_val = getattr(health.chainlink_twap, "last_price", None)
+        f_twap = self.check_twap_lead(side, twap_val, strike_k)
+        if f_twap:
+            res.add_failure(f_twap)
+
+        # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)
         if f_drift:
             res.add_failure(f_drift)
 
-        # 3. Volatility spike
+        # 4. Volatility spike
         f_vol = self.check_vol_spike(vol_spike_ratio)
         if f_vol:
             res.add_failure(f_vol)
 
-        # 4. Feed health
+        # 5. Feed health
         f_feed = self.check_feed_health(health, current_ts=current_ts)
         if f_feed:
             res.add_failure(f_feed)
 
-        # 5. Order book liquidity & depth
+        # 6. Order book liquidity & depth
         f_book, fill = self.check_order_book(book, stake_usd, current_ts=current_ts)
         if f_book:
             res.add_failure(f_book)

@@ -21,6 +21,7 @@ class DashboardState:
         self.strategy_name: str = "reversal"
         self.strategy_variant: str = ""
         self.bot_label: str = ""
+        self.sizing_mode: str = "canonical"
         self.starting_equity_usd: float = 11.0
         self.stake_usd: float = 5.0
 
@@ -214,6 +215,7 @@ class DashboardState:
             "strategy_name": self.strategy_name,
             "strategy_variant": self.strategy_variant,
             "bot_label": self.bot_label,
+            "sizing_mode": self.sizing_mode,
             "starting_equity_usd": self.starting_equity_usd,
             "stake_usd": self.stake_usd,
             "chainlink_spot": self.chainlink_spot,
