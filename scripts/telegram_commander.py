@@ -130,20 +130,12 @@ def _get_pm2_processes() -> List[Dict[str, Any]]:
         return []
 
 
-def fetch_recorder_snapshot(
-    base_url: Optional[str] = None,
-    username: Optional[str] = None,
-    password: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """Fetches live recorder snapshot JSON from local :8084 endpoint (authenticating once if required)."""
-    url_base = (base_url or os.getenv("RECORDER_DASH_URL", "http://127.0.0.1:8084")).rstrip("/")
-    user = username if username is not None else os.getenv("RECORDER_DASH_USER", "")
-    pwd = password if password is not None else os.getenv("RECORDER_DASH_PASS", "")
+def _fetch_auth_json(url_base: str, endpoint: str, user: str, pwd: str) -> Optional[Dict[str, Any]]:
     cj = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
     try:
         try:
-            with opener.open(f"{url_base}/api/recorder/state", timeout=5) as r:
+            with opener.open(f"{url_base}{endpoint}", timeout=5) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code == 401 and user and pwd:
@@ -155,11 +147,35 @@ def fetch_recorder_snapshot(
                 )
                 with opener.open(login_req, timeout=5):
                     pass
-                with opener.open(f"{url_base}/api/recorder/state", timeout=5) as r2:
+                with opener.open(f"{url_base}{endpoint}", timeout=5) as r2:
                     return json.loads(r2.read().decode("utf-8"))
     except Exception:
         return None
     return None
+
+
+def fetch_recorder_snapshot(
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetches live recorder snapshot JSON from local :8084 endpoint (authenticating once if required)."""
+    url_base = (base_url or os.getenv("RECORDER_DASH_URL", "http://127.0.0.1:8084")).rstrip("/")
+    user = username if username is not None else os.getenv("RECORDER_DASH_USER", "")
+    pwd = password if password is not None else os.getenv("RECORDER_DASH_PASS", "")
+    return _fetch_auth_json(url_base, "/api/recorder/state", user, pwd)
+
+
+def fetch_paper_state_snapshot(
+    base_url: Optional[str] = None,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetches live paper trading state from local :8081 endpoint as feed fallback when recorder is stopped."""
+    url_base = (base_url or os.getenv("PAPER_DASH_URL", "http://127.0.0.1:8081")).rstrip("/")
+    user = username if username is not None else os.getenv("PAPER_DASH_USER", os.getenv("RECORDER_DASH_USER", ""))
+    pwd = password if password is not None else os.getenv("PAPER_DASH_PASS", os.getenv("RECORDER_DASH_PASS", ""))
+    return _fetch_auth_json(url_base, "/api/state", user, pwd)
 
 
 def _read_s3_status(status_file: Path) -> Optional[Dict[str, Any]]:
@@ -247,6 +263,7 @@ class TelegramCommander:
         s3_log_file: Path = Path("/home/ubuntu/s3_sync.log"),
         pm2_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None,
         recorder_provider: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+        paper_provider: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         sync_runner: Optional[Callable[..., Dict[str, Any]]] = None,
         telegram_sender: Optional[Callable[[str, str, str], Tuple[bool, str]]] = None,
     ):
@@ -263,6 +280,7 @@ class TelegramCommander:
 
         self._get_pm2 = pm2_provider or _get_pm2_processes
         self._get_rec = recorder_provider or fetch_recorder_snapshot
+        self._get_paper = paper_provider or fetch_paper_state_snapshot
         self._run_sync = sync_runner or run_sync
         self._tg_send = telegram_sender or send_telegram_html
         self._flow_cache: Dict[int, float] = {}
@@ -336,9 +354,26 @@ class TelegramCommander:
         s3_st = (s3 or {}).get("overall_status", "NOT_RUN")
         s3_dot = "🟢" if s3_st == "VERIFIED" else ("🟡" if s3_st == "NOT_RUN" else "🔴")
 
-        feed_ok = (rec or {}).get("feeds", {}).get("overall_healthy")
-        feed_txt = "LIVE" if feed_ok else ((rec or {}).get("feeds", {}).get("health_reason") or "UNAVAILABLE")
-        feed_dot = "🟢" if feed_ok else "🟡"
+        if rec and "feeds" in rec:
+            feed_ok = bool(rec.get("feeds", {}).get("overall_healthy"))
+            feed_txt = "LIVE (Recorder)" if feed_ok else (rec.get("feeds", {}).get("health_reason") or "DEGRADED")
+            feed_dot = "🟢" if feed_ok else "🟡"
+        else:
+            paper = self._get_paper()
+            if paper:
+                telem = paper.get("edge_telemetry") or {}
+                feed_ok = (paper.get("feed_status") == "CONNECTED") and bool(telem.get("feed_healthy", True))
+                stale = paper.get("staleness_sec")
+                stale_s = f"{float(stale):.1f}s" if isinstance(stale, (int, float)) and float(stale) < 100 else "--"
+                feed_txt = (
+                    f"LIVE (Paper · CL+TWAP+BN · {stale_s})"
+                    if feed_ok
+                    else f"{paper.get('feed_status', 'UNAVAILABLE')} ({telem.get('feed_reason', 'stale')})"
+                )
+                feed_dot = "🟢" if feed_ok else "🟡"
+            else:
+                feed_txt = "UNAVAILABLE"
+                feed_dot = "🟡"
 
         lines = [
             "<b>Alphora Quant</b> · <i>System Status</i>",

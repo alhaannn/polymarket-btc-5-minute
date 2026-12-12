@@ -139,3 +139,23 @@ def test_all_apple_html_commands(tmp_path):
     assert "VERIFIED" in sync_msg and len(sent) == 1
     logs_msg = cmd.handle_text("1203757271", "/logs recorder")
     assert "line2 &lt;ok&gt;" in logs_msg
+
+
+def test_status_falls_back_to_paper_feeds_when_recorder_stopped(tmp_path):
+    cmd = TelegramCommander(
+        bot_token="tok",
+        allowed_chat_id="1203757271",
+        data_dir=tmp_path,
+        pm2_provider=lambda: [{"name": "polybot-paper", "status": "ONLINE", "uptime": "6h", "mem_mb": 72.0, "cpu": 0.0, "restarts": 0}],
+        recorder_provider=lambda: None,
+        paper_provider=lambda: {
+            "feed_status": "CONNECTED",
+            "staleness_sec": 0.25,
+            "edge_telemetry": {"feed_healthy": True, "feed_reason": "OK"},
+        },
+    )
+    st_msg = cmd.handle_text("1203757271", "/status")
+    assert "🟢 Feeds" in st_msg
+    assert "LIVE (Paper" in st_msg
+    assert "UNAVAILABLE" not in st_msg
+
