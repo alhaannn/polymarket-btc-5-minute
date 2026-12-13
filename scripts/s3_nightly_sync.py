@@ -33,8 +33,19 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 try:
     import fcntl
-except ImportError:  # Windows local test environment
+except ImportError:  # pragma: no cover - Windows local test fallback
     fcntl = None  # type: ignore[assignment]
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from polybot.s3_billing import (  # noqa: E402
+    DEFAULT_AWS_REGION,
+    DEFAULT_S3_BUCKET,
+    estimate_s3_monthly_bill,
+    summarize_s3_objects,
+)
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 log = logging.getLogger("polybot.s3_sync")
@@ -445,10 +456,15 @@ def format_daily_telegram_digest(
         else "Held (Keep all through Day 7)"
     )
 
+    s3_bill = status_data.get("s3_bill_estimate") or {}
+    est_curr_usd = float(s3_bill.get("current_monthly_usd", 0.0) or 0.0)
+    est_proj_usd = float(s3_bill.get("projected_30d_monthly_usd", est_curr_usd) or est_curr_usd)
+    s3_obj_count = int(status_data.get("s3_total_objects", status_data.get("verified_total_count", 0)) or 0)
     lines.extend([
         "",
         f"<blockquote>{status_dot} <b>S3 Archive · {html.escape(str(status_data.get('overall_status')))}</b>\n"
-        f"New <code>+{status_data.get('uploaded_new_count', 0)}</code>  ·  Verified <code>{status_data.get('verified_total_count', 0)}</code>  ·  Size <code>{status_data.get('s3_total_gb', 0):.2f} GB</code>\n"
+        f"New <code>+{status_data.get('uploaded_new_count', 0)}</code>  ·  Verified <code>{status_data.get('verified_total_count', 0)}</code>  ·  Total S3 <code>{status_data.get('s3_total_gb', 0):.2f} GB</code> ({s3_obj_count} objs)\n"
+        f"Est. Bill <code>${est_curr_usd:.2f}/mo</code> (30d proj <code>${est_proj_usd:.2f}/mo</code>)\n"
         f"Failed <code>{status_data.get('failed_count', 0)}</code>  ·  Corrupt <code>{status_data.get('corrupt_count', 0)}</code>  ·  DBs <code>{status_data.get('db_ok_count', 0)}/{status_data.get('db_total_count', 0)} ok</code>\n"
         f"Days <code>{days_total} ({days_ok} complete)</code>  ·  EC2 Free <code>{status_data.get('ec2_free_gb', 0):.2f} GB</code>\n"
         f"Prune <code>{prune_txt}</code></blockquote>",
@@ -728,8 +744,24 @@ def run_sync(
     else:
         overall_status = "VERIFIED"
 
-    total_raw_bytes = sum(sz for k, (sz, _) in s3_raw_index.items() if k.endswith(".tar.gz"))
+    s3_research_index = list_s3_prefix(client, bucket, "research/")
+    s3_status_index = list_s3_prefix(client, bucket, "status/")
+    s3_all_index = {
+        **s3_research_index,
+        **s3_status_index,
+        **s3_db_index,
+        **s3_raw_index,
+    }
+    s3_summary = summarize_s3_objects(s3_all_index)
+    raw_bytes_total = int(s3_summary["prefixes"]["raw"]["bytes"])
     verified_total_count = sum(1 for k in s3_raw_index.keys() if k.endswith(".tar.gz"))
+    s3_bill_estimate = estimate_s3_monthly_bill(
+        total_bytes=int(s3_summary["s3_total_bytes"]),
+        total_objects=int(s3_summary["s3_total_objects"]),
+        raw_bytes=raw_bytes_total,
+        days_observed=len(days_history),
+        region=region,
+    )
     disk_usage = shutil.disk_usage(str(data_dir if data_dir.exists() else Path(".")))
     ec2_free_gb = round(disk_usage.free / (1024 ** 3), 2)
 
@@ -748,7 +780,15 @@ def run_sync(
         "db_ok_count": db_ok_count,
         "db_total_count": db_total_count,
         "db_error_count": len(db_errors),
-        "s3_total_gb": round(total_raw_bytes / (1024 ** 3), 3),
+        "s3_total_bytes": int(s3_summary["s3_total_bytes"]),
+        "s3_total_gb": float(s3_summary["s3_total_gb"]),
+        "s3_raw_gb": float(s3_summary["s3_raw_gb"]),
+        "s3_dbs_mb": float(s3_summary["s3_dbs_mb"]),
+        "s3_research_mb": float(s3_summary["s3_research_mb"]),
+        "s3_status_mb": float(s3_summary["s3_status_mb"]),
+        "s3_total_objects": int(s3_summary["s3_total_objects"]),
+        "s3_prefixes": s3_summary["prefixes"],
+        "s3_bill_estimate": s3_bill_estimate,
         "ec2_free_gb": ec2_free_gb,
         "prune_enabled": prune_enabled,
         "prune_hours": prune_hours,

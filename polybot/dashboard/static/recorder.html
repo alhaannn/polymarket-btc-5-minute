@@ -50,16 +50,16 @@
       <div class="rec-hero-grid">
         <div class="rec-hero-box">
           <div class="rec-hero-head">
-            <span class="rec-label">7-Day Capture Mission</span>
-            <span class="mono-val" id="rec-mission-pct">--%</span>
+            <span class="rec-label" id="rec-mission-label">24/7 Continuous Capture</span>
+            <span class="mono-val" id="rec-mission-pct">CONTINUOUS</span>
           </div>
           <div class="rec-progress-track">
-            <div class="rec-progress-fill rec-fill-blue" id="rec-mission-bar" style="width: 0%;"></div>
+            <div class="rec-progress-fill rec-fill-blue" id="rec-mission-bar" style="width: 100%;"></div>
           </div>
           <div class="rec-hero-meta">
             <span>Elapsed: <strong class="mono-val" id="rec-elapsed">--</strong></span>
             <span>Remaining: <strong class="mono-val" id="rec-remaining">--</strong></span>
-            <span>ETA Auto-Stop: <strong class="mono-val" id="rec-eta">--</strong></span>
+            <span>Mode / Stop: <strong class="mono-val" id="rec-eta">--</strong></span>
           </div>
         </div>
 
@@ -188,6 +188,7 @@
         <div class="rec-header-badges">
           <span class="badge-chip mono-val" id="rec-s3-bucket">s3://alphora-polymarket-btc-archive</span>
           <span class="badge-chip mono-val" id="rec-s3-integrity-chip">NOT RUN</span>
+          <button class="btn btn-outline-auth rec-s3-refresh-btn" id="btn-s3-refresh" onclick="refreshS3Live()">↻ Refresh S3</button>
         </div>
       </div>
       <div class="rec-s3-kpi-grid">
@@ -207,14 +208,19 @@
           <div class="rec-kpi-sub" id="rec-s3-dbs">DBs: --/-- ok</div>
         </div>
         <div class="rec-kpi">
-          <div class="rec-kpi-label">S3 Total Size</div>
+          <div class="rec-kpi-label">S3 Total Space</div>
           <div class="rec-kpi-val mono-val" id="rec-s3-size">-- GB</div>
-          <div class="rec-kpi-sub" id="rec-s3-region">Region: eu-west-1</div>
+          <div class="rec-kpi-sub" id="rec-s3-region">Raw: -- GB &bull; -- objs</div>
+        </div>
+        <div class="rec-kpi">
+          <div class="rec-kpi-label">Est. S3 Monthly Bill</div>
+          <div class="rec-kpi-val mono-val" id="rec-s3-bill">$--/mo</div>
+          <div class="rec-kpi-sub" id="rec-s3-bill-sub">30d proj: $--/mo &bull; eu-west-1</div>
         </div>
         <div class="rec-kpi">
           <div class="rec-kpi-label">Last Verified Sync</div>
           <div class="rec-kpi-val mono-val rec-kpi-val-sm" id="rec-s3-lastrun">--</div>
-          <div class="rec-kpi-sub" id="rec-s3-prune">Prune: HELD (Day 7)</div>
+          <div class="rec-kpi-sub" id="rec-s3-prune">Prune: AUTO &gt;48h</div>
         </div>
       </div>
       <div class="table-wrap rec-s3-table-wrap">

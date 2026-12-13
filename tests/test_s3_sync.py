@@ -206,3 +206,114 @@ def test_recorder_snapshot_includes_s3_backup(tmp_path):
     assert snap["s3_backup"]["overall_status"] == "VERIFIED"
     assert snap["s3_backup"]["days_recorded"] == 4
     assert "verified_cache" not in snap["s3_backup"]
+    assert "s3_bill_estimate" in snap["s3_backup"]
+
+
+def test_s3_billing_full_bucket_summary_and_cost():
+    from polybot.s3_billing import estimate_s3_monthly_bill, scan_s3_bucket_usage, summarize_s3_objects
+
+    gb = 1024 ** 3
+    mb = 1024 ** 2
+    sample = {
+        "raw/w1.tar.gz": (4 * gb, "etag1"),
+        "dbs/2026-12-13/paper.db": (20 * mb, "etag2"),
+        "research/runs/r1/experiments.jsonl": (128 * mb, "etag3"),
+        "status/latest_sync.json": (4096, "etag4"),
+    }
+    summary = summarize_s3_objects(sample)
+    assert summary["s3_total_objects"] == 4
+    assert summary["s3_raw_gb"] == 4.0
+    assert summary["s3_dbs_mb"] == 20.0
+    assert summary["s3_research_mb"] == 128.0
+    assert summary["s3_total_gb"] > 4.14
+
+    bill = estimate_s3_monthly_bill(
+        total_bytes=summary["s3_total_bytes"],
+        total_objects=summary["s3_total_objects"],
+        raw_bytes=summary["prefixes"]["raw"]["bytes"],
+        days_observed=4,
+        region="eu-west-1",
+    )
+    assert bill["region"] == "eu-west-1"
+    assert bill["storage_rate_per_gb_usd"] == 0.023
+    assert bill["daily_growth_gb"] == 1.0
+    assert bill["current_monthly_usd"] > 0.10
+    assert bill["projected_30d_monthly_usd"] > bill["current_monthly_usd"]
+
+    class _Paginator:
+        def paginate(self, Bucket, Prefix=""):
+            contents = [
+                {"Key": k, "Size": sz, "ETag": f'"{etag}"'}
+                for k, (sz, etag) in sample.items()
+                if k.startswith(Prefix)
+            ]
+            return [{"Contents": contents}]
+
+    class _Client:
+        def get_paginator(self, name):
+            assert name == "list_objects_v2"
+            return _Paginator()
+
+    live = scan_s3_bucket_usage(bucket="test-bkt", region="eu-west-1", s3_client=_Client(), days_observed=4)
+    assert live["s3_total_objects"] == 4
+    assert live["s3_research_mb"] == 128.0
+    assert live["s3_bill_estimate"]["current_monthly_usd"] == bill["current_monthly_usd"]
+
+
+def test_run_sync_emits_full_bucket_totals_and_bill(tmp_path):
+    import hashlib
+
+    data_dir = tmp_path / "data"
+    raw_dir = data_dir / "raw"
+    raw_dir.mkdir(parents=True)
+    status_file = data_dir / "s3_sync_status.json"
+
+    now_ts = datetime.datetime(2026, 12, 13, 19, 30, 0, tzinfo=IST).timestamp()
+    w_ts = int(now_ts - 600)
+    archive = raw_dir / f"{w_ts}.tar.gz"
+    _make_valid_tar_gz(archive, f"btc-updown-5m-{w_ts}")
+    os.utime(archive, (now_ts - 600, now_ts - 600))
+
+    seed_objects = {
+        "research/runs/kaggle_run/FINAL_RECOMMENDATION.md": (2 * 1024 * 1024, "abc123"),
+    }
+
+    class _Paginator:
+        def paginate(self, Bucket, Prefix=""):
+            contents = [
+                {"Key": k, "Size": sz, "ETag": f'"{etag}"'}
+                for k, (sz, etag) in seed_objects.items()
+                if k.startswith(Prefix)
+            ]
+            return [{"Contents": contents}]
+
+    class _MultiPrefixS3:
+        def get_paginator(self, name):
+            return _Paginator()
+
+        def put_object(self, Bucket, Key, Body, ContentMD5=None, **kwargs):
+            payload = Body.read() if hasattr(Body, "read") else Body
+            seed_objects[Key] = (len(payload), hashlib.md5(payload).hexdigest())
+            return {}
+
+        def head_object(self, Bucket, Key):
+            sz, etag = seed_objects[Key]
+            return {"ContentLength": sz, "ETag": f'"{etag}"'}
+
+    res = run_sync(
+        bucket="test-bkt",
+        region="eu-west-1",
+        data_dir=data_dir,
+        raw_dir=raw_dir,
+        status_file=status_file,
+        prune_enabled=False,
+        s3_client=_MultiPrefixS3(),
+        now_ts=now_ts,
+    )
+    assert res["overall_status"] == "VERIFIED"
+    assert res["s3_research_mb"] == 2.0
+    assert res["s3_total_bytes"] > 2 * 1024 * 1024
+    assert res["s3_total_objects"] == 2  # raw archive + research object
+    assert "status/latest_sync.json" in seed_objects
+    assert res["s3_bill_estimate"]["current_monthly_usd"] > 0
+

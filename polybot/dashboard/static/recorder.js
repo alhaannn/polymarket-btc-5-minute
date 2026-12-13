@@ -42,7 +42,7 @@ async function logoutRecorder() {
 }
 
 async function stopRecorder() {
-  if (!confirm('Gracefully flush current data files and stop polybot-recorder? PM2 (--no-autorestart) will keep it stopped until restarted.')) {
+  if (!confirm('Gracefully flush current data files and request polybot-recorder to stop?')) {
     return;
   }
   const btn = document.getElementById('btn-rec-stop');
@@ -54,6 +54,25 @@ async function stopRecorder() {
     }
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshS3Live() {
+  const btn = document.getElementById('btn-s3-refresh');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Refreshing...';
+  }
+  try {
+    const res = await recFetch('/api/recorder/s3/refresh', { method: 'POST' });
+    if (res && res.ok) {
+      await refreshRecorderState();
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '↻ Refresh S3';
+    }
   }
 }
 
@@ -131,10 +150,31 @@ function renderState(d) {
   const errEl = document.getElementById('rec-s3-errors');
   if (errEl) errEl.style.color = failErr > 0 ? 'var(--color-red)' : 'var(--color-green)';
   setText('rec-s3-dbs', `DBs: ${s3.db_ok_count ?? 0}/${s3.db_total_count ?? 0} ok`);
-  setText('rec-s3-size', `${Number(s3.s3_total_gb ?? 0).toFixed(2)} GB`);
-  setText('rec-s3-region', `Region: ${s3.region || 'eu-west-1'}`);
+  const totalGb = Number(s3.s3_total_gb ?? 0);
+  const rawGb = Number(s3.s3_raw_gb ?? s3.s3_total_gb ?? 0);
+  const dbsMb = Number(s3.s3_dbs_mb ?? 0);
+  const resMb = Number(s3.s3_research_mb ?? 0);
+  const objCount = s3.s3_total_objects ?? s3.verified_total_count ?? 0;
+  const liveTag = s3.live_s3_source === 's3_live' ? 'LIVE' : 'LEDGER';
+  setText('rec-s3-size', `${totalGb.toFixed(2)} GB`);
+  setText(
+    'rec-s3-region',
+    `Raw ${rawGb.toFixed(2)}G • DB ${dbsMb.toFixed(1)}M • Res ${resMb.toFixed(1)}M (${fmtNum(objCount)} objs · ${liveTag})`,
+  );
+
+  const bill = s3.s3_bill_estimate || {};
+  const currBill = Number(bill.current_monthly_usd ?? 0);
+  const projBill = Number(bill.projected_30d_monthly_usd ?? currBill);
+  const storageUsd = Number(bill.storage_usd ?? 0);
+  const reqUsd = Number(bill.requests_usd ?? 0);
+  setText('rec-s3-bill', `$${currBill.toFixed(2)}/mo`);
+  setText(
+    'rec-s3-bill-sub',
+    `Sto $${storageUsd.toFixed(2)} + Req $${reqUsd.toFixed(2)} • 30d proj $${projBill.toFixed(2)}/mo`,
+  );
+
   setText('rec-s3-lastrun', s3.last_run_ist || '--');
-  setText('rec-s3-prune', s3.prune_enabled ? `Prune: AUTO >${Math.round(s3.prune_hours || 48)}h` : 'Prune: HELD (Day 7)');
+  setText('rec-s3-prune', s3.prune_enabled ? `Prune: AUTO >${Math.round(s3.prune_hours || 48)}h` : 'Prune: HELD (Keep Local)');
 
   const s3Tbody = document.getElementById('rec-s3-days-tbody');
   const s3Days = (s3.days_history || []).slice().reverse();
@@ -167,15 +207,22 @@ function renderState(d) {
     }
   }
 
-  // 7-day mission
+  // Capture mission / continuous 24/7 mode
   const sess = d.session || {};
-  const pct = sess.progress_pct !== null && sess.progress_pct !== undefined ? sess.progress_pct : 0;
-  setText('rec-mission-pct', sess.max_duration_hours > 0 ? `${pct.toFixed(2)}%` : 'UNLIMITED');
+  const isContinuous = !(sess.max_duration_hours > 0);
+  const pct = isContinuous
+    ? 100
+    : (sess.progress_pct !== null && sess.progress_pct !== undefined ? sess.progress_pct : 0);
+  setText('rec-mission-label', isContinuous ? '24/7 Continuous Capture' : 'Timed Capture Mission');
+  setText('rec-mission-pct', isContinuous ? 'CONTINUOUS' : `${pct.toFixed(2)}%`);
   const mBar = document.getElementById('rec-mission-bar');
-  if (mBar) mBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+  if (mBar) {
+    mBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    mBar.className = 'rec-progress-fill ' + (isContinuous ? 'rec-fill-green' : 'rec-fill-blue');
+  }
   setText('rec-elapsed', sess.elapsed_formatted || '--');
-  setText('rec-remaining', sess.remaining_formatted || '--');
-  setText('rec-eta', sess.stop_eta_ist || 'No timer limit');
+  setText('rec-remaining', isContinuous ? 'Unlimited (24/7)' : (sess.remaining_formatted || '--'));
+  setText('rec-eta', isContinuous ? 'Auto-Prune >48h after S3 verify' : (sess.stop_eta_ist || '--'));
 
   // Storage & Disk safety
   const st = d.storage || {};

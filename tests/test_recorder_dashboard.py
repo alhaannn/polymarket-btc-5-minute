@@ -127,3 +127,57 @@ def test_recorder_dashboard_auth_from_config(tmp_path):
             m_start.assert_awaited_once_with(started_at_ts=1796418579.0)
 
     asyncio.run(_exercise())
+
+
+def test_recorder_dashboard_s3_refresh_and_continuous_mode(tmp_path):
+    from unittest.mock import patch
+
+    cfg = PolybotConfig()
+    cfg.recorder.data_dir = tmp_path / "data"
+    cfg.recorder.raw_dir = cfg.recorder.data_dir / "raw"
+    cfg.recorder.raw_dir.mkdir(parents=True)
+    cfg.recorder.max_duration_hours = 0.0
+    cfg.dashboard.auth_enabled = False
+
+    rec = MarketRecorder(cfg)
+    app = create_recorder_dashboard_app(rec, auth_mgr=None)
+    client = TestClient(app)
+
+    fake_live = {
+        "bucket": "test-bkt",
+        "region": "eu-west-1",
+        "fetched_at_ts": 1796800000.0,
+        "s3_total_bytes": 6 * (1024 ** 3),
+        "s3_total_gb": 6.0,
+        "s3_raw_gb": 5.8,
+        "s3_dbs_mb": 14.5,
+        "s3_research_mb": 2.6,
+        "s3_status_mb": 0.01,
+        "s3_total_objects": 2043,
+        "prefixes": {"raw": {"bytes": int(5.8 * (1024 ** 3)), "objects": 2012}},
+        "s3_bill_estimate": {
+            "region": "eu-west-1",
+            "current_monthly_usd": 0.184,
+            "projected_30d_monthly_usd": 0.77,
+        },
+    }
+
+    with patch("polybot.recorder.scan_s3_bucket_usage", return_value=fake_live):
+        refresh_res = client.post("/api/recorder/s3/refresh")
+
+    assert refresh_res.status_code == 200
+    body = refresh_res.json()
+    assert body["status"] == "ok"
+    assert body["s3_backup"]["live_s3_source"] == "s3_live"
+    assert body["s3_backup"]["s3_total_gb"] == 6.0
+    assert body["s3_backup"]["s3_research_mb"] == 2.6
+    assert body["s3_backup"]["s3_total_objects"] == 2043
+    assert body["s3_backup"]["s3_bill_estimate"]["current_monthly_usd"] > 0
+
+    state = client.get("/api/recorder/state").json()
+    assert state["session"]["max_duration_hours"] == 0.0
+    assert state["s3_backup"]["s3_total_gb"] == 6.0
+
+    html_text = client.get("/").text
+    assert "rec-s3-bill" in html_text
+    assert "btn-s3-refresh" in html_text

@@ -5,6 +5,7 @@ never blocks feed ingestion or WindowWriter disk I/O.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -159,6 +160,17 @@ def create_recorder_dashboard_app(
         recorder.request_stop("Stopped manually from Recorder Dashboard")
         return secure_response(JSONResponse({"status": "ok", "message": "Graceful stop initiated"}))
 
+    async def post_s3_refresh(request: Request) -> Response:
+        auth_err = check_auth(request)
+        if auth_err:
+            return auth_err
+        await asyncio.to_thread(recorder._refresh_s3_live_usage_cache, True)
+        snapshot = recorder.get_dashboard_snapshot()
+        return secure_response(JSONResponse({
+            "status": "ok",
+            "s3_backup": snapshot.get("s3_backup", {}),
+        }))
+
     routes = [
         Route("/", get_index, methods=["GET"]),
         Route("/login", get_login, methods=["GET"]),
@@ -168,6 +180,7 @@ def create_recorder_dashboard_app(
         Route("/api/recorder/state", get_recorder_state, methods=["GET"]),
         Route("/api/recorder/logs", get_recorder_logs, methods=["GET"]),
         Route("/api/recorder/stop", post_recorder_stop, methods=["POST"]),
+        Route("/api/recorder/s3/refresh", post_s3_refresh, methods=["POST"]),
         Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"),
     ]
     return Starlette(debug=False, routes=routes)

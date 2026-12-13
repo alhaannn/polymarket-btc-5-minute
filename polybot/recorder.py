@@ -22,6 +22,12 @@ from polybot.feeds.clob_ws import CLOBOrderBookFeed
 from polybot.feeds.health import FeedHealthTracker
 from polybot.feeds.rtds import RTDSFeed
 from polybot.gamma import PolymarketClient
+from polybot.s3_billing import (
+    DEFAULT_AWS_REGION,
+    DEFAULT_S3_BUCKET,
+    estimate_s3_monthly_bill,
+    scan_s3_bucket_usage,
+)
 
 log = logging.getLogger("polybot.recorder")
 
@@ -183,20 +189,64 @@ class MarketRecorder:
         self._disk_stats_cached_ts: float = 0.0
         self._s3_status_cache: Dict[str, Any] = {}
         self._s3_status_cached_ts: float = 0.0
+        self._s3_live_cache: Dict[str, Any] = {}
+        self._s3_live_cached_ts: float = 0.0
+        self._s3_live_ttl_sec: float = 300.0
+        self._s3_live_error: str = ""
         self._log_buffer: collections.deque = collections.deque(maxlen=150)
         self._log_handler: Optional[logging.Handler] = None
 
+    def _refresh_s3_live_usage_cache(
+        self,
+        force: bool = False,
+        s3_client: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Queries AWS S3 across all bucket prefixes (using EC2 IAM role / env credentials)
+        to keep total S3 space consumed and estimated monthly bill live (300s TTL).
+        """
+        now_ts = time.time()
+        if (
+            not force
+            and self._s3_live_cache
+            and (now_ts - self._s3_live_cached_ts) < self._s3_live_ttl_sec
+        ):
+            return dict(self._s3_live_cache)
+
+        bucket = os.getenv("S3_ARCHIVE_BUCKET", DEFAULT_S3_BUCKET)
+        region = os.getenv("AWS_REGION", DEFAULT_AWS_REGION)
+        days_observed = int((self._s3_status_cache or {}).get("days_recorded", 0) or 0)
+        try:
+            live = scan_s3_bucket_usage(
+                bucket=bucket,
+                region=region,
+                s3_client=s3_client,
+                days_observed=days_observed,
+            )
+            self._s3_live_cache = live
+            self._s3_live_cached_ts = time.time()
+            self._s3_live_error = ""
+            # Invalidate merged 10s snapshot cache so UI reflects refreshed S3 numbers immediately
+            self._s3_status_cached_ts = 0.0
+            return dict(live)
+        except Exception as exc:
+            self._s3_live_cached_ts = now_ts
+            self._s3_live_error = str(exc)[:180]
+            return dict(self._s3_live_cache)
+
     def _get_s3_backup_status(self) -> Dict[str, Any]:
-        """Reads lightweight S3 sync & multi-day verification status from data/s3_sync_status.json (10s TTL)."""
+        """Reads S3 sync ledger from data/s3_sync_status.json and overlays live S3 bucket usage & bill."""
         now_ts = time.time()
         if self._s3_status_cache and (now_ts - self._s3_status_cached_ts) < 10.0:
             return self._s3_status_cache
 
         status_path = self.config.recorder.data_dir / "s3_sync_status.json"
+        default_bucket = os.getenv("S3_ARCHIVE_BUCKET", DEFAULT_S3_BUCKET)
+        default_region = os.getenv("AWS_REGION", DEFAULT_AWS_REGION)
         default_payload: Dict[str, Any] = {
             "overall_status": "NOT_RUN",
-            "bucket": os.getenv("S3_ARCHIVE_BUCKET", "alphora-polymarket-btc-archive"),
-            "region": os.getenv("AWS_REGION", "eu-west-1"),
+            "bucket": default_bucket,
+            "region": default_region,
             "last_run_ist": "--",
             "uploaded_new_count": 0,
             "verified_total_count": 0,
@@ -204,7 +254,13 @@ class MarketRecorder:
             "corrupt_count": 0,
             "db_ok_count": 0,
             "db_total_count": 0,
+            "s3_total_bytes": 0,
             "s3_total_gb": 0.0,
+            "s3_raw_gb": 0.0,
+            "s3_dbs_mb": 0.0,
+            "s3_research_mb": 0.0,
+            "s3_status_mb": 0.0,
+            "s3_total_objects": 0,
             "days_recorded": 0,
             "days_complete": 0,
             "days_failed": 0,
@@ -212,6 +268,9 @@ class MarketRecorder:
             "prune_hours": 48.0,
             "telegram_sent": False,
             "days_history": [],
+            "live_s3_source": "ledger_json",
+            "live_s3_checked_ts": None,
+            "live_s3_error": "",
         }
         try:
             if status_path.exists():
@@ -221,6 +280,54 @@ class MarketRecorder:
         except Exception as exc:
             default_payload["overall_status"] = "READ_ERROR"
             default_payload["error"] = str(exc)
+
+        if self._s3_live_cache:
+            for key in (
+                "bucket",
+                "region",
+                "s3_total_bytes",
+                "s3_total_gb",
+                "s3_raw_gb",
+                "s3_dbs_mb",
+                "s3_research_mb",
+                "s3_status_mb",
+                "s3_total_objects",
+                "s3_bill_estimate",
+            ):
+                if key in self._s3_live_cache:
+                    default_payload[key] = self._s3_live_cache[key]
+            live_prefixes = self._s3_live_cache.get("prefixes") or self._s3_live_cache.get("s3_prefixes")
+            if live_prefixes is not None:
+                default_payload["s3_prefixes"] = live_prefixes
+            default_payload["live_s3_source"] = "s3_live"
+            default_payload["live_s3_checked_ts"] = self._s3_live_cache.get("fetched_at_ts")
+            days_obs = int(default_payload.get("days_recorded", 0) or 0)
+            raw_bytes = int((default_payload.get("s3_prefixes") or {}).get("raw", {}).get("bytes", 0) or 0)
+            default_payload["s3_bill_estimate"] = estimate_s3_monthly_bill(
+                total_bytes=int(default_payload.get("s3_total_bytes", 0) or 0),
+                total_objects=int(default_payload.get("s3_total_objects", 0) or 0),
+                raw_bytes=raw_bytes,
+                days_observed=days_obs,
+                region=str(default_payload.get("region") or default_region),
+            )
+        elif not default_payload.get("s3_bill_estimate"):
+            total_bytes = int(default_payload.get("s3_total_bytes", 0) or 0)
+            if total_bytes <= 0 and float(default_payload.get("s3_total_gb", 0.0) or 0.0) > 0:
+                total_bytes = int(float(default_payload["s3_total_gb"]) * (1024 ** 3))
+            default_payload["s3_bill_estimate"] = estimate_s3_monthly_bill(
+                total_bytes=total_bytes,
+                total_objects=int(
+                    default_payload.get("s3_total_objects")
+                    or default_payload.get("verified_total_count")
+                    or 0
+                ),
+                raw_bytes=int(float(default_payload.get("s3_raw_gb") or default_payload.get("s3_total_gb") or 0.0) * (1024 ** 3)),
+                days_observed=int(default_payload.get("days_recorded", 0) or 0),
+                region=str(default_payload.get("region") or default_region),
+            )
+
+        if self._s3_live_error:
+            default_payload["live_s3_error"] = self._s3_live_error
 
         self._s3_status_cache = default_payload
         self._s3_status_cached_ts = now_ts
@@ -558,6 +665,9 @@ class MarketRecorder:
 
                 if (time.time() - self._disk_stats_cached_ts) >= 15.0:
                     await asyncio.to_thread(self._refresh_disk_stats_cache)
+
+                if (time.time() - self._s3_live_cached_ts) >= self._s3_live_ttl_sec:
+                    await asyncio.to_thread(self._refresh_s3_live_usage_cache)
 
                 # Periodic heartbeat every 30 seconds
                 if time.time() - last_heartbeat >= 30.0:

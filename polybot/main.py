@@ -1578,7 +1578,10 @@ def main() -> None:
 
     if args.command == "recorder":
         if args.data_dir:
-            config.recorder.raw_dir = Path(args.data_dir)
+            raw_path = Path(args.data_dir)
+            config.recorder.raw_dir = raw_path
+            if raw_path.name == "raw":
+                config.recorder.data_dir = raw_path.parent
             config.recorder.manifest_file = config.recorder.raw_dir / "manifest.json"
         if getattr(args, "max_hours", None) is not None:
             config.recorder.max_duration_hours = float(args.max_hours)
