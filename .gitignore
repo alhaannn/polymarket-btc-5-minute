@@ -1,4 +1,5 @@
 data/
+data/research_results/
 STOP
 .pytest_cache/
 __pycache__/

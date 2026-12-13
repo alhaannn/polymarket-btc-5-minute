@@ -1,0 +1,668 @@
+"""
+Single Consolidated Research Pipeline Orchestrator (`unified_runner.py`).
+
+Supports two clean execution modes:
+1. `mode="resume_and_complete"`: Restores prior SQLite/JSONL checkpoints from S3
+   (`research/checkpoints/<checkpoint_run_id>/`), skips completed Stage A & B1 trials,
+   executes bounded step-checkpointed Stage B2/B3 (flushing SQLite & S3 on every beam
+   depth/batch), and completes Stage C/D + OOS + 10k MC + Committee Funnel + S3 export.
+2. `mode="weekend_incremental"`: Copies prior attached Parquet cache (`shards/` +
+   `dataset_manifest.json`) to working storage, runs `run_streaming_etl(..., resume=True)`
+   to fetch & append only new `.tar.gz` archives from S3 `raw/`, runs a fast bounded
+   Stage A/B screen, and completes Stage C/D + OOS + 10k MC + Committee Funnel + S3 export.
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import json
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from polybot.research.checkpoint import ExperimentLedger, export_run_bundle
+from polybot.research.composer import ResearchConfiguration, compose_configuration
+from polybot.research.engine import SimulationReport, run_configurations_parallel
+from polybot.research.features import PrecomputedWindowPanel, precompute_window_feature_panels
+from polybot.research.ingestion import (
+    create_s3_client,
+    list_raw_archives,
+    load_windows_from_parquet_cache,
+    resolve_s3_config,
+    run_streaming_etl,
+)
+from polybot.research.rules import list_rules
+from polybot.research.search import (
+    ExperimentTrialTracker,
+    SearchCandidateResult,
+    beam_search_stage_b2,
+    generate_stage_a_candidates,
+    generate_stage_b1_pairs,
+    generate_stage_cd_configs,
+    greedy_and_evolutionary_stage_b3,
+)
+from polybot.research.validation import (
+    CommitteeCandidate,
+    CommitteeOutcome,
+    OOSValidationReport,
+    evaluate_oos_validation,
+    run_committee_funnel,
+    run_monte_carlo_stress,
+    split_chronological,
+)
+
+
+@dataclass
+class UnifiedPipelineConfig:
+    mode: str = "resume_and_complete"  # "resume_and_complete" | "weekend_incremental"
+    checkpoint_run_id: str = "kaggle_run_phase2"
+    export_run_id: str = "kaggle_run_phase2_final"
+    cache_dir: Optional[Path] = None
+    working_dir: Path = Path("/kaggle/working")
+    checkpoint_dir: Optional[Path] = None
+    working_cache_dir: Optional[Path] = None
+    export_root: Optional[Path] = None
+    git_commit_sha: str = "unknown"
+
+    max_workers: Optional[int] = 4
+    warmup_windows: int = 20
+    train_ratio: float = 0.45
+    val_ratio: float = 0.25
+
+    top_k_models: int = 5
+    beam_width: int = 8
+    max_rule_depth: int = 6
+    expansion_steps: int = 4
+    b1_rule_limit: int = 20
+    b1_pair_limit: int = 40
+    b3_max_generations: int = 4
+    b3_mutations: int = 8
+
+    n_mc_simulations: int = 10_000
+    mc_backend: str = "auto"
+
+    sample_interval_ms: int = 250
+    etl_batch_size: int = 100
+    initial_equity_usd: float = 20.0
+    small_seed_equity_usd: float = 10.0
+    flat_benchmark_stake_usd: float = 1.0
+    allow_partial_fills: bool = False
+    min_days_for_final_tier: float = 14.0
+    raw_prefix: str = "raw/"
+    checkpoints_prefix: str = "research/checkpoints"
+    runs_prefix: str = "research/runs"
+
+
+@dataclass
+class UnifiedPipelineResult:
+    mode: str
+    checkpoint_run_id: str
+    export_run_id: str
+    dataset_manifest_sha256: str
+    total_windows: int
+    dev_windows: int
+    oos_windows: int
+    restored_cached_count: int
+    newly_evaluated_stage_ab: int
+    signal_sets: List[Tuple[str, List[str], float]]
+    stage_cd_count: int
+    committee_outcome: CommitteeOutcome
+    export_summary: Dict[str, Any]
+    new_etl_windows: int = 0
+    flat_benchmarks: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+def _copy_prior_cache(src_cache: Path, dst_cache: Path) -> None:
+    """Copy read-only `/kaggle/input` Parquet cache (`shards/` + manifest) into writable working storage."""
+    src_cache = Path(src_cache)
+    dst_cache = Path(dst_cache)
+    if src_cache.resolve() == dst_cache.resolve():
+        return
+    dst_cache.mkdir(parents=True, exist_ok=True)
+    shards_dst = dst_cache / "shards"
+    shards_dst.mkdir(parents=True, exist_ok=True)
+
+    shards_src = src_cache / "shards"
+    if shards_src.exists():
+        for shard_file in sorted(shards_src.iterdir()):
+            if shard_file.is_file():
+                target_f = shards_dst / shard_file.name
+                if not target_f.exists():
+                    shutil.copy2(shard_file, target_f)
+
+    for fname in ("dataset_manifest.json", "quarantine_log.jsonl"):
+        src_f = src_cache / fname
+        dst_f = dst_cache / fname
+        if src_f.exists() and not dst_f.exists():
+            shutil.copy2(src_f, dst_f)
+
+
+class UnifiedResearchPipeline:
+    """Single end-to-end research pipeline uniting ETL/restore, Stage A-D search, OOS, 10k MC, and Committee export."""
+
+    def __init__(
+        self,
+        config: UnifiedPipelineConfig,
+        s3_client: Optional[Any] = None,
+        bucket: Optional[str] = None,
+    ):
+        self.cfg = config
+        if self.cfg.mode not in ("resume_and_complete", "weekend_incremental"):
+            raise ValueError(f"Unsupported pipeline mode: {self.cfg.mode!r}")
+
+        if s3_client is not None and bucket:
+            self.s3 = s3_client
+            self.bucket = bucket
+        else:
+            s3_cfg = resolve_s3_config(raw_prefix=self.cfg.raw_prefix, use_kaggle_secrets=True)
+            self.bucket = bucket or s3_cfg.bucket
+            if s3_client is not None:
+                self.s3 = s3_client
+            elif s3_cfg.aws_access_key_id and s3_cfg.aws_secret_access_key:
+                self.s3 = create_s3_client(s3_cfg)
+            else:
+                self.s3 = None
+
+    def _log(self, msg: str) -> None:
+        ts = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%H:%M:%S")
+        print(f"[{ts} UTC] {msg}", flush=True)
+
+    def _prepare_dataset(self) -> Tuple[Path, Dict[str, Any], List[Any], int]:
+        """Prepare writable Parquet cache (for incremental weekend ETL if configured) and load windows."""
+        new_etl_windows = 0
+        if self.cfg.mode == "weekend_incremental":
+            target_cache = Path(self.cfg.working_cache_dir or (Path(self.cfg.working_dir) / "parquet_cache"))
+            if self.cfg.cache_dir is not None and (Path(self.cfg.cache_dir) / "dataset_manifest.json").exists():
+                self._log(f"[1/6] Copying prior cache from {self.cfg.cache_dir} -> {target_cache}")
+                _copy_prior_cache(Path(self.cfg.cache_dir), target_cache)
+            if self.s3 is not None and self.bucket:
+                self._log(f"[1/6] Checking S3 s3://{self.bucket}/{self.cfg.raw_prefix} for new .tar.gz windows...")
+                archives = list_raw_archives(self.s3, self.bucket, prefix=self.cfg.raw_prefix)
+                if archives:
+                    etl_res = run_streaming_etl(
+                        output_dir=target_cache,
+                        s3_client=self.s3,
+                        bucket=self.bucket,
+                        s3_archives=archives,
+                        batch_size=self.cfg.etl_batch_size,
+                        sample_interval_ms=self.cfg.sample_interval_ms,
+                        cleanup_downloaded_tars=True,
+                        resume=True,
+                    )
+                    new_etl_windows = etl_res.windows_processed
+                    self._log(
+                        f"      ETL complete: new_windows={etl_res.windows_processed}, "
+                        f"quarantined={etl_res.windows_quarantined}, new_shards={etl_res.shards_written}"
+                    )
+            active_cache = target_cache
+        else:
+            if self.cfg.cache_dir is None:
+                raise ValueError("cache_dir is required for mode='resume_and_complete'.")
+            active_cache = Path(self.cfg.cache_dir)
+            self._log(f"[1/6] Using attached Parquet cache: {active_cache}")
+
+        manifest, all_windows = load_windows_from_parquet_cache(active_cache)
+        return active_cache, manifest, all_windows, new_etl_windows
+
+    def _restore_and_open_ledger(self, manifest_sha: str) -> Tuple[ExperimentLedger, Dict[Tuple[str, str], Dict[str, Any]]]:
+        ckpt_dir = Path(self.cfg.checkpoint_dir or (Path(self.cfg.working_dir) / "checkpoints" / self.cfg.export_run_id))
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        db_file = ckpt_dir / "experiment_ledger.db"
+
+        if self.cfg.mode == "resume_and_complete" and self.s3 is not None and self.bucket and not db_file.exists():
+            # Prefer prior progress from export_run_id if already started; otherwise restore checkpoint_run_id
+            rest_exp = ExperimentLedger.restore_from_s3(
+                ckpt_dir, self.cfg.export_run_id, self.s3, self.bucket, prefix=self.cfg.checkpoints_prefix
+            )
+            if rest_exp["restored"]:
+                self._log(f"[2/6] Resumed checkpoint from S3 run '{self.cfg.export_run_id}': {rest_exp['downloaded']}")
+            else:
+                rest_ckpt = ExperimentLedger.restore_from_s3(
+                    ckpt_dir, self.cfg.checkpoint_run_id, self.s3, self.bucket, prefix=self.cfg.checkpoints_prefix
+                )
+                self._log(
+                    f"[2/6] Restored checkpoint '{self.cfg.checkpoint_run_id}' from S3: "
+                    f"downloaded={rest_ckpt['downloaded']} missing={rest_ckpt['missing']}"
+                )
+
+        ledger = ExperimentLedger(
+            ckpt_dir,
+            run_id=self.cfg.export_run_id,
+            dataset_manifest_sha256=manifest_sha,
+            git_commit_sha=self.cfg.git_commit_sha,
+            flush_every=1,
+        )
+        imported = ledger.import_jsonl_fallback()
+        stale = ledger.recover_stale_runs()
+        cached = ledger.fetch_dev_metrics_cache(dataset_manifest_sha256=manifest_sha)
+        self._log(
+            f"[2/6] Ledger ready ({ckpt_dir}): imported_jsonl={imported}, "
+            f"recovered_stale={stale}, cached_dev_experiments={len(cached)}"
+        )
+        return ledger, cached
+
+    def run(self) -> UnifiedPipelineResult:
+        _, manifest, all_windows, new_etl_windows = self._prepare_dataset()
+        manifest_sha = str(manifest.get("dataset_manifest_sha256", ""))
+        split = split_chronological(all_windows, train_ratio=self.cfg.train_ratio, val_ratio=self.cfg.val_ratio)
+        dev_windows = split.train_windows + split.val_windows
+        val_start_ws = split.val_windows[0].manifest.window_start
+        self._log(
+            f"[1/6] Dataset loaded: total={len(all_windows)}, valid_split={len(dev_windows)+len(split.oos_windows)} "
+            f"(train={len(split.train_windows)}, val={len(split.val_windows)}, oos={len(split.oos_windows)})"
+        )
+
+        ledger, dev_cache = self._restore_and_open_ledger(manifest_sha)
+        restored_cached_count = len(dev_cache)
+        tracker = ExperimentTrialTracker()
+        newly_evaluated_stage_ab = 0
+
+        try:
+            # Step 3: Parallel Chunked Precomputation of Dev windows (once!)
+            self._log(
+                f"[3/6] Precomputing Dev feature panels ({len(dev_windows)} windows, "
+                f"max_workers={self.cfg.max_workers}, warmup={self.cfg.warmup_windows})..."
+            )
+            dev_panels = precompute_window_feature_panels(
+                dev_windows,
+                default_stake_usd=2.0,
+                max_workers=self.cfg.max_workers,
+                warmup_windows=self.cfg.warmup_windows,
+            )
+            self._log(f"[3/6] Dev panels ready: {len(dev_panels)} windows cached.")
+
+            def _score_report(rep: SimulationReport) -> Tuple[float, float]:
+                val_pnl = sum(t.pnl_usd for t in rep.trades if t.window_start >= val_start_ws)
+                score = (
+                    (rep.net_pnl_usd / max(rep.max_drawdown_usd, 1.0)) + (0.25 * val_pnl)
+                    if rep.total_trades >= 15
+                    else -50.0
+                )
+                return score, val_pnl
+
+            def _sync_ckpt() -> None:
+                ledger.flush()
+                if self.s3 is not None and self.bucket:
+                    ledger.sync_to_s3(self.s3, self.bucket, prefix=self.cfg.checkpoints_prefix)
+
+            def eval_batch(
+                cfgs: Sequence[ResearchConfiguration],
+                stage_tag: str,
+                record_trials: bool = True,
+            ) -> List[SearchCandidateResult]:
+                nonlocal newly_evaluated_stage_ab
+                if not cfgs:
+                    return []
+
+                out_by_id: Dict[str, SearchCandidateResult] = {}
+                pending_cfgs: List[ResearchConfiguration] = []
+                pending_exp_ids: Dict[str, str] = {}
+                seen_pending: Set[str] = set()
+
+                for cfg in cfgs:
+                    key = (cfg.config_id, stage_tag)
+                    if key in dev_cache:
+                        dm = dev_cache[key]["dev_metrics"]
+                        res = SearchCandidateResult(
+                            config=cfg,
+                            score=float(dm.get("score", -99.0)),
+                            net_pnl_usd=float(dm.get("net_pnl", 0.0)),
+                            trades=int(dm.get("trades", 0)),
+                            stage=stage_tag,
+                        )
+                        out_by_id[cfg.config_id] = res
+                        if record_trials:
+                            tracker.record_trial(cfg.config_id, res.score)
+                        continue
+
+                    exp_id = ledger.register_experiment(cfg, stage=stage_tag)
+                    if cfg.config_id not in seen_pending:
+                        ledger.mark_running(exp_id)
+                        pending_cfgs.append(cfg)
+                        pending_exp_ids[cfg.config_id] = exp_id
+                        seen_pending.add(cfg.config_id)
+
+                if pending_cfgs:
+                    self._log(f"      Evaluating batch stage={stage_tag} ({len(pending_cfgs)} new, {len(out_by_id)} cached)...")
+                    reports = run_configurations_parallel(
+                        pending_cfgs,
+                        dev_windows,
+                        precomputed_panels=dev_panels,
+                        max_workers=self.cfg.max_workers,
+                        initial_equity_usd=self.cfg.initial_equity_usd,
+                        flat_benchmark_stake_usd=self.cfg.flat_benchmark_stake_usd,
+                        allow_partial_fills=self.cfg.allow_partial_fills,
+                    )
+                    for cfg in pending_cfgs:
+                        rep = reports[cfg.config_id]
+                        score, val_pnl = _score_report(rep)
+                        dm = {
+                            "score": round(score, 4),
+                            "net_pnl": rep.net_pnl_usd,
+                            "val_pnl": round(val_pnl, 4),
+                            "max_dd": rep.max_drawdown_usd,
+                            "trades": rep.total_trades,
+                            "wr": rep.win_rate_pct,
+                        }
+                        ledger.record_completion(
+                            pending_exp_ids[cfg.config_id],
+                            dev_metrics=dm,
+                            validation_status="DEV_ONLY",
+                            force_flush=True,
+                        )
+                        dev_cache[(cfg.config_id, stage_tag)] = {
+                            "config_id": cfg.config_id,
+                            "model_id": cfg.model.model_id,
+                            "rule_ids": [r.rule_id for r in cfg.rules],
+                            "compounding_ids": [c.compounding_id for c in cfg.compounding],
+                            "stage": stage_tag,
+                            "dev_metrics": dm,
+                        }
+                        res = SearchCandidateResult(
+                            config=cfg,
+                            score=score,
+                            net_pnl_usd=rep.net_pnl_usd,
+                            trades=rep.total_trades,
+                            stage=stage_tag,
+                        )
+                        out_by_id[cfg.config_id] = res
+                        newly_evaluated_stage_ab += 1
+                        if record_trials:
+                            tracker.record_trial(cfg.config_id, score)
+                    _sync_ckpt()
+
+                return [out_by_id[c.config_id] for c in cfgs]
+
+            # Step 4: Stage A (Models) & Bounded Step-Checkpointed Stage B1/B2/B3
+            self._log(f"[4/6] Running Stage A & Bounded Step-Checkpointed Stage B (top_k={self.cfg.top_k_models}, B={self.cfg.beam_width}, max_k={self.cfg.max_rule_depth})...")
+            stage_a = generate_stage_a_candidates(anchor_models=("M01_B0", "M13_BnLead", "M23_KalmanBasisLead"))
+            model_results = sorted(eval_batch(stage_a["models_solo"], "A_MODEL"), key=lambda x: x.score, reverse=True)
+            top_anchors = [r.config.model.model_id for r in model_results[: self.cfg.top_k_models]]
+            self._log(
+                f"      Top {len(top_anchors)} anchors: "
+                + ", ".join(f"{r.config.model.model_id}({r.score:.2f}, {r.trades}t)" for r in model_results[: self.cfg.top_k_models])
+            )
+
+            rule_pool = [r.rule_id for r in list_rules()]
+            is_fast_weekend = self.cfg.mode == "weekend_incremental"
+            r_limit = min(self.cfg.b1_rule_limit, 15) if is_fast_weekend else self.cfg.b1_rule_limit
+            p_limit = min(self.cfg.b1_pair_limit, 25) if is_fast_weekend else self.cfg.b1_pair_limit
+            b_steps = min(self.cfg.expansion_steps, 2) if is_fast_weekend else self.cfg.expansion_steps
+
+            survivors_signal_sets: List[Tuple[str, List[str], float]] = []
+            seen_signal_keys: Set[Tuple[str, Tuple[str, ...]]] = set()
+
+            for mid in top_anchors:
+                pairs = generate_stage_b1_pairs(mid, rule_pool[:r_limit], ["C01_Flat1"])[:p_limit]
+                b1_eval = eval_batch(pairs, "B1_PAIR")
+
+                # Include any additional restored B1_PAIR scores for `mid` from S3 checkpoint
+                restored_b1: Dict[str, SearchCandidateResult] = {r.config.config_id: r for r in b1_eval}
+                for (cid, stg), entry in dev_cache.items():
+                    if stg == "B1_PAIR" and entry["model_id"] == mid and cid not in restored_b1:
+                        try:
+                            rcfg = compose_configuration(mid, entry["rule_ids"], entry["compounding_ids"])
+                            dm = entry["dev_metrics"]
+                            restored_b1[cid] = SearchCandidateResult(
+                                config=rcfg,
+                                score=float(dm.get("score", -99.0)),
+                                net_pnl_usd=float(dm.get("net_pnl", 0.0)),
+                                trades=int(dm.get("trades", 0)),
+                                stage="B1_PAIR",
+                            )
+                        except Exception:
+                            continue
+
+                b1_sorted = sorted(restored_b1.values(), key=lambda x: x.score, reverse=True)
+                seeds = [[r.rule_id for r in b.config.rules] for b in b1_sorted[:5]]
+                if not seeds:
+                    seeds = [["R07_TwapLead", "R11_SprdDepth"]]
+
+                self._log(f"      Stage B2/B3 for {mid} (seeds={len(seeds)}, beam_width={self.cfg.beam_width}, max_k={self.cfg.max_rule_depth})...")
+                beam = beam_search_stage_b2(
+                    mid,
+                    seeds,
+                    rule_pool,
+                    ["C01_Flat1"],
+                    lambda c: eval_batch([c], "B2_BEAM", record_trials=False)[0],
+                    beam_width=self.cfg.beam_width,
+                    expansion_steps=b_steps,
+                    tracker=tracker,
+                    batch_evaluator_fn=lambda cfgs: eval_batch(cfgs, "B2_BEAM", record_trials=False),
+                    max_rules=self.cfg.max_rule_depth,
+                )
+                seed_b3 = [r.rule_id for r in beam[0].config.rules] if beam else seeds[0]
+                best_b3 = greedy_and_evolutionary_stage_b3(
+                    mid,
+                    seed_b3,
+                    rule_pool,
+                    ["C01_Flat1"],
+                    lambda c: eval_batch([c], "B3_GREEDY_LOO", record_trials=False)[0],
+                    max_generations=self.cfg.b3_max_generations,
+                    enable_evolution_mutations=self.cfg.b3_mutations,
+                    tracker=tracker,
+                    batch_evaluator_fn=lambda cfgs: eval_batch(cfgs, "B3_GREEDY_LOO", record_trials=False),
+                    max_rules=self.cfg.max_rule_depth,
+                )
+                r_list = [r.rule_id for r in best_b3.config.rules]
+                sig_key = (mid, tuple(r_list))
+                if sig_key not in seen_signal_keys:
+                    seen_signal_keys.add(sig_key)
+                    survivors_signal_sets.append((mid, r_list, best_b3.score))
+                    self._log(f"      Anchor {mid} survivor: rules={r_list} (score={best_b3.score:.2f}, trades={best_b3.trades})")
+
+                shortlist_file = ledger.ledger_dir / "stage_b_shortlist.json"
+                shortlist_file.write_text(
+                    json.dumps(
+                        {"run_id": self.cfg.export_run_id, "n_trials": tracker.n_trials, "signal_sets": survivors_signal_sets},
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                _sync_ckpt()
+
+            # Step 5: Compute OOS panels incrementally & run Stage C/D + Held-Out OOS + 10k MC
+            self._log(f"[5/6] Precomputing Held-Out OOS panels ({len(split.oos_windows)} windows) with {self.cfg.warmup_windows}-window causal tail...")
+            oos_eligible = [
+                pw
+                for pw in split.oos_windows
+                if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+            ]
+            tail_warm = list(dev_windows[-self.cfg.warmup_windows :]) if self.cfg.warmup_windows > 0 else []
+            oos_with_tail = precompute_window_feature_panels(
+                tail_warm + oos_eligible,
+                default_stake_usd=2.0,
+                max_workers=self.cfg.max_workers,
+                warmup_windows=self.cfg.warmup_windows,
+            )
+            oos_panel_map = {p.manifest.window_start: p for p in oos_with_tail}
+            oos_panels = tuple(oos_panel_map[pw.manifest.window_start] for pw in oos_eligible if pw.manifest.window_start in oos_panel_map)
+            all_panels: Tuple[PrecomputedWindowPanel, ...] = tuple(dev_panels) + oos_panels
+
+            top_signal_sets = [(item[0], item[1]) for item in sorted(survivors_signal_sets, key=lambda x: x[2], reverse=True)]
+            cd_configs = generate_stage_cd_configs(top_signal_sets)
+            self._log(
+                f"[5/6] Evaluating Stage C/D ({len(cd_configs)} full configurations across $1 flat, $10 seed, and $20 seed + OOS + {self.cfg.n_mc_simulations}-path MC)..."
+            )
+
+            # $1.00 flat benchmark across surviving signal sets
+            flat_cfgs = [compose_configuration(mid, rids, ["C01_Flat1"]) for mid, rids in top_signal_sets]
+            flat_reports = run_configurations_parallel(
+                flat_cfgs,
+                all_windows,
+                precomputed_panels=all_panels,
+                max_workers=self.cfg.max_workers,
+                initial_equity_usd=self.cfg.initial_equity_usd,
+                flat_benchmark_stake_usd=self.cfg.flat_benchmark_stake_usd,
+                allow_partial_fills=self.cfg.allow_partial_fills,
+            )
+            flat_benchmarks = {
+                cid: {
+                    "net_pnl_usd": rep.net_pnl_usd,
+                    "roi_pct": rep.roi_pct,
+                    "trades": rep.total_trades,
+                    "win_rate_pct": rep.win_rate_pct,
+                    "max_drawdown_usd": rep.max_drawdown_usd,
+                }
+                for cid, rep in flat_reports.items()
+            }
+
+            # $20.00 & $10.00 initial equity full compounding runs in parallel
+            full_reports_20 = run_configurations_parallel(
+                cd_configs,
+                all_windows,
+                precomputed_panels=all_panels,
+                max_workers=self.cfg.max_workers,
+                initial_equity_usd=self.cfg.initial_equity_usd,
+                allow_partial_fills=self.cfg.allow_partial_fills,
+            )
+            full_reports_10 = run_configurations_parallel(
+                cd_configs,
+                all_windows,
+                precomputed_panels=all_panels,
+                max_workers=self.cfg.max_workers,
+                initial_equity_usd=self.cfg.small_seed_equity_usd,
+                allow_partial_fills=self.cfg.allow_partial_fills,
+            )
+
+            committee_candidates: List[CommitteeCandidate] = []
+            mc_rows: List[Dict[str, Any]] = []
+            curve_rows: List[Dict[str, Any]] = []
+
+            for idx, cfg in enumerate(cd_configs, start=1):
+                rep20 = full_reports_20[cfg.config_id]
+                rep10 = full_reports_10[cfg.config_id]
+                oos_rep: OOSValidationReport = evaluate_oos_validation(
+                    cfg,
+                    split=split,
+                    initial_equity_usd=self.cfg.initial_equity_usd,
+                    n_trials=tracker.n_trials + idx,
+                    allow_partial_fills=self.cfg.allow_partial_fills,
+                    min_days_for_final_tier=self.cfg.min_days_for_final_tier,
+                    precomputed_panels=all_panels,
+                    full_report=rep20,
+                )
+                mc_rep = run_monte_carlo_stress(
+                    cfg.config_id,
+                    rep20.trades,
+                    n_simulations=self.cfg.n_mc_simulations,
+                    backend=self.cfg.mc_backend,
+                )
+
+                val_status = "VERIFIED" if (oos_rep.passed and mc_rep.mc_gate_passed) else "FAILED_GATE"
+                final_status = "COMPLETED" if val_status == "VERIFIED" else "REJECTED_GATE"
+
+                exp_id = ledger.register_experiment(cfg, stage="CD_FINAL")
+                ledger.mark_running(exp_id)
+                ledger.record_completion(
+                    exp_id,
+                    dev_metrics={
+                        **dataclasses.asdict(oos_rep.dev_metrics),
+                        "seed_10_final_equity_usd": rep10.final_equity_usd,
+                        "seed_10_net_pnl_usd": rep10.net_pnl_usd,
+                    },
+                    oos_metrics=dataclasses.asdict(oos_rep.oos_metrics),
+                    mc_metrics={
+                        "backend_used": mc_rep.backend_used,
+                        "baseline_20": dataclasses.asdict(mc_rep.baseline_20),
+                        "baseline_10": dataclasses.asdict(mc_rep.baseline_10),
+                        "mc_gate_passed": mc_rep.mc_gate_passed,
+                    },
+                    validation_status=val_status,
+                    final_status=final_status,
+                    force_flush=True,
+                )
+                committee_candidates.append(CommitteeCandidate(config=cfg, oos=oos_rep, mc=mc_rep))
+                mc_rows.append(
+                    {
+                        "config_id": cfg.config_id,
+                        "backend_used": mc_rep.backend_used,
+                        "mc_gate_passed": mc_rep.mc_gate_passed,
+                        "seed20_median_usd": mc_rep.baseline_20.median_terminal_equity_usd,
+                        "seed20_p05_usd": mc_rep.baseline_20.p05_terminal_equity_usd,
+                        "seed20_p95_dd_pct": mc_rep.baseline_20.p95_max_drawdown_pct,
+                        "seed20_ruin_pct": mc_rep.baseline_20.ruin_prob_pct,
+                        "seed10_median_usd": mc_rep.baseline_10.median_terminal_equity_usd,
+                        "seed10_p05_usd": mc_rep.baseline_10.p05_terminal_equity_usd,
+                        "seed10_ruin_pct": mc_rep.baseline_10.ruin_prob_pct,
+                        "stress_cost_p05_20": mc_rep.stress_cost_shock_20.p05_terminal_equity_usd,
+                        "stress_cold_p05_20": mc_rep.stress_cold_streak_20.p05_terminal_equity_usd,
+                        "stress_wr_p05_20": mc_rep.stress_wr_haircut_20.p05_terminal_equity_usd,
+                    }
+                )
+                for step_idx, eq_val in enumerate(rep20.equity_curve):
+                    curve_rows.append(
+                        {
+                            "config_id": cfg.config_id,
+                            "step": step_idx,
+                            "equity_20_usd": eq_val,
+                        }
+                    )
+
+                if idx % 20 == 0:
+                    self._log(f"      Stage C/D progress: {idx}/{len(cd_configs)} (MC backend={mc_rep.backend_used})")
+                    _sync_ckpt()
+
+            _sync_ckpt()
+
+            # Step 6: Top 10 -> Top 5 -> Top 3 -> Top 1 Committee Funnel & S3 Run Bundle Export
+            self._log(f"[6/6] Running Top 10 -> 5 -> 3 -> 1 Committee Funnel ({len(committee_candidates)} candidates)...")
+            outcome = run_committee_funnel(committee_candidates)
+            export_root = Path(self.cfg.export_root or (Path(self.cfg.working_dir) / "exports"))
+            experiments_all = ledger.fetch_all_records(all_runs=True)
+
+            export_summary = export_run_bundle(
+                output_dir=export_root,
+                run_id=self.cfg.export_run_id,
+                dataset_manifest=manifest,
+                outcome=outcome,
+                experiments=experiments_all,
+                mc_rows=mc_rows,
+                curve_rows=curve_rows,
+                git_commit_sha=self.cfg.git_commit_sha,
+                extra_meta={
+                    "pipeline_mode": self.cfg.mode,
+                    "checkpoint_run_id": self.cfg.checkpoint_run_id,
+                    "total_trials": tracker.n_trials,
+                    "new_etl_windows": new_etl_windows,
+                    "flat_benchmarks": flat_benchmarks,
+                },
+                s3_client=self.s3,
+                bucket=self.bucket if self.s3 is not None else None,
+                research_prefix=self.cfg.runs_prefix,
+            )
+            self._log(
+                f"[6/6] Done! Verdict={outcome.decision_status} | "
+                f"Winner={outcome.winner.config_id if outcome.winner else 'NONE'} | "
+                f"Artifacts={export_summary['artifact_count']} | Uploaded={len(export_summary['uploaded_keys'])}"
+            )
+            return UnifiedPipelineResult(
+                mode=self.cfg.mode,
+                checkpoint_run_id=self.cfg.checkpoint_run_id,
+                export_run_id=self.cfg.export_run_id,
+                dataset_manifest_sha256=manifest_sha,
+                total_windows=len(all_windows),
+                dev_windows=len(dev_windows),
+                oos_windows=len(split.oos_windows),
+                restored_cached_count=restored_cached_count,
+                newly_evaluated_stage_ab=newly_evaluated_stage_ab,
+                signal_sets=survivors_signal_sets,
+                stage_cd_count=len(cd_configs),
+                committee_outcome=outcome,
+                export_summary=export_summary,
+                new_etl_windows=new_etl_windows,
+                flat_benchmarks=flat_benchmarks,
+            )
+        finally:
+            ledger.close()
+
+
+def run_unified_pipeline(
+    config: UnifiedPipelineConfig,
+    s3_client: Optional[Any] = None,
+    bucket: Optional[str] = None,
+) -> UnifiedPipelineResult:
+    """Convenience functional entry point for `UnifiedResearchPipeline`."""
+    return UnifiedResearchPipeline(config=config, s3_client=s3_client, bucket=bucket).run()
