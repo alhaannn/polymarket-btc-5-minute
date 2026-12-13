@@ -147,10 +147,22 @@ class PaperExecutionEngine(ExecutionEngine):
             avg_price, shares, spent = sim
             best_ask = book.best_ask() or avg_price
             slippage = (avg_price - best_ask) / best_ask if best_ask > 0 else 0.0
+            strat_name = getattr(self.config, "strategy_name", "")
+            ref_price = (
+                order.trigger_prob
+                if (strat_name == "edge" and order.trigger_prob > 0)
+                else order.price
+            )
+            latency_slippage = (avg_price - ref_price) / ref_price if ref_price > 0 else 0.0
+            max_slip = float(self.config.max_slippage)
 
-            if slippage > self.config.max_slippage:
+            if slippage > max_slip or latency_slippage > max_slip:
+                worst_slip = max(slippage, latency_slippage)
                 order.status = "REJECTED"
-                order.reject_reason = f"slippage {slippage * 100.0:.2f}% > max {self.config.max_slippage * 100.0:.2f}%"
+                order.reject_reason = (
+                    f"slippage {worst_slip * 100.0:.2f}% > max {max_slip * 100.0:.2f}% "
+                    f"(ref={ref_price:.3f}->fill={avg_price:.3f})"
+                )
                 log.warning(
                     "Taker BUY rejected: %s", order.reject_reason
                 )
@@ -166,7 +178,7 @@ class PaperExecutionEngine(ExecutionEngine):
                 return None
 
             # Hard Price Ceiling enforcement at fill time (Option B safeguard for reversal strategy)
-            if getattr(self.config, "strategy_name", "") == "reversal":
+            if strat_name == "reversal":
                 if order.signal_type == "REVERSAL":
                     price_ceil = getattr(self.config, "reversal_price_ceiling", 0.930)
                 else:
@@ -187,6 +199,27 @@ class PaperExecutionEngine(ExecutionEngine):
                 self.fee_schedule,
                 is_5m_crypto=bool(getattr(self.config, "use_5m_crypto_fee", False)),
             )
+
+            # Enforce price_max and minimum net edge after 400ms latency for Edge strategy
+            if strat_name == "edge":
+                p_max = float(getattr(self.config, "price_max", 1.0) or 1.0)
+                if avg_price > p_max + 1e-5:
+                    order.status = "REJECTED"
+                    order.reject_reason = f"post-latency fill {avg_price:.3f} > price_max {p_max:.3f}"
+                    log.warning("Taker BUY rejected: %s", order.reject_reason)
+                    return None
+                if order.model_prob > 0:
+                    fee_per_share = (fee / shares) if shares > 0 else 0.0
+                    post_edge = order.model_prob - avg_price - fee_per_share
+                    req_edge = order.min_edge if order.min_edge > 0 else float(getattr(self.config, "min_edge", 0.0) or 0.0)
+                    if post_edge < req_edge - 1e-6:
+                        order.status = "REJECTED"
+                        order.reject_reason = (
+                            f"post-latency edge {post_edge * 100.0:.2f}% < min {req_edge * 100.0:.2f}% "
+                            f"(P_cal={order.model_prob:.3f}, fill={avg_price:.3f})"
+                        )
+                        log.warning("Taker BUY rejected: %s", order.reject_reason)
+                        return None
             fill = Fill(
                 fill_id=str(uuid.uuid4())[:8],
                 order_id=order.order_id,

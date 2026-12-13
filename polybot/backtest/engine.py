@@ -225,6 +225,8 @@ class BacktestEngine:
                                 signal_type=sig.signal_type,
                                 trigger_prob=sig.trigger_prob,
                                 counterpart_prob=sig.counterpart_prob,
+                                model_prob=sig.model_prob,
+                                min_edge=float(getattr(eng.config.strategy, "min_edge", 0.0) or 0.0),
                             )
                             eng.execution.submit_order(order)
 

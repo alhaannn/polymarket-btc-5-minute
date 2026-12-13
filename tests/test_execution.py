@@ -190,3 +190,108 @@ def test_paper_execution_price_ceiling_enforcement():
     fills = engine.process_pending_orders(current_ts=1000.2, books=books)
     assert len(fills) == 0
     assert order.status == "REJECTED"
+
+
+def test_paper_execution_blocks_upward_latency_price_spike():
+    """Reproduces Dec 13 Loss #1 (0.850 -> 0.920 in 400ms): must reject upward post-latency slippage."""
+    cfg = StrategyConfig(strategy_name="edge", latency_ms=400, max_slippage=0.015, min_edge=0.025, use_5m_crypto_fee=True)
+    engine = PaperExecutionEngine(cfg)
+    order = Order(
+        order_id="ord-spike",
+        slug="btc-updown-5m-1797118200",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        price=0.850,
+        usd_amount=2.01,
+        shares=2.36,
+        created_at_ts=1000.0,
+        latency_ms=400,
+        trigger_prob=0.850,
+        model_prob=0.929,
+        min_edge=0.025,
+    )
+    engine.submit_order(order)
+
+    book_dn = TokenOrderBook("tok-dn")
+    book_dn.apply_snapshot([{"price": "0.900", "size": "100"}], [{"price": "0.920", "size": "100"}])
+    fills = engine.process_pending_orders(current_ts=1000.41, books={"Up": TokenOrderBook("tok-up"), "Down": book_dn})
+    assert len(fills) == 0
+    assert order.status == "REJECTED"
+
+
+def test_paper_execution_blocks_post_latency_edge_erosion_and_price_max():
+    """Even within wider slippage tolerance, edge erosion (< min_edge) or > price_max after 400ms must reject."""
+    cfg = StrategyConfig(strategy_name="edge", latency_ms=400, max_slippage=0.06, min_edge=0.025, price_max=0.96, use_5m_crypto_fee=True)
+    engine = PaperExecutionEngine(cfg)
+
+    # Reproduces Dec 13 Loss #2 (0.900 -> 0.940 vs P_cal=0.931)
+    ord_edge = Order(
+        order_id="ord-edge-erode",
+        slug="btc-updown-5m-1797179400",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.900,
+        usd_amount=2.65,
+        shares=2.94,
+        created_at_ts=1000.0,
+        latency_ms=400,
+        trigger_prob=0.900,
+        model_prob=0.931,
+        min_edge=0.025,
+    )
+    engine.submit_order(ord_edge)
+    b1 = TokenOrderBook("tok-up")
+    b1.apply_snapshot([{"price": "0.920", "size": "100"}], [{"price": "0.940", "size": "100"}])
+    assert len(engine.process_pending_orders(current_ts=1000.41, books={"Up": b1})) == 0
+    assert ord_edge.status == "REJECTED"
+    assert "post-latency edge" in ord_edge.reject_reason
+
+    # Fill exceeding price_max=0.96 after latency must reject
+    ord_pmax = Order(
+        order_id="ord-pmax",
+        slug="btc-updown-5m-1797179700",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.950,
+        usd_amount=2.00,
+        shares=2.10,
+        created_at_ts=1001.0,
+        latency_ms=400,
+        trigger_prob=0.950,
+        model_prob=0.998,
+        min_edge=0.025,
+    )
+    engine.submit_order(ord_pmax)
+    b2 = TokenOrderBook("tok-up")
+    b2.apply_snapshot([{"price": "0.960", "size": "100"}], [{"price": "0.970", "size": "100"}])
+    assert len(engine.process_pending_orders(current_ts=1001.41, books={"Up": b2})) == 0
+    assert ord_pmax.status == "REJECTED"
+    assert "price_max" in ord_pmax.reject_reason
+
+    # Small harmless upward tick (0.880 -> 0.890 = +1.14% <= 1.5%, edge=+5.3% >= 2.5%) still fills cleanly
+    cfg_std = StrategyConfig(strategy_name="edge", latency_ms=400, max_slippage=0.015, min_edge=0.025, price_max=0.96, use_5m_crypto_fee=True)
+    eng_std = PaperExecutionEngine(cfg_std)
+    ord_ok = Order(
+        order_id="ord-ok",
+        slug="btc-updown-5m-1797180000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.880,
+        usd_amount=2.00,
+        shares=2.27,
+        created_at_ts=1002.0,
+        latency_ms=400,
+        trigger_prob=0.880,
+        model_prob=0.950,
+        min_edge=0.025,
+    )
+    eng_std.submit_order(ord_ok)
+    b3 = TokenOrderBook("tok-up")
+    b3.apply_snapshot([{"price": "0.880", "size": "100"}], [{"price": "0.890", "size": "100"}])
+    fills_ok = eng_std.process_pending_orders(current_ts=1002.41, books={"Up": b3})
+    assert len(fills_ok) == 1
+    assert fills_ok[0].price == pytest.approx(0.890)

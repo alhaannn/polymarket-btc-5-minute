@@ -27,6 +27,8 @@ class Order:
     counterpart_prob: float = 0.0
     data_receipt_ts: float = 0.0
     token_id: Optional[str] = None
+    model_prob: float = 0.0
+    min_edge: float = 0.0
 
 
 @dataclass
@@ -47,6 +49,8 @@ class Fill:
     counterpart_prob: float = 0.0
     data_receipt_ts: float = 0.0
     token_id: Optional[str] = None
+    model_prob: float = 0.0
+    min_edge: float = 0.0
 
 
 @dataclass
@@ -71,6 +75,8 @@ class Position:
     counterpart_prob: float = 0.0
     data_receipt_ts: float = 0.0
     token_id: Optional[str] = None
+    model_prob: float = 0.0
+    min_edge: float = 0.0
 
 
 class ExecutionEngine(ABC):

@@ -324,8 +324,9 @@ class CLOBOrderBookFeed:
                 async with websockets.connect(
                     self.ws_url,
                     max_queue=8192,
-                    ping_interval=20,
-                    ping_timeout=20,
+                    ping_interval=10,
+                    ping_timeout=10,
+                    close_timeout=5,
                 ) as ws:
                     self._ws = ws
                     self._ws_connected = True

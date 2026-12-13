@@ -74,7 +74,13 @@ class BinanceFeed:
         while self._running:
             try:
                 log.info("Connecting to Binance WebSocket at %s...", self.ws_url)
-                async with websockets.connect(self.ws_url) as ws:
+                async with websockets.connect(
+                    self.ws_url,
+                    max_queue=8192,
+                    ping_interval=10,
+                    ping_timeout=10,
+                    close_timeout=5,
+                ) as ws:
                     log.info("Connected to Binance WebSocket")
                     delay = self.initial_reconnect_delay
 

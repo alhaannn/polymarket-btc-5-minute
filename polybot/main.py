@@ -1058,6 +1058,8 @@ async def run_paper(
                                 counterpart_prob=sig.counterpart_prob,
                                 data_receipt_ts=sig.data_receipt_ts,
                                 token_id=tok_id,
+                                model_prob=sig.model_prob,
+                                min_edge=float(getattr(config.strategy, "min_edge", 0.0) or 0.0),
                             )
                             engine.submit_order(order)
                             dash_state.add_log(
@@ -1126,6 +1128,8 @@ async def run_paper(
                                 counterpart_prob=sig.counterpart_prob,
                                 data_receipt_ts=sig.data_receipt_ts,
                                 token_id=tok_id,
+                                model_prob=sig.model_prob,
+                                min_edge=float(getattr(config.strategy, "min_edge", 0.0) or 0.0),
                             )
                             engine.submit_order(order)
                             risk.record_trade_placed(stake_usd)
@@ -1273,6 +1277,8 @@ async def run_paper(
                                 counterpart_prob=sig.counterpart_prob,
                                 data_receipt_ts=sig.data_receipt_ts,
                                 token_id=tok_id,
+                                model_prob=sig.model_prob,
+                                min_edge=float(getattr(config.strategy, "min_edge", 0.0) or 0.0),
                             )
                             engine.submit_order(order)
                             risk.record_trade_placed(sig.cost_usd, current_ts=now)
