@@ -44,17 +44,18 @@ log = logging.getLogger("polybot.telegram")
 
 TELEGRAM_MENU_COMMANDS = [
     {"command": "status", "description": "System, PM2 fleet, feeds & S3 health"},
-    {"command": "pnl", "description": "Today IST & cumulative M09+R46 Paper Fleet PnL"},
+    {"command": "pnl", "description": "Today IST & cumulative Live + Paper Fleet PnL"},
     {"command": "losses", "description": "Today losing trades, R46 exits & slippage"},
     {"command": "compare", "description": "Live vs R1+R2+R6 & 1C compounding compare"},
     {"command": "recorder", "description": "24/7 recorder status & live market feeds"},
     {"command": "s3", "description": "Multi-day S3 cloud archive & DB ledger"},
     {"command": "sync_now", "description": "Run immediate S3 upload & MD5 verification"},
-    {"command": "logs", "description": "Tail last 15 lines (paper/m09/recorder/s3)"},
+    {"command": "logs", "description": "Tail last 15 lines (live/paper/m09/recorder/s3)"},
     {"command": "help", "description": "Show command directory"},
 ]
 
 LOG_TARGET_MAP = {
+    "live": ("polybot-live-out.log", "polybot-live-error.log"),
     "recorder": ("polybot-recorder-out.log", "polybot-recorder-error.log"),
     "paper": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "b0": ("polybot-paper-out.log", "polybot-paper-error.log"),
@@ -341,7 +342,7 @@ class TelegramCommander:
             "<code>/recorder</code>  · 24/7 capture, Strike K, Spot &amp; queues\n"
             "<code>/s3</code>        · Multi-day S3 archive &amp; DB ledger\n"
             "<code>/sync_now</code>  · Run immediate S3 upload &amp; MD5 verify\n"
-            "<code>/logs</code>      · Tail last 15 lines (<code>recorder|paper|m09|s3</code>)</blockquote>",
+            "<code>/logs</code>      · Tail last 15 lines (<code>live|recorder|paper|m09|s3</code>)</blockquote>",
         ])
 
     def cmd_status(self, now_ts: Optional[float] = None) -> str:
@@ -434,12 +435,49 @@ class TelegramCommander:
                 f"{extra_line}"
             )
 
+        live_block = None
+        live_db = self.data_dir / "live_ledger.db"
+        if live_db.exists():
+            live_rep = query_bot_snapshot(live_db, d_start, d_end)
+            if live_rep:
+                from scripts.live_daily_digest import resolve_live_digest_meta
+                lmeta = resolve_live_digest_meta(
+                    env_path=self.data_dir.parent / ".env",
+                    control_state_path=self.data_dir / "live_control_state.json",
+                    rep=live_rep,
+                )
+                ld = live_rep["day"]
+                lc = live_rep["cum"]
+                le = live_rep["early"]
+                llt = live_rep["late"]
+                lseed = max(0.01, float(lmeta["seed_usd"]))
+                lroi = ((live_rep["equity_usd"] - lseed) / lseed) * 100.0
+                lwl = f"{ld['w']}/{ld['l']} ({ld['wr']:.0f}%)" if ld["n"] else "0/0 (--)"
+                leq_s = f"${live_rep['equity_usd']:.2f}"
+                ldp_s = f"{'+' if ld['pnl'] >= 0 else '-'}${abs(ld['pnl']):.2f}"
+                lcp_s = f"{'+' if lc['pnl'] >= 0 else '-'}${abs(lc['pnl']):.2f}"
+                ltbl = [
+                    "Bot        Eq($)    Today W/L    Day     Cum",
+                    "────────────────────────────────────────────────",
+                    f"{lmeta['tag']:<9}  {leq_s:<7}  {lwl:<11}  {ldp_s:<7} {lcp_s:<8}",
+                ]
+                op_s = "PAUSED" if lmeta["paused"] else "WORKING"
+                live_block = (
+                    f"<blockquote><b>Live Execution ({html.escape(lmeta['tag'])} · {op_s})</b>\n"
+                    f"<pre>{html.escape(chr(10).join(ltbl))}</pre></blockquote>\n"
+                    f"<b>{html.escape(lmeta['tag'])}</b>  ·  ${lseed:.0f} Seed ROI <code>{lroi:+.2f}%</code>  ·  DD <code>${lc['dd']:.2f}</code>\n"
+                    f"<code>  t≤245s {le['w']}W/{le['l']}L ({'+' if le['pnl'] >= 0 else '-'}${abs(le['pnl']):.2f})  |  t&gt;245s {llt['w']}W/{llt['l']}L ({'+' if llt['pnl'] >= 0 else '-'}${abs(llt['pnl']):.2f})</code>\n"
+                    f"<code>  Active ${lmeta['active_usd']:.2f} · Vault ${lmeta['vault_usd']:.2f} · Next Sweep ${lmeta['next_sweep_usd']:.2f} · C10 DailyCap {int(round(lmeta['c10_pct'] * 100))}%</code>"
+                )
+
         lines = [
             f"<b>Alphora Quant</b> · <i>Day {d_num} Performance</i>",
             f"<code>{day_str} · 00:00 IST → Now · {_now_ist_str(now_ts)}</code>",
             "",
-            "<blockquote><b>Paper Fleet Live Equity</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>",
         ]
+        if live_block:
+            lines.extend([live_block, ""])
+        lines.append("<blockquote><b>Paper Fleet Live Equity</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>")
         lines.extend(notes if notes else ["<i>No settled trade databases found yet.</i>"])
         return "\n".join(lines)
 
@@ -451,13 +489,23 @@ class TelegramCommander:
             "",
         ]
         any_loss = False
-        for short_name, full_key in [("B0", "B0 (paper)"), ("B9", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
-            disp_name, _ = resolve_paper_slot_meta(self.data_dir, short_name, full_key, None)
+        for short_name, full_key in [("LIVE", "LIVE"), ("B0", "B0 (paper)"), ("B9", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
             db_path = self.data_dir / dict(BOT_LEDGERS)[full_key]
+            if not db_path.exists():
+                continue
+            if full_key == "LIVE":
+                from scripts.live_daily_digest import resolve_live_digest_meta
+                disp_name = resolve_live_digest_meta(
+                    self.data_dir.parent / ".env",
+                    self.data_dir / "live_control_state.json",
+                )["tag"]
+            else:
+                disp_name, _ = resolve_paper_slot_meta(self.data_dir, short_name, full_key, None)
             rows = _ro_sqlite_query(
                 db_path,
                 "SELECT slug, side, winner, trigger_prob, avg_price, pnl_usd, exec_ts "
                 "FROM paper_trades WHERE exec_ts >= ? AND exec_ts < ? AND status='SETTLED' AND pnl_usd < 0 "
+                "AND exec_ts >= COALESCE((SELECT MAX(created_at_ts) FROM capital_transactions WHERE idempotency_key LIKE 'equity-reset-%' OR idempotency_key LIKE 'init-fresh-%'), 0) "
                 "ORDER BY exec_ts ASC",
                 (d_start, d_end),
             )

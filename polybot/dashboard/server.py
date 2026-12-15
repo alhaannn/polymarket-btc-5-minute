@@ -257,6 +257,8 @@ def create_dashboard_app(
             cap_dict["current_reversal_budget"] = rev_b
             cap_dict["sizing_mode"] = mgr_mode
             cap_dict["risk_overlay"] = getattr(capital_mgr, "risk_overlay", "none")
+            if hasattr(capital_mgr, "get_c10_status"):
+                cap_dict["c10_status"] = capital_mgr.get_c10_status()
         cap_dict["execution_mode"] = getattr(state, "execution_mode", "paper")
         return secure_response(JSONResponse(cap_dict))
 

@@ -313,53 +313,52 @@ function renderState(state) {
   const modePill = document.getElementById('pill-paper-mode');
   const titleEl = document.querySelector('.brand-title');
   const subTitleEl = document.querySelector('.brand-subtitle');
+  const sMode = state.sizing_mode || (state.capital && state.capital.sizing_mode) || 'fixed';
+  const rOverlay = (state.capital && state.capital.risk_overlay) || 'none';
+  const isVault10 = sMode === 'vault_10';
+  const isSmooth10 = sMode === 'smooth_10';
+  const isVolAdapt = sMode === 'vol_adapt';
+  const isDyn = isVault10 || isSmooth10 || isVolAdapt;
+  const isC10 = rOverlay === 'c10_daily_cap';
+  const isC08 = rOverlay === 'c08_equity_ema';
+  const nextStakeUsd = Number((state.capital && state.capital.current_initial_budget !== undefined) ? state.capital.current_initial_budget : (state.stake_usd !== undefined ? state.stake_usd : 1.0));
+  const seedUsd = Number(state.starting_equity_usd || (isDyn ? 10.0 : 50.0));
   if (modePill) {
     if (state.execution_mode === 'live') {
       modePill.className = 'status-pill mode-live';
-      modePill.innerHTML = '<span class="status-dot"></span> LIVE TRADING';
-      modePill.title = 'Live real-money trading mode on Polymarket CLOB.';
-      if (document.title.includes('Paper')) {
-        document.title = document.title.replace('Paper', 'Live');
+      const liveLbl = state.bot_label || (isEdge ? `LIVE • ${variantTag}` : 'LIVE TRADING');
+      modePill.innerHTML = `<span class="status-dot"></span> ${escapeHtml(liveLbl)}`;
+      modePill.title = isEdge
+        ? `${variantTag}: M09 Chainlink + R7 TWAP + R46 Trailing Stop + C4 Vault 10%${isC10 ? ' + C10 DailyCap 12%' : ''} (Live).`
+        : 'Live real-money trading mode on Polymarket CLOB.';
+      document.title = isEdge
+        ? `Polymarket 5m Live Workstation (${variantTag})`
+        : document.title.replace('Paper', 'Live');
+      if (titleEl) {
+        titleEl.textContent = isEdge
+          ? `Polymarket 5m Live Workstation (${variantTag})`
+          : 'Polymarket 5-Minute Live Trading Workstation';
       }
-      if (titleEl && !titleEl.textContent.includes('Live')) {
-        titleEl.textContent = 'Polymarket 5-Minute Live Trading Workstation';
-      }
+      const fSys = document.getElementById('val-footer-system');
+      const fSafe = document.getElementById('val-footer-safety');
+      if (fSys) fSys.textContent = 'Polymarket 5-Minute Live System';
+      if (fSafe) fSafe.textContent = '⚡ Live CLOB Trading Mode (Double-Gated)';
+      const ordersTab = document.getElementById('tab-orders');
+      if (ordersTab) ordersTab.textContent = 'Live Orders';
     } else if (isEdge) {
-      const sMode = state.sizing_mode || (state.capital && state.capital.sizing_mode) || 'fixed';
-      const isVault10 = sMode === 'vault_10';
-      const isSmooth10 = sMode === 'smooth_10';
-      const isVolAdapt = sMode === 'vol_adapt';
-      const isDyn = isVault10 || isSmooth10 || isVolAdapt;
       modePill.className = 'status-pill mode-paper';
       const fallbackLbl = isVault10
-        ? 'PAPER • CFG_0934 (M13+R7+C4)'
-        : (isSmooth10 ? 'PAPER 1 • CFG_0932 (M13+R7+C2)'
-          : (isVolAdapt ? 'PAPER 2 • CFG_0935 (M13+R7+C5)'
+        ? `PAPER • ${variantTag} (M09+R7+R46)`
+        : (isSmooth10 ? 'PAPER 1 • M09+R7+R46 (C2)'
+          : (isVolAdapt ? 'PAPER 2 • M09+R7+R46 (C5)'
             : (state.execution_mode === 'paper2' ? 'PAPER 2 • B11' : (state.execution_mode === 'paper1' ? 'PAPER 1 • B9' : 'PAPER • B0'))));
       const label = state.bot_label || fallbackLbl;
       modePill.innerHTML = `<span class="status-dot"></span> ${escapeHtml(label)}`;
       modePill.title = isDyn
-        ? `${variantTag}: M13 Binance-Led + R7 TWAP Lead + ${isVault10 ? 'C4 Profit-Ratchet Vault' : (isSmooth10 ? 'C2 Smooth 10%' : 'C5 Vol-Adaptive 12/9/5%')} (Paper).`
+        ? `${variantTag}: M09 Chainlink + R7 TWAP + R46 Trailing Stop + ${isVault10 ? 'C4 Vault' : (isSmooth10 ? 'C2 Smooth 10%' : 'C5 Vol-Adaptive')} (Paper).`
         : 'Path-A 60s TWAP Edge Paper Simulation (No real orders).';
       if (titleEl) {
         titleEl.textContent = `Polymarket 5m Quant Workstation (${variantTag})`;
-      }
-      if (subTitleEl && telem) {
-        const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
-        const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
-        const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
-        const zStr = `${Number(telem.z_min).toFixed(1)}`;
-        if (isVault10) {
-          subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10% ($${Number(state.stake_usd || 2).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
-        } else if (isSmooth10) {
-          subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C2 Smooth 10% Active ($${Number(state.stake_usd || 2).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
-        } else if (isVolAdapt) {
-          const vr = (telem.vol_regime || 'low').toUpperCase();
-          const vPct = vr === 'LOW' ? '12%' : (vr === 'MEDIUM' ? '9%' : '5%');
-          subTitleEl.innerHTML = `M13 Binance-Led + R7 TWAP (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C5 Vol-Adapt ${vr} ${vPct} ($${Number(state.stake_usd || 2.4).toFixed(2)} Next / $${Number(state.starting_equity_usd || 20).toFixed(0)} Seed)`;
-        } else {
-          subTitleEl.innerHTML = `60s TWAP Edge (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; $${Number(state.stake_usd || 5).toFixed(0)} Flat ($${Number(state.starting_equity_usd || 50).toFixed(0)} Seed)`;
-        }
       }
     } else if (state.execution_mode === 'paper1') {
       modePill.className = 'status-pill mode-paper';
@@ -370,6 +369,28 @@ function renderState(state) {
       modePill.innerHTML = '<span class="status-dot"></span> PAPER SIMULATION';
       modePill.title = 'Paper trading mode only. No live keys or real orders.';
     }
+  }
+  if (isEdge && subTitleEl && telem) {
+    const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
+    const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
+    const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
+    const zStr = `${Number(telem.z_min).toFixed(1)}`;
+    const sigSrc = telem.prefer_binance_spot ? 'M13 Binance-Led + R7 TWAP' : 'M09 Chainlink + R7 TWAP';
+    const r46Str = telem.trailing_prob_stop ? ' + R46 Trailing Stop' : '';
+    const ovStr = isC10 ? ' + C10 DailyCap 12%' : (isC08 ? ' + C08 EMA20' : '');
+    if (isVault10) {
+      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10%${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+    } else if (isSmooth10) {
+      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C2 Smooth 10% Active ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+    } else if (isVolAdapt) {
+      const vr = (telem.vol_regime || 'low').toUpperCase();
+      const vPct = vr === 'LOW' ? '12%' : (vr === 'MEDIUM' ? '9%' : '5%');
+      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C5 Vol-Adapt ${vr} ${vPct} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+    } else {
+      subTitleEl.innerHTML = `60s TWAP Edge (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; $${Number(state.stake_usd || 5).toFixed(0)} Flat ($${seedUsd.toFixed(0)} Seed)`;
+    }
+  } else if (isEdge && subTitleEl) {
+    subTitleEl.innerHTML = `${escapeHtml(variantTag)} &bull; M09 Chainlink + R7 TWAP + R46 Trailing Stop + C4 Vault 10%${isC10 ? ' + C10 DailyCap 12%' : ''} &bull; $${seedUsd.toFixed(0)} Seed &bull; $${nextStakeUsd.toFixed(2)} Next Stake`;
   }
 
   // 1. Bot status & pill
@@ -630,9 +651,10 @@ function renderState(state) {
   if (isEdge) {
     renderEdgeTelemetry(state, telem);
     if (stratRuleInfo && telem) {
+      const mText = telem.prefer_binance_spot ? '<span class="rule-highlight">M13 BN Lead</span>' : '<span class="rule-highlight">M09 Chainlink</span>';
       const r7Text = telem.require_twap_lead ? ' | <span class="rule-highlight">R7 TWAP Lead</span>' : '';
-      const m13Text = telem.prefer_binance_spot ? ' | <span class="rule-highlight">M13 BN Lead</span>' : '';
-      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${m13Text}${r7Text}`;
+      const r46Text = telem.trailing_prob_stop ? ' | <span class="rule-highlight">R46 Trailing Stop</span>' : '';
+      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${r7Text}${r46Text}`;
     }
   } else {
     const stepInit = document.getElementById('step-initial');
@@ -1000,7 +1022,9 @@ function renderPerformanceTab() {
   const isEdge = dashState && dashState.strategy_name === 'edge';
   const sMode = (dashState && (dashState.sizing_mode || (dashState.capital && dashState.capital.sizing_mode))) || 'fixed';
   const isDyn = ['vault_10', 'smooth_10', 'vol_adapt'].includes(sMode);
-  const curInitStake = (dashState && dashState.stake_usd) || (dashState && dashState.capital && dashState.capital.current_initial_budget) || (isDyn ? 2 : 5);
+  const curInitStake = (dashState && dashState.capital && dashState.capital.current_initial_budget !== undefined)
+    ? dashState.capital.current_initial_budget
+    : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : (isDyn ? 1.0 : 5.0));
   if (splitEl) {
     if (isEdge) {
       const wagered = Number(metrics.total_staked_usd || 0).toFixed(2);
@@ -1021,7 +1045,7 @@ function renderPerformanceTab() {
     const variant = (dashState && dashState.strategy_variant) || 'EDGE';
     const fees = Number(metrics.fees_paid_usd || 0).toFixed(3);
     if (revLabelEl) revLabelEl.textContent = 'Exact 5m Fees & Scope';
-    if (revCountEl) revCountEl.textContent = `${escapeHtml(variant)} • $${fees} Fees`;
+    if (revCountEl) revCountEl.textContent = `${variant} • $${fees} Fees`;
     if (mktCountEl) mktCountEl.textContent = `${performanceData.markets_observed} Session Markets (${performanceData.all_time_trades_count || metrics.total_trades} All-Time Rows)`;
     const sessRoiEl = document.getElementById('val-edge-session-roi');
     const feesPaidEl = document.getElementById('val-edge-fees-paid');
@@ -1277,14 +1301,12 @@ function renderEdgeTelemetry(state, telem) {
   }
   const srcPill = document.getElementById('pill-edge-signal-src');
   if (srcPill && telem) {
-    const showSrc = Boolean(telem.prefer_binance_spot || telem.require_twap_lead);
-    srcPill.style.display = showSrc ? '' : 'none';
-    if (showSrc) {
-      const parts = [];
-      if (telem.prefer_binance_spot) parts.push('M13 BN LEAD');
-      if (telem.require_twap_lead) parts.push('R7 TWAP LEAD');
-      srcPill.textContent = parts.join(' + ');
-    }
+    const parts = [];
+    parts.push(telem.prefer_binance_spot ? 'M13 BN LEAD' : 'M09 CHAINLINK');
+    if (telem.require_twap_lead) parts.push('R7 TWAP');
+    if (telem.trailing_prob_stop) parts.push('R46 STOP');
+    srcPill.style.display = '';
+    srcPill.textContent = parts.join(' + ');
   }
   const feePill = document.getElementById('pill-edge-fee-mode');
   if (feePill && telem) {
@@ -1524,11 +1546,16 @@ function renderCapital(cap) {
   const curVolReg = (typeof dashState !== 'undefined' && dashState && dashState.edge_telemetry && dashState.edge_telemetry.vol_regime) || 'low';
   const volAdaptPct = curVolReg === 'low' ? '12%' : (curVolReg === 'medium' ? '9%' : '5%');
   if (isEdge) {
-    const stakeVal = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || (isDynComp ? 2.0 : 5.0));
+    const rawStake = cap.current_initial_budget !== undefined
+      ? cap.current_initial_budget
+      : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : (isDynComp ? 1.0 : 5.0));
+    const stakeVal = Number(rawStake);
     const seedStakeEl = document.getElementById('val-edge-seed-stake');
     if (seedStakeEl) {
       if (isVault10 || isSmooth10) {
-        seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} Stake (10% Active)`;
+        const c10St = cap.c10_status || {};
+        const stakeDesc = (stakeVal <= 0 && c10St.daily_paused) ? '$0.00 (C10 Cap Paused)' : `$${stakeVal.toFixed(2)} Stake (10% Active)`;
+        seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • ${stakeDesc}`;
       } else if (isVolAdapt) {
         seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} (${curVolReg.toUpperCase()} ${volAdaptPct})`;
       } else {
@@ -1539,15 +1566,16 @@ function renderCapital(cap) {
     const oosLbl = document.getElementById('lbl-edge-oos-target');
     const oosEl = document.getElementById('val-edge-oos-target');
     const vTag = (dashState && dashState.strategy_variant) || (dashState && dashState.execution_mode === 'paper2' ? 'B11' : (dashState && dashState.execution_mode === 'paper1' ? 'B9' : 'B0'));
+    const rOv = cap.risk_overlay || 'none';
     if (oosEl) {
       if (isVault10) {
-        if (oosLbl) oosLbl.textContent = 'CFG_0934 (#1) BENCHMARK';
-        oosEl.textContent = '+292% 7D | 95.7% WR | 0/7 Red';
+        if (oosLbl) oosLbl.textContent = rOv === 'c10_daily_cap' ? 'M09_R7_R46_C4_C10 BENCHMARK' : (rOv === 'c08_equity_ema' ? 'M09_R7_R46_C4_C08 BENCHMARK' : 'M09_R7_R46_C4 BENCHMARK');
+        oosEl.textContent = '86.2% OOS WR | 2.04 PF | 0/7 Red';
       } else if (isSmooth10) {
-        if (oosLbl) oosLbl.textContent = 'CFG_0932 (#2) BENCHMARK';
+        if (oosLbl) oosLbl.textContent = 'M09_R7_R46_C2 BENCHMARK';
         oosEl.textContent = '+358% 7D | 95.7% WR | 0/7 Red';
       } else if (isVolAdapt) {
-        if (oosLbl) oosLbl.textContent = 'CFG_0935 (#3) BENCHMARK';
+        if (oosLbl) oosLbl.textContent = 'M09_R7_R46_C5 BENCHMARK';
         oosEl.textContent = '+443% 7D | 95.7% WR | 0/7 Red';
       } else {
         if (oosLbl) oosLbl.textContent = 'DAY-3 OOS BENCHMARK';
@@ -1558,9 +1586,9 @@ function renderCapital(cap) {
     }
     const msPillEdge = document.getElementById('pill-cap-ms44');
     if (msPillEdge) {
-      msPillEdge.className = 'status-pill status-running';
+      msPillEdge.className = (stakeVal <= 0 && cap.c10_status && cap.c10_status.daily_paused) ? 'status-pill status-stopped' : 'status-pill status-running';
       msPillEdge.textContent = isVault10
-        ? `C4 VAULT 10%: $${stakeVal.toFixed(2)}`
+        ? (rOv === 'c10_daily_cap' ? `C4+C10 STAKE: $${stakeVal.toFixed(2)}` : `C4 VAULT 10%: $${stakeVal.toFixed(2)}`)
         : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
           : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`));
     }
@@ -1783,13 +1811,15 @@ function renderCapital(cap) {
   const budgetsEl = document.getElementById('val-cap-budgets');
   if (budgetsEl) {
     if (isVault10) {
-      const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.0);
-      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C4 10% Active • $1 Min • $25 Cap • No Halts)`;
+      const rawB = cap.current_initial_budget !== undefined ? cap.current_initial_budget : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : 1.0);
+      const st = Number(rawB);
+      const c10Tag = (cap.risk_overlay === 'c10_daily_cap') ? ' • C10 DailyCap 12%' : ' • C4 Vault';
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic • $1 Min • $25 Cap${c10Tag}`;
     } else if (isSmooth10) {
-      const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.0);
+      const st = Number(cap.current_initial_budget !== undefined ? cap.current_initial_budget : 1.0);
       budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C2 10% Active • $1 Min • $25 Cap • Unvaulted)`;
     } else if (isVolAdapt) {
-      const st = Number(cap.current_initial_budget || (dashState && dashState.stake_usd) || 2.4);
+      const st = Number(cap.current_initial_budget !== undefined ? cap.current_initial_budget : 1.2);
       budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C5 ${curVolReg.toUpperCase()} ${volAdaptPct} • $1 Min • $25 Cap)`;
     } else if (isEdge) {
       const st = Number((dashState && dashState.stake_usd) || cap.current_initial_budget || 5.0);
@@ -1801,6 +1831,7 @@ function renderCapital(cap) {
 
   const shutdownEl = document.getElementById('val-cap-shutdown-status');
   if (shutdownEl) {
+    const c10 = cap.c10_status || {};
     if (cap.daily_shutdown_status) {
       const nowSec = Date.now() / 1000;
       if (cap.shutdown_until_ts && cap.shutdown_until_ts > nowSec) {
@@ -1812,6 +1843,18 @@ function renderCapital(cap) {
         shutdownEl.textContent = `SHUTDOWN ACTIVE (${cap.daily_shutdown_reason || 'Daily loss limit'})`;
       }
       shutdownEl.style.color = 'var(--color-red)';
+    } else if (c10.active) {
+      const pctStr = Math.round(Number(c10.daily_loss_pct || 0.12) * 100);
+      const bgt = Number(c10.daily_budget_usd || 2.05).toFixed(2);
+      const loss = Number(c10.day_loss_usd || 0.0).toFixed(2);
+      const rem = Number(c10.remaining_budget_usd || 2.05).toFixed(2);
+      if (c10.daily_paused) {
+        shutdownEl.textContent = `C10 PAUSED (Loss $${loss} / $${bgt} cap • $${rem} left • Resets 00:00 UTC)`;
+        shutdownEl.style.color = 'var(--color-red)';
+      } else {
+        shutdownEl.textContent = `CLEAR (C10 ${pctStr}% Cap: $${loss}/$${bgt} used • $${rem} left)`;
+        shutdownEl.style.color = 'var(--color-green)';
+      }
     } else {
       shutdownEl.textContent = `CLEAR (Dynamic Stop: 30% / min $6 • 3-Loss Pause)`;
       shutdownEl.style.color = 'var(--text-primary)';

@@ -84,6 +84,14 @@ class CapitalState:
     def active_shortfall(self) -> float:
         return round(self.active_shortfall_cents / 100.0, 2)
 
+    @property
+    def vault_baseline_usd(self) -> float:
+        return round(self.vault_baseline_cents / 100.0, 2)
+
+    @property
+    def vault_next_milestone_usd(self) -> float:
+        return round(self.vault_next_milestone_cents / 100.0, 2)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "total_equity": self.total_equity,

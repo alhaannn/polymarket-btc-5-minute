@@ -227,7 +227,10 @@ class CapitalManager:
         tot_before = self.state.total_equity_cents
 
         if auto_rebalance:
-            if self.enable_milestone_split and new_total_cents >= 4400:
+            if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                new_prot_cents = min(new_total_cents, prot_before) if self.sizing_mode == "vault_10" else 0
+                new_active_cents = new_total_cents - new_prot_cents
+            elif self.enable_milestone_split and new_total_cents >= 4400:
                 # 50/50 split (odd-cent allocation policy: active gets cents // 2, protected gets remainder)
                 new_active_cents = new_total_cents // 2
                 new_prot_cents = new_total_cents - new_active_cents
@@ -484,6 +487,10 @@ class CapitalManager:
 
     def get_c10_daily_remaining_budget_usd(self, current_ts: Optional[float] = None) -> float:
         """Compute remaining UTC daily loss budget for C10_DailyRiskCapOverlay."""
+        return float(self.get_c10_status(current_ts=current_ts)["remaining_budget_usd"])
+
+    def get_c10_status(self, current_ts: Optional[float] = None) -> Dict[str, Any]:
+        """Return structured UTC C10 daily risk cap status for dashboard/Telegram telemetry."""
         now = time.time() if current_ts is None else float(current_ts)
         utc_mid = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).replace(
             hour=0, minute=0, second=0, microsecond=0
@@ -496,7 +503,27 @@ class CapitalManager:
         baseline, series = self.ledger.get_settled_equity_series_after_reset(limit=250)
         peak_eq = max([self.state.total_equity] + ([baseline] if baseline is not None else []) + series)
         daily_budget = max(self.c10_min_daily_budget_usd, self.c10_daily_loss_pct * peak_eq)
-        return round(max(0.0, daily_budget - day_loss_usd), 4)
+        rem_budget = round(max(0.0, daily_budget - day_loss_usd), 4)
+        floor_active = (
+            self.c10_floor_small_account_usd > 0.0
+            and self.state.total_equity < self.c10_floor_small_account_usd
+            and self.state.active_capital + 1e-9 >= self.vault_min_stake_usd
+        )
+        daily_paused = (
+            self.risk_overlay == "c10_daily_cap"
+            and (rem_budget + 1e-9 < self.vault_min_stake_usd)
+            and not floor_active
+        )
+        return {
+            "active": self.risk_overlay == "c10_daily_cap",
+            "daily_loss_pct": self.c10_daily_loss_pct,
+            "min_daily_budget_usd": self.c10_min_daily_budget_usd,
+            "daily_budget_usd": round(daily_budget, 2),
+            "day_loss_usd": round(day_loss_usd, 2),
+            "remaining_budget_usd": round(rem_budget, 2),
+            "daily_paused": daily_paused,
+            "small_account_floor_active": floor_active,
+        }
 
     def get_c08_ema_equity_usd(self) -> float:
         """Compute 20-trade EMA total equity curve after the latest reset for C08_EquityEMAOverlay."""

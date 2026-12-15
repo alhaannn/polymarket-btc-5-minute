@@ -3,14 +3,38 @@ Monitoring, heartbeat tracking, and optional Telegram alerting service for polyb
 """
 from __future__ import annotations
 
+import html
 import logging
 import os
 import time
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import requests
 
 log = logging.getLogger("polybot.monitor")
+
+
+def _read_env_key_fallback(key: str, fallback_file: Optional[Path] = None) -> str:
+    val = os.getenv(key, "").strip()
+    if val:
+        return val
+    candidates = [fallback_file] if fallback_file else [Path(".env.s3"), Path(__file__).resolve().parent.parent / ".env.s3"]
+    for p in candidates:
+        if p and p.exists():
+            try:
+                for raw in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() == key:
+                        cleaned = v.strip().strip('"').strip("'")
+                        if cleaned:
+                            return cleaned
+            except Exception:
+                continue
+    return ""
 
 
 class TelegramAlerter:
@@ -21,9 +45,18 @@ class TelegramAlerter:
         bot_token: Optional[str] = None,
         chat_id: Optional[str] = None,
         timeout: float = 5.0,
+        env_fallback_file: Optional[Path] = None,
     ):
-        self.bot_token = bot_token or os.getenv("TELEGRAM_BOT_TOKEN", "")
-        self.chat_id = chat_id or os.getenv("TELEGRAM_CHAT_ID", "")
+        self.bot_token = (
+            bot_token
+            if bot_token is not None
+            else _read_env_key_fallback("TELEGRAM_BOT_TOKEN", env_fallback_file)
+        )
+        self.chat_id = (
+            chat_id
+            if chat_id is not None
+            else _read_env_key_fallback("TELEGRAM_CHAT_ID", env_fallback_file)
+        )
         self.timeout = timeout
         self.enabled = bool(self.bot_token and self.chat_id)
 
@@ -32,7 +65,7 @@ class TelegramAlerter:
         else:
             log.debug("Telegram alerting disabled (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing)")
 
-    def send_message(self, text: str) -> bool:
+    def send_message(self, text: str, parse_mode: str = "Markdown") -> bool:
         """Sends a text message via Telegram Bot API."""
         if not self.enabled:
             return False
@@ -41,7 +74,8 @@ class TelegramAlerter:
         payload = {
             "chat_id": self.chat_id,
             "text": text,
-            "parse_mode": "Markdown",
+            "parse_mode": parse_mode,
+            "disable_web_page_preview": True,
         }
         try:
             r = requests.post(url, json=payload, timeout=self.timeout)
@@ -49,6 +83,147 @@ class TelegramAlerter:
         except Exception as e:
             log.warning("Telegram notification failed: %s", e)
             return False
+
+    def send_html(self, html_text: str) -> bool:
+        """Sends an Apple-style HTML formatted alert via Telegram Bot API."""
+        return self.send_message(html_text, parse_mode="HTML")
+
+    def send_live_entry_alert(
+        self,
+        slug: str,
+        side: str,
+        price: float,
+        shares: float,
+        cost_usd: float,
+        p_cal: Optional[float] = None,
+        z_score: Optional[float] = None,
+        edge: Optional[float] = None,
+        active_usd: float = 10.0,
+        vault_usd: float = 0.0,
+        next_sweep_usd: float = 15.0,
+        label: str = "M09·C4+10",
+    ) -> bool:
+        p_s = f"{p_cal * 100:.1f}%" if p_cal is not None else "--"
+        z_s = f"{z_score:.2f}" if z_score is not None else "--"
+        e_s = f"{edge * 100:+.2f}%" if edge is not None else "--"
+        msg = "\n".join([
+            f"🟢 <b>LIVE · {html.escape(label)}</b> · <i>Entry Filled</i>",
+            f"<code>{html.escape(slug)}</code>",
+            "",
+            "<blockquote>"
+            f"Side     <b>{html.escape(side)}</b> @ <code>${price:.3f}</code>\n"
+            f"Size     <code>${cost_usd:.2f}</code> (<code>{shares:.2f} sh</code>)\n"
+            f"Model    P_cal <code>{p_s}</code> · Z <code>{z_s}</code> · Edge <code>{e_s}</code>\n"
+            f"Capital  Active <code>${active_usd:.2f}</code> · Vault <code>${vault_usd:.2f}</code> · Next <code>${next_sweep_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
+    def send_live_settlement_alert(
+        self,
+        slug: str,
+        side: str,
+        winner: str,
+        payout_usd: float,
+        pnl_usd: float,
+        seed_equity_usd: float,
+        total_equity_usd: float,
+        active_usd: float,
+        vault_usd: float,
+        next_sweep_usd: float,
+        c10_status: Optional[Dict[str, Any]] = None,
+        label: str = "M09·C4+10",
+    ) -> bool:
+        won = winner == side
+        icon = "✅" if won else "❌"
+        roi_pct = ((total_equity_usd - seed_equity_usd) / seed_equity_usd * 100.0) if seed_equity_usd > 0 else 0.0
+        c10 = c10_status or {}
+        c10_line = (
+            f"\nC10 Cap  Used <code>${float(c10.get('day_loss_usd', 0.0)):.2f}/${float(c10.get('daily_budget_usd', 2.05)):.2f}</code> · Left <code>${float(c10.get('remaining_budget_usd', 2.05)):.2f}</code>"
+            if c10.get("active")
+            else ""
+        )
+        msg = "\n".join([
+            f"{icon} <b>LIVE · {html.escape(label)}</b> · <i>Position Settled</i>",
+            f"<code>{html.escape(slug)}</code>",
+            "",
+            "<blockquote>"
+            f"Result   <b>{html.escape(side)} → {html.escape(winner)}</b>\n"
+            f"Payout   <code>${payout_usd:.2f}</code> · Net PnL <b>{pnl_usd:+.2f}</b>\n"
+            f"Equity   <code>${total_equity_usd:.2f}</code> (Seed ROI <code>{roi_pct:+.2f}%</code>)\n"
+            f"Pool     Active <code>${active_usd:.2f}</code> · Vault <code>${vault_usd:.2f}</code> · Next Sweep <code>${next_sweep_usd:.2f}</code>"
+            f"{c10_line}"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
+    def send_live_r46_exit_alert(
+        self,
+        slug: str,
+        side: str,
+        exit_price: float,
+        shares: float,
+        payout_usd: float,
+        pnl_usd: float,
+        seed_equity_usd: float,
+        total_equity_usd: float,
+        active_usd: float,
+        vault_usd: float,
+        next_sweep_usd: float,
+        label: str = "M09·C4+10",
+    ) -> bool:
+        roi_pct = ((total_equity_usd - seed_equity_usd) / seed_equity_usd * 100.0) if seed_equity_usd > 0 else 0.0
+        msg = "\n".join([
+            f"🛡️ <b>LIVE · {html.escape(label)}</b> · <i>R46 Trailing Stop Exit</i>",
+            f"<code>{html.escape(slug)}</code>",
+            "",
+            "<blockquote>"
+            f"Exit     <b>SELL {html.escape(side)}</b> @ <code>${exit_price:.3f}</code> (<code>{shares:.2f} sh</code>)\n"
+            f"Salvage  <code>${payout_usd:.2f}</code> · Net PnL <b>{pnl_usd:+.2f}</b>\n"
+            f"Equity   <code>${total_equity_usd:.2f}</code> (Seed ROI <code>{roi_pct:+.2f}%</code>)\n"
+            f"Pool     Active <code>${active_usd:.2f}</code> · Vault <code>${vault_usd:.2f}</code> · Next Sweep <code>${next_sweep_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
+    def send_live_vault_sweep_alert(
+        self,
+        locked_usd: float,
+        total_vault_usd: float,
+        active_usd: float,
+        next_sweep_usd: float,
+        label: str = "M09·C4+10",
+    ) -> bool:
+        msg = "\n".join([
+            f"🏦 <b>LIVE · {html.escape(label)}</b> · <i>C04 Vault Sweep</i>",
+            "",
+            "<blockquote>"
+            f"Locked   <code>+${locked_usd:.2f}</code> swept to Protected Vault\n"
+            f"Vault    <b>${total_vault_usd:.2f}</b> (Immune to trading losses)\n"
+            f"Active   <code>${active_usd:.2f}</code> · Next Sweep <code>${next_sweep_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
+    def send_live_c10_pause_alert(
+        self,
+        day_loss_usd: float,
+        daily_budget_usd: float,
+        remaining_budget_usd: float,
+        active_usd: float,
+        vault_usd: float,
+        label: str = "M09·C4+10",
+    ) -> bool:
+        msg = "\n".join([
+            f"⏸️ <b>LIVE · {html.escape(label)}</b> · <i>C10 Daily Risk Cap Pause</i>",
+            "",
+            "<blockquote>"
+            f"UTC Loss <code>-${day_loss_usd:.2f}</code> reached cap (Budget <code>${daily_budget_usd:.2f}</code> · Left <code>${remaining_budget_usd:.2f}</code>)\n"
+            f"Action   New entries paused until <code>00:00 UTC</code> reset\n"
+            f"Pool     Active <code>${active_usd:.2f}</code> · Vault <code>${vault_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
 
     def send_trade_alert(
         self,

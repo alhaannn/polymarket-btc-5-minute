@@ -303,6 +303,7 @@ class RiskConfig:
     risk_overlay: str = "none"  # "none", "c10_daily_cap", "c08_equity_ema"
     c10_daily_loss_pct: float = 0.12
     c10_min_daily_budget_usd: float = 2.00
+    c10_floor_small_account_usd: float = 0.0
     c08_ema_trades: int = 20
     c08_min_multiplier: float = 0.50
     disable_daily_shutdown: bool = False
@@ -335,6 +336,7 @@ class RiskConfig:
             risk_overlay=os.getenv("RISK_OVERLAY", "none"),
             c10_daily_loss_pct=_get_env_val("C10_DAILY_LOSS_PCT", 0.12, float),
             c10_min_daily_budget_usd=_get_env_val("C10_MIN_DAILY_BUDGET_USD", 2.00, float),
+            c10_floor_small_account_usd=_get_env_val("C10_FLOOR_SMALL_ACCOUNT_USD", 0.0, float),
             c08_ema_trades=_get_env_val("C08_EMA_TRADES", 20, int),
             c08_min_multiplier=_get_env_val("C08_MIN_MULTIPLIER", 0.50, float),
             disable_daily_shutdown=_get_env_val("DISABLE_DAILY_SHUTDOWN", False, bool),
