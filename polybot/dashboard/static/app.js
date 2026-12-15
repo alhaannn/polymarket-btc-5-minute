@@ -1487,12 +1487,10 @@ function renderCapital(cap) {
   const seedBase = Number((dashState && dashState.starting_equity_usd) || (isDynComp ? 20.0 : (isEdge ? 50.0 : 11.0)));
   const totalSubEl = document.getElementById('val-cap-total-sub');
   if (totalSubEl) {
-    if (isLive && !isDynComp) {
-      if (totEq < 1.0) {
-        totalSubEl.textContent = 'Live Wallet (Awaiting Deposit, Min $1.00)';
-      } else {
-        totalSubEl.textContent = 'Live Polymarket Collateral';
-      }
+    if (isLive && totEq < 1.0) {
+      totalSubEl.textContent = 'Live Wallet (Awaiting Deposit, Min $1.00)';
+    } else if (isLive && !isDynComp) {
+      totalSubEl.textContent = 'Live Polymarket Collateral';
     } else if (isDynComp) {
       const diff = totEq - seedBase;
       const modeLbl = isVault10 ? 'C4 Vault' : (isSmooth10 ? 'C2 Smooth 10%' : 'C5 Vol-Adapt');
@@ -1554,8 +1552,12 @@ function renderCapital(cap) {
     if (seedStakeEl) {
       if (isVault10 || isSmooth10) {
         const c10St = cap.c10_status || {};
-        const stakeDesc = (stakeVal <= 0 && c10St.daily_paused) ? '$0.00 (C10 Cap Paused)' : `$${stakeVal.toFixed(2)} Stake (10% Active)`;
-        seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • ${stakeDesc}`;
+        const stakeDesc = (isLive && actCap < 1.0)
+          ? '$0.00 (Awaiting Deposit, Min $1.00)'
+          : ((stakeVal <= 0 && c10St.daily_paused) ? '$0.00 (C10 Cap Paused)' : `$${stakeVal.toFixed(2)} Stake (10% Active)`);
+        seedStakeEl.textContent = (isLive && totEq < 1.0)
+          ? `Live Wallet $${totEq.toFixed(2)} • ${stakeDesc}`
+          : `$${seedBase.toFixed(2)} Seed • ${stakeDesc}`;
       } else if (isVolAdapt) {
         seedStakeEl.textContent = `$${seedBase.toFixed(2)} Seed • $${stakeVal.toFixed(2)} (${curVolReg.toUpperCase()} ${volAdaptPct})`;
       } else {

@@ -230,6 +230,11 @@ class CapitalManager:
             if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
                 new_prot_cents = min(new_total_cents, prot_before) if self.sizing_mode == "vault_10" else 0
                 new_active_cents = new_total_cents - new_prot_cents
+                if self.sizing_mode == "vault_10" and new_total_cents > 0 and (
+                    tot_before == 0 or (self.state.realized_profit_cents == 0 and self.state.realized_loss_cents == 0 and prot_before == 0)
+                ):
+                    self.state.vault_baseline_cents = new_total_cents
+                    self.state.vault_next_milestone_cents = new_total_cents + self.vault_milestone_step_cents
             elif self.enable_milestone_split and new_total_cents >= 4400:
                 # 50/50 split (odd-cent allocation policy: active gets cents // 2, protected gets remainder)
                 new_active_cents = new_total_cents // 2

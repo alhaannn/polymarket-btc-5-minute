@@ -422,13 +422,15 @@ async def run_paper(
         except Exception as e:
             log.error("Failed to initialize Live CLOB client: %s", e)
         engine = LiveExecutionEngine(config=config, clob_client=clob_client, ledger=ledger)
-        # Fetch live on-chain/CLOB wallet balance immediately on startup
-        live_wallet_bal = engine.get_wallet_balance(force_refresh=True)
-        env_start = os.getenv("STARTING_EQUITY_USD")
-        if (live_wallet_bal <= 0.0 or (is_paused and live_wallet_bal < 1.0)) and env_start:
-            live_wallet_bal = float(env_start)
-        capital_mgr.sync_live_wallet_balance(live_wallet_bal)
-        log.info("Live wallet balance linked to CapitalManager on startup: $%.2f", live_wallet_bal)
+        # Fetch real-time Polymarket CLOB / on-chain wallet balance using live credentials
+        if clob_client is not None:
+            live_wallet_bal = engine.get_wallet_balance(force_refresh=True)
+            capital_mgr.sync_live_wallet_balance(live_wallet_bal)
+            if live_wallet_bal > 0.0:
+                dash_state.starting_equity_usd = live_wallet_bal
+            log.info("Live wallet balance linked to CapitalManager on startup: $%.2f", live_wallet_bal)
+        else:
+            log.warning("Live CLOB client unavailable on startup; retaining ledger balance $%.2f", capital_mgr.state.total_equity)
     else:
         engine = PaperExecutionEngine(config.strategy, ledger=ledger)
     client = PolymarketClient(config.feeds.gamma_rest_url, config.feeds.clob_rest_url)
@@ -686,16 +688,15 @@ async def run_paper(
             now = time.time()
 
             # Dynamic live wallet balance synchronization (sub-second polling & scaling)
-            if is_live and hasattr(engine, "get_wallet_balance") and (now - last_balance_poll_ts >= 1.0):
+            if is_live and hasattr(engine, "get_wallet_balance") and getattr(engine, "clob_client", None) is not None and (now - last_balance_poll_ts >= 1.0):
                 last_balance_poll_ts = now
                 open_exp = engine.get_open_exposure()
                 current_bal = engine.get_wallet_balance()
-                env_start = os.getenv("STARTING_EQUITY_USD")
-                if (current_bal <= 0.0 or (is_paused and current_bal < 1.0)) and env_start:
-                    current_bal = float(env_start)
-                if open_exp <= 0.0 and (not is_paused or current_bal >= 1.0) and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
+                if open_exp <= 0.0 and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
                     old_tot = capital_mgr.state.total_equity
                     capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
+                    if old_tot <= 0.0 and current_bal > 0.0:
+                        dash_state.starting_equity_usd = current_bal
                     dash_cap = _build_capital_dash_payload(
                         capital_mgr,
                         engine,

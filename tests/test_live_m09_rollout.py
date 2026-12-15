@@ -70,6 +70,15 @@ def test_live_m09_c4_c10_205_floor_and_vault_sync(tmp_path: Path):
         c10_min_daily_budget_usd=2.05,
         disable_daily_shutdown=True,
     )
+    # Unfunded -> real $0.00 sync -> deposit $10.00 auto-calibrates $15.00 next sweep & $1.00 stake
+    mgr2.sync_live_wallet_balance(0.0, auto_rebalance=True)
+    assert mgr2.state.total_equity == pytest.approx(0.00)
+    assert mgr2.get_dynamic_edge_stake_usd() == pytest.approx(0.00)
+    mgr2.sync_live_wallet_balance(10.0, auto_rebalance=True)
+    assert mgr2.state.total_equity == pytest.approx(10.00)
+    assert mgr2.state.vault_next_milestone_usd == pytest.approx(15.00)
+    assert mgr2.get_dynamic_edge_stake_usd() == pytest.approx(1.00)
+
     mgr2.process_settlement("live-w1", net_pnl_usd=5.20, fee_usd=0.02, signal_type="EDGE")
     assert mgr2.state.protected_capital > 0.0
     vault_before = mgr2.state.protected_capital
