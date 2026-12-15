@@ -280,21 +280,33 @@ def test_edge_strategy_phantom_sell_prevented_after_buy_rejection(tmp_path: Path
     assert orphan_sell.reject_reason == "no_open_position"
 
 
-def test_c10_small_account_floor_keeps_paper_trading_no_matter_what(tmp_path: Path):
+def test_c10_small_account_floor_keeps_paper_trading_below_10_only(tmp_path: Path):
     day1_ts = datetime.datetime(2026, 12, 15, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp()
     mgr = CapitalManager(
         db_path=tmp_path / "c10_small.db",
         starting_equity_usd=10.0,
         sizing_mode="vault_10",
         risk_overlay="c10_daily_cap",
-        c10_floor_small_account_usd=25.0,
+        c10_floor_small_account_usd=10.0,
         disable_daily_shutdown=True,
     )
     assert mgr.get_dynamic_edge_stake_usd(current_ts=day1_ts) == pytest.approx(1.00)
 
-    # Lose $1.27 on a $10 account -> rem_budget = $2.00 - $1.27 = $0.73 (< $1.00)
-    # Without floor this halted at $0.00; with small-account floor (< $25) it stays $1.00!
+    # Lose $1.27 on $10.00 -> equity=$8.73 (< $10.00) -> matches Notebook 06 sub_initial_base_bet ($1.00 floor)
     mgr.process_settlement("c10-s1", net_pnl_usd=-0.26, fee_usd=0.02, signal_type="EDGE")
     mgr.process_settlement("c10-s2", net_pnl_usd=-1.01, fee_usd=0.01, signal_type="EDGE")
     assert mgr.state.total_equity == pytest.approx(8.73, abs=1e-2)
     assert mgr.get_dynamic_edge_stake_usd(current_ts=day1_ts) == pytest.approx(1.00)
+
+    # Once equity scales >= $10.00 ($12.00), C10 strict daily-loss halt applies normally when rem_budget < $1.00
+    mgr2 = CapitalManager(
+        db_path=tmp_path / "c10_above10.db",
+        starting_equity_usd=12.0,
+        sizing_mode="vault_10",
+        risk_overlay="c10_daily_cap",
+        c10_floor_small_account_usd=10.0,
+        disable_daily_shutdown=True,
+    )
+    mgr2.process_settlement("c10-a1", net_pnl_usd=-1.20, fee_usd=0.01, signal_type="EDGE")
+    assert mgr2.state.total_equity == pytest.approx(10.80, abs=1e-2)
+    assert mgr2.get_dynamic_edge_stake_usd(current_ts=day1_ts) == pytest.approx(0.00)
