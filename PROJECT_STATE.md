@@ -6,9 +6,9 @@
 
 ---
 
-## 1. Current Status & Roadmap (Updated `2026-12-15 IST` — Kaggle `M09+R7+R46` Top-3 Paper Deployment)
+## 1. Current Status & Roadmap (Updated `2026-12-16 IST` — Live `M09+R7+R46` + `C04+C10` Migration)
 
-We completed the **`1,321`-trial expanded Kaggle discovery (`kaggle_run_phase2_final`)** and the **`6`-model `$10`-seed / `$1`-floor Head-to-Head Tournament (`paper_vs_challengers_w1`)** across the 7-day (`2,011` window / `6.98` day) archive, ported **`R46_TrailingProbStop`** + **`C10_DailyRiskCapOverlay`** + **`C08_EquityEMAOverlay`** behind opt-in production flags, and upgraded the EC2 paper fleet (`polybot-paper`, `polybot-paper1`, `polybot-paper2`, `$10.00` clean reset) from the failing `M13` configs to the **Top 3 `M09+R7+R46` contenders** while keeping `polybot-live` untouched.
+We completed the **`1,321`-trial expanded Kaggle discovery (`kaggle_run_phase2_final`)** and the **`6`-model `$10`-seed / `$1`-floor Head-to-Head Tournament (`paper_vs_challengers_w1`)** across the 7-day (`2,011` window / `6.98` day) archive, ported **`R46_TrailingProbStop`** + **`C10_DailyRiskCapOverlay`** + **`C08_EquityEMAOverlay`** behind opt-in production flags, upgraded the EC2 paper fleet (`polybot-paper`, `polybot-paper1`, `polybot-paper2`, `$10.00` clean reset), and migrated **`polybot-live`** (`id 13`, `/`, `127.0.0.1:8080`, `data/live_ledger.db`) to **`M09__R07+R46__C04+C10`** (`$10.00` clean reset, preserved **`PAUSED`** state awaiting wallet funding & manual dashboard **Run**).
 
 ### What We Have Built & Deployed So Far
 1. **Kaggle Discovery & Head-to-Head Tournament Findings (`2026-12-14` – `2026-12-15`):**
@@ -21,7 +21,11 @@ We completed the **`1,321`-trial expanded Kaggle discovery (`kaggle_run_phase2_f
    - **Strategy & Config (`polybot/config.py`, `strategy.py`):** Added opt-in `TRAILING_PROB_STOP` (`R46`: triggers taker `SELL` / `EARLY_EXIT` when `tau >= 20s`, `peak_p - p_cal >= 0.28`, and `best_bid - p_cal >= 0.05` using `use_5m_crypto_fee`), keeping `StrategyConfig` default `False` (`polybot-live` unaffected).
    - **Capital Overlays (`polybot/capital/ledger.py`, `manager.py`):** Added opt-in `RISK_OVERLAY` (`c10_daily_cap` `12%` / `$2.00` UTC daily loss cap; `c08_equity_ema` 20-trade EMA drawdown throttle), plus early-exit arbiter/open-position handling in `polybot/main.py` and Telegram labels (`M09·C4+10`, `M09·C4`, `M09·C4+08`) in `scripts/s3_nightly_sync.py` & `telegram_commander.py`.
    - **EC2 Rollout (`$10.00` Clean Reset, History Preserved):** Backed up `.env.paper*` (`*.bak_m13_before_m09`), reset `paper_ledger.db`, `paper1_ledger.db`, `paper2_ledger.db` cleanly to `$10.00` (`$1.00` base floor), and restarted `polybot-paper`, `polybot-paper1`, `polybot-paper2`, and `polybot-telegram` (verified by `47/47` local tests and `19/19` EC2 pytest checks).
-3. **Dec 13 Execution Latency & WebSocket Patch (`cf800f7`):**
+3. **Live `polybot-live` Migration to `M09__R07+R46__C04+C10` (`2026-12-16 IST`):**
+   - **Strategy & Capital Config (`.env`):** Mirrored `M09_088_094` (Chainlink spot + 60s TWAP, `[0.88, 0.94]`, `220–285s`, `edge >= 2.5%`, `Z >= 1.3`, `400ms` latency, `USE_5M_CRYPTO_FEE=true`) + `R07_TwapLead` + `R46_TrailingProbStop` (`EARLY_EXIT=false`, `TRAILING_PROB_STOP=true`, `tau_min=20s`, cushion `0.05`) + `C04_Vault` (`$10.00` seed, `$1.00` base/sub-`$10` floor, first sweep at `$15.00`) + `C10_DailyRiskCapOverlay` (`12%`, **`$2.05` min daily loss floor** so one `-$1.01` loss leaves `$1.04 >= $1.00` for a second recovery trade before UTC daily pause).
+   - **Operational Safety & Persistence:** Backed up `.env` & `data/live_ledger.db`, reset `live_ledger.db` non-destructively to `$10.00` (`Active $10.00 / Vault $0.00 / Next Sweep $15.00`, `91` prior rows preserved as `PRE-RESET`), persisted `PAUSED` operational state (`data/live_control_state.json`), and fixed synchronous CLOB `R46` early-exit settlement & `C4`-preserving wallet sync in `polybot/main.py` + `capital/manager.py`.
+   - **Live UI & Telegram Reporting:** Updated `/` dashboard to display `M09_R7_R46_C4_C10`, `$10` seed, `$1.00` stake, `$15.00` next sweep, and live `C10` cap status; wired `TelegramAlerter` (`polybot/monitor.py`) for live entry, settlement, `R46` early exit, `C04` sweep, and `C10` pause alerts; added `scripts/live_daily_digest.py` (`00:00 IST` cron) and `/pnl` / `/losses` / `/logs live` support in `scripts/telegram_commander.py` (leaving `scripts/s3_nightly_sync.py` completely unchanged).
+4. **Dec 13 Execution Latency & WebSocket Patch (`cf800f7`):**
    - Guarded post-latency fill prices against upward price spikes (`price_max` + minimum post-latency edge check) across `polybot/execution/paper.py`, `base.py`, `backtest/engine.py`.
 4. **Quantitative Research Universe Expansion & Kaggle Infrastructure (`polybot/research/`, `kaggle/`):**
    - Expanded from `15 × 15 × 5` to **`30 Models × 50 Rules × 10 Compounding Strategies`** ([RESEARCH_UNIVERSE_EXPANSION.md](./RESEARCH_UNIVERSE_EXPANSION.md)) with compatibility gating (`polybot/research/compatibility.py`, `composer.py`).
@@ -30,22 +34,20 @@ We completed the **`1,321`-trial expanded Kaggle discovery (`kaggle_run_phase2_f
    - Switched `polybot-recorder` to **24/7 continuous capture** (`--max-hours 0 --min-free-gb 1.5`) paired with cron **`--enable-prune --prune-hours 48`** and live full-bucket S3 usage & monthly bill estimator at `/recorder/`.
 
 ### What Remains / Next Priorities
-1. **Validate `M09+R7+R46` Live Paper Fills on EC2:**
-   - Observe real-time CLOB bid fills during `R46_TrailingProbStop` exits and `C10_DailyRiskCapOverlay` pacing across `polybot-paper`, `paper1`, and `paper2`.
+1. **Fund & Resume `polybot-live` (`PAUSED`):**
+   - Deposit `$10.00+ USDC.e` to `0x5923CFc24AA6f876f27bc9257890126a8c3E72B6` and click **Run** on `/` when ready to trade live under `M09__R07+R46__C04+C10`.
 2. **Accumulate `>= 14–30` Days & Run Weekly Notebook `05`:**
-   - Run `kaggle/notebooks/05_unified_research_pipeline.ipynb` (`weekend_incremental`) once `>= 14` days of S3 archives accumulate; deploy **`M09__R07+R46__C04+C10`** to `polybot-live` only after achieving **`FINAL_PROMOTION_CERTIFIED`** and live-paper fill parity.
+   - Run `kaggle/notebooks/05_unified_research_pipeline.ipynb` (`weekend_incremental`) once `>= 14` days of S3 archives accumulate; review `FINAL_PROMOTION_CERTIFIED` status.
 3. **Before March AWS Account Expiry (Migration):**
    - Sync `s3://alphora-polymarket-btc-archive` inside `eu-west-1` and cut over EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs to the new AWS account.
 
 ---
 
-## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-15 IST` — Top-3 `M09+R7+R46` Fleet + 24/7 Recorder)
-
-Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
+## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-16 IST` — Live `M09+R7+R46` + Paper Fleet + 24/7 Recorder)
 
 | PM2 Name | Route / Port | Ledger / Data | Status / Config Summary |
 | :--- | :---: | :--- | :--- |
-| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`33D+` uptime), `$0.03` equity — **untouched** |
+| **`polybot-live`** | `/` (`8080`) | `data/live_ledger.db` | Online (**`PAUSED`**), **`M09_R7_R46_C4_C10`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` + `C10 DailyCap 12%` (`$10.00` start / `$2.05` daily floor) |
 | **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`M09_R7_R46_C4_C10`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` + `C10 DailyCap 12%` (`$10.00` start) |
 | **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`M09_R7_R46_C4`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` (`$10.00` start) |
 | **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`M09_R7_R46_C4_C08`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` + `C08 EMA20` (`$10.00` start) |
