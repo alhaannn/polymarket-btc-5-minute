@@ -211,6 +211,8 @@ def evaluate_oos_validation(
     min_days_for_final_tier: float = 14.0,
     precomputed_panels: Optional[Sequence[PrecomputedWindowPanel]] = None,
     full_report: Optional[SimulationReport] = None,
+    base_stake_usd: float = 1.00,
+    sub_initial_base_bet: bool = False,
 ) -> OOSValidationReport:
     """
     Execute causal end-to-end replay across `[train + val + oos]`, then score strict
@@ -223,6 +225,8 @@ def evaluate_oos_validation(
             initial_equity_usd=initial_equity_usd,
             flat_benchmark_stake_usd=flat_benchmark_stake_usd,
             allow_partial_fills=allow_partial_fills,
+            base_stake_usd=base_stake_usd,
+            sub_initial_base_bet=sub_initial_base_bet,
         )
         full_report = runner.run(all_windows, precomputed_panels=precomputed_panels)
 

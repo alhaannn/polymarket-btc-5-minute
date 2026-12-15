@@ -165,6 +165,14 @@ def test_10k_block_bootstrap_monte_carlo_seeds_and_stress_overlays():
     assert mc1.stress_cost_shock_20.p05_terminal_equity_usd <= mc1.baseline_20.p05_terminal_equity_usd
     assert mc1.stress_cold_streak_20.p05_terminal_equity_usd < mc1.baseline_20.p05_terminal_equity_usd
 
+    # Chunked streaming MC matches single-batch MC statistically while staying low-RAM
+    mc_full = run_monte_carlo_stress(
+        "CFG_GOOD", good_trades, n_simulations=10_000, horizon_trades=120, rng_seed=12345, backend="cpu", chunk_size=10_000
+    )
+    assert mc_full.baseline_20.n_simulations == 10_000
+    assert abs(mc_full.baseline_20.median_terminal_equity_usd - mc1.baseline_20.median_terminal_equity_usd) < 0.75
+    assert mc_full.mc_gate_passed == mc1.mc_gate_passed
+
     # Bad expectancy sequence must trigger hard MC rejection gate
     bad_trades = _make_sim_trades(n_trades=80, win_rate_every=4)  # 75% WR at 0.89 ask is deeply -EV!
     mc_bad = run_monte_carlo_stress("CFG_BAD", bad_trades, n_simulations=2000, horizon_trades=100, rng_seed=99, backend="cpu")

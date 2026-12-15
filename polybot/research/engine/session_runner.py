@@ -13,9 +13,13 @@ Connects:
 from __future__ import annotations
 
 import concurrent.futures
+import copy
+import ctypes
 import dataclasses
 import datetime
+import gc
 import math
+import multiprocessing
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -42,7 +46,31 @@ from polybot.research.engine.rule_evaluator import (
     apply_rule_sizing_modifiers,
     evaluate_post_entry_exits,
 )
-from polybot.research.engine.sim_broker import SimBroker, SimOrder, SimPosition
+from polybot.research.engine.sim_broker import SimBroker, SimOrder, SimPosition, enforce_sub_initial_base_bet
+
+
+def trim_process_heap() -> None:
+    """Run cyclic GC and release freed glibc heap pages back to Linux OS (`malloc_trim(0)`)."""
+    gc.collect()
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim_fn = getattr(libc, "malloc_trim", None)
+        if trim_fn is not None:
+            trim_fn(0)
+    except Exception:
+        pass
+
+
+@dataclass
+class SessionResumeState:
+    """Serializable cross-split session snapshot enabling Dev -> OOS stitching without holding all panels."""
+
+    session: SessionContext
+    initial_equity_usd: float
+    rejected_count: int
+    daily_pnl: Dict[str, float]
+    equity_curve: List[float]
+    trades: List[SimPosition]
 
 
 @dataclass
@@ -68,9 +96,11 @@ class SimulationReport:
     fill_rejection_count: int
     green_days: int
     red_days: int
+    val_pnl_usd: float = 0.0
     daily_pnl: Dict[str, float] = field(default_factory=dict)
     equity_curve: List[float] = field(default_factory=list)
     trades: List[SimPosition] = field(default_factory=list)
+    resume_state: Optional[SessionResumeState] = None
 
 
 def _build_books_from_row(cols: Dict[str, np.ndarray], row_idx: int) -> Tuple[Dict[str, TokenOrderBook], Dict[str, float]]:
@@ -110,11 +140,19 @@ class SessionRunner:
         allow_partial_fills: bool = False,
         flat_benchmark_stake_usd: Optional[float] = None,
         parity_spot_only: bool = False,
+        slim_report: bool = False,
+        val_start_ws: Optional[int] = None,
+        base_stake_usd: float = 1.00,
+        sub_initial_base_bet: bool = False,
     ):
         self.config = config
         self.initial_equity_usd = float(initial_equity_usd)
         self.flat_benchmark_stake_usd = flat_benchmark_stake_usd
         self.parity_spot_only = bool(parity_spot_only)
+        self.slim_report = bool(slim_report)
+        self.val_start_ws = val_start_ws
+        self.base_stake_usd = float(base_stake_usd)
+        self.sub_initial_base_bet = bool(sub_initial_base_bet)
         self.broker = SimBroker(
             latency_ms=latency_ms,
             max_slippage=max_slippage,
@@ -137,23 +175,58 @@ class SessionRunner:
         rule_eval: MultiRuleEvaluator,
         parity_model: Optional[ProbabilityModel],
         trades: List[SimPosition],
+        panel: Optional[PrecomputedWindowPanel] = None,
+        has_post_entry_exits: bool = True,
     ) -> Tuple[bool, bool]:
         ts_sec = snap.timestamp_ms / 1000.0
 
-        # 1. Process pending orders at current tick timestamp (lazy book load when needed)
-        if self.broker.pending_orders:
-            books, ltp = _build_books_from_row(cols, i)
+        # 1. Process pending orders at current tick timestamp (zero-allocation tuple ladder when ready)
+        if self.broker.pending_orders and self.broker.has_ready_pending(ts_sec):
             prev_pending = list(self.broker.pending_orders)
-            res_pos = self.broker.process_pending(ts_sec, books, ltp)
+            if panel is not None and panel.up_bids:
+                res_pos = self.broker.process_pending_tuples(
+                    ts_sec,
+                    up_bids=panel.up_bids[i],
+                    up_asks=panel.up_asks[i],
+                    down_bids=panel.down_bids[i],
+                    down_asks=panel.down_asks[i],
+                    up_ltp=panel.up_ltp[i],
+                    down_ltp=panel.down_ltp[i],
+                )
+            else:
+                up_b, up_a = _sorted_l2_pairs(cols, i, "up")
+                dn_b, dn_a = _sorted_l2_pairs(cols, i, "down")
+                res_pos = self.broker.process_pending_tuples(
+                    ts_sec,
+                    up_bids=up_b,
+                    up_asks=up_a,
+                    down_bids=dn_b,
+                    down_asks=dn_a,
+                    up_ltp=float(cols["up_last_trade_price"][i]),
+                    down_ltp=float(cols["down_last_trade_price"][i]),
+                )
             if res_pos and res_pos.status == "CLOSED_EARLY":
                 trades.append(res_pos)
             elif res_pos is None and prev_pending and not self.broker.pending_orders:
                 # Order timed out or rejected -> allow clean retry on future ticks
                 has_committed_trade = False
 
-        # 2. Monitor active OPEN position for early exits (M15 / R44 / R45 / R46)
+        # 2. Monitor active OPEN position for early exits (M15 / R44 / R45 / R46 / R51)
         pos = self.broker.open_position
         if pos is not None and pos.status == "OPEN" and not exit_submitted:
+            if not has_post_entry_exits:
+                return has_committed_trade, exit_submitted
+            spot_ref = snap.bn_spot if (math.isfinite(snap.bn_spot) and snap.bn_spot > 0) else snap.cl_spot
+            if math.isfinite(spot_ref) and spot_ref > 0 and snap.strike_price_k > 0:
+                adv_usd = (snap.strike_price_k - spot_ref) if pos.side == "Up" else (spot_ref - snap.strike_price_k)
+                if adv_usd > 0.0:
+                    pos.adverse_cross_ticks += 1
+                    if pos.adverse_cross_start_ts is None:
+                        pos.adverse_cross_start_ts = ts_sec
+                else:
+                    pos.adverse_cross_ticks = 0
+                    pos.adverse_cross_start_ts = None
+            adv_sec = (ts_sec - pos.adverse_cross_start_ts) if pos.adverse_cross_start_ts is not None else 0.0
             cur_pred = predictor.predict_side(snap, session, pos.side)
             pos.peak_post_entry_prob = max(pos.peak_post_entry_prob, cur_pred.p_cal)
             ex = evaluate_post_entry_exits(
@@ -163,6 +236,8 @@ class SessionRunner:
                 current_model_prob=cur_pred.p_cal,
                 peak_post_entry_prob=pos.peak_post_entry_prob,
                 config=self.config,
+                adverse_cross_ticks=pos.adverse_cross_ticks,
+                adverse_cross_sec=adv_sec,
             )
             if ex.should_exit:
                 pos.exit_rule_id = ex.rule_id
@@ -213,6 +288,15 @@ class SessionRunner:
         pred, tick_dec = best_choice
         if self.flat_benchmark_stake_usd is not None:
             raw_stake = float(self.flat_benchmark_stake_usd)
+        elif self.sub_initial_base_bet and (session.equity_usd + 1e-9) < self.initial_equity_usd:
+            raw_stake = enforce_sub_initial_base_bet(
+                equity_usd=session.equity_usd,
+                initial_equity_usd=self.initial_equity_usd,
+                candidate_stake_usd=self.base_stake_usd,
+                base_stake_usd=self.base_stake_usd,
+                min_order_usd=self.broker.min_order_usd,
+                sub_initial_base_bet=True,
+            )
         else:
             comp_state = session.to_compounding_state(
                 model_prob=pred.p_cal,
@@ -220,10 +304,32 @@ class SessionRunner:
                 fee_rate=(calculate_polymarket_5m_crypto_fee(1.0, tick_dec.limit_price) / max(tick_dec.limit_price, 0.01)),
                 vol_ratio=snap.vol_ratio,
                 top2_ask_liquidity_usd=snap.side_book(pred.side).get("top2_ask_usd", 0.0),
+                er_120s=snap.kaufman_er_120s,
             )
-            raw_stake = self.config.evaluate_stake(comp_state)
+            cand_stake = self.config.evaluate_stake(comp_state)
+            raw_stake = (
+                enforce_sub_initial_base_bet(
+                    equity_usd=session.equity_usd,
+                    initial_equity_usd=self.initial_equity_usd,
+                    candidate_stake_usd=cand_stake,
+                    base_stake_usd=self.base_stake_usd,
+                    min_order_usd=self.broker.min_order_usd,
+                    sub_initial_base_bet=True,
+                )
+                if self.sub_initial_base_bet
+                else cand_stake
+            )
 
         final_stake = apply_rule_sizing_modifiers(raw_stake, snap, pred, self.config, min_order_usd=1.00)
+        if self.sub_initial_base_bet:
+            final_stake = enforce_sub_initial_base_bet(
+                equity_usd=session.equity_usd,
+                initial_equity_usd=self.initial_equity_usd,
+                candidate_stake_usd=final_stake,
+                base_stake_usd=self.base_stake_usd,
+                min_order_usd=self.broker.min_order_usd,
+                sub_initial_base_bet=True,
+            )
         if final_stake < 1.00 or session.equity_usd < final_stake:
             return has_committed_trade, exit_submitted
 
@@ -243,6 +349,7 @@ class SessionRunner:
                 model_prob=pred.p_cal,
                 expected_edge=pred.net_edge,
                 z_score=pred.z_score,
+                entry_er_120s=snap.kaufman_er_120s,
             )
         )
         return True, exit_submitted
@@ -260,12 +367,39 @@ class SessionRunner:
         trades: List[SimPosition],
         daily_pnl: Dict[str, float],
         equity_curve: List[float],
+        panel: Optional[PrecomputedWindowPanel] = None,
     ) -> None:
         if self.broker.pending_orders:
-            end_books, end_ltp = _build_books_from_row(cols, n_rows - 1)
-            end_res = self.broker.process_pending(float(m.window_end), end_books, end_ltp)
-            if end_res and end_res.status == "CLOSED_EARLY":
-                trades.append(end_res)
+            end_ts = float(m.window_end)
+            if self.broker.has_ready_pending(end_ts):
+                if panel is not None and panel.up_bids and n_rows > 0:
+                    last_i = n_rows - 1
+                    end_res = self.broker.process_pending_tuples(
+                        end_ts,
+                        up_bids=panel.up_bids[last_i],
+                        up_asks=panel.up_asks[last_i],
+                        down_bids=panel.down_bids[last_i],
+                        down_asks=panel.down_asks[last_i],
+                        up_ltp=panel.up_ltp[last_i],
+                        down_ltp=panel.down_ltp[last_i],
+                    )
+                elif cols and n_rows > 0:
+                    last_i = n_rows - 1
+                    up_b, up_a = _sorted_l2_pairs(cols, last_i, "up")
+                    dn_b, dn_a = _sorted_l2_pairs(cols, last_i, "down")
+                    end_res = self.broker.process_pending_tuples(
+                        end_ts,
+                        up_bids=up_b,
+                        up_asks=up_a,
+                        down_bids=dn_b,
+                        down_asks=dn_a,
+                        up_ltp=float(cols["up_last_trade_price"][last_i]),
+                        down_ltp=float(cols["down_last_trade_price"][last_i]),
+                    )
+                else:
+                    end_res = None
+                if end_res and end_res.status == "CLOSED_EARLY":
+                    trades.append(end_res)
             self.broker.pending_orders.clear()
 
         settled = self.broker.settle_open_position(m.winner, float(m.window_end))
@@ -312,13 +446,35 @@ class SessionRunner:
         self,
         windows: Sequence[ParsedWindowStream],
         precomputed_panels: Optional[Sequence[PrecomputedWindowPanel]] = None,
+        resume_state: Optional[SessionResumeState] = None,
+        capture_resume_state: bool = False,
     ) -> SimulationReport:
-        session = SessionContext(initial_equity_usd=self.initial_equity_usd)
+        if resume_state is not None:
+            session = copy.deepcopy(resume_state.session)
+            initial_eq = float(resume_state.initial_equity_usd)
+            self.broker.rejected_count = int(resume_state.rejected_count)
+            trades: List[SimPosition] = list(resume_state.trades)
+            equity_curve: List[float] = list(resume_state.equity_curve)
+            daily_pnl: Dict[str, float] = dict(resume_state.daily_pnl)
+        else:
+            session = SessionContext(initial_equity_usd=self.initial_equity_usd)
+            initial_eq = self.initial_equity_usd
+            trades = []
+            equity_curve = [session.equity_usd]
+            daily_pnl = {}
+
         pipeline = CausalFeaturePipeline(session=session) if precomputed_panels is None else None
         panel_by_ws = {p.manifest.window_start: p for p in precomputed_panels} if precomputed_panels is not None else {}
         needs_dynamic_depth = (
             self.config.model.model_id == "M29_NetUtilitySpread"
             or any(r.rule_id == "R41_SlippageBufferGate" for r in self.config.rules)
+        )
+        has_post_entry_exits = bool(
+            self.config.model.early_exit
+            or any(
+                r.rule_id in ("R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop")
+                for r in self.config.rules
+            )
         )
         predictor = create_predictor(self.config.model.model_id)
         rule_eval = MultiRuleEvaluator(self.config)
@@ -330,17 +486,18 @@ class SessionRunner:
             else None
         )
 
-        trades: List[SimPosition] = []
-        equity_curve: List[float] = [session.equity_usd]
-        daily_pnl: Dict[str, float] = {}
-
         for pw in windows:
             m = pw.manifest
             cols = pw.columns
-            if not cols or m.rows_emitted == 0 or m.strike_price_k <= 0 or m.winner not in ("Up", "Down"):
+            panel = panel_by_ws.get(m.window_start)
+            if (
+                m.rows_emitted == 0
+                or m.strike_price_k <= 0
+                or m.winner not in ("Up", "Down")
+                or (panel is None and not cols)
+            ):
                 continue
 
-            panel = panel_by_ws.get(m.window_start)
             if panel is not None:
                 self.broker.reset_window()
                 session.begin_window(m.window_start)
@@ -352,10 +509,15 @@ class SessionRunner:
                 if can_enter and n_rows > 0:
                     probe_stake = self.flat_benchmark_stake_usd or max(1.00, 0.10 * session.active_equity_usd)
                     refresh_depth = needs_dynamic_depth and abs(probe_stake - panel.default_stake_for_depth_usd) > 1e-9
+                    has_ladders = bool(panel.up_bids)
                     for i, snap in enumerate(panel.snapshots):
                         if refresh_depth and self.broker.open_position is None and (not has_committed_trade or self.broker.pending_orders):
-                            up_b, up_a = _sorted_l2_pairs(cols, i, "up")
-                            dn_b, dn_a = _sorted_l2_pairs(cols, i, "down")
+                            if has_ladders:
+                                up_b, up_a = panel.up_bids[i], panel.up_asks[i]
+                                dn_b, dn_a = panel.down_bids[i], panel.down_asks[i]
+                            else:
+                                up_b, up_a = _sorted_l2_pairs(cols, i, "up")
+                                dn_b, dn_a = _sorted_l2_pairs(cols, i, "down")
                             snap = dataclasses.replace(
                                 snap,
                                 up_book=extract_side_book_metrics(up_b, up_a, stake_usd=probe_stake),
@@ -374,7 +536,15 @@ class SessionRunner:
                             rule_eval=rule_eval,
                             parity_model=parity_model,
                             trades=trades,
+                            panel=panel,
+                            has_post_entry_exits=has_post_entry_exits,
                         )
+                        if (
+                            not has_post_entry_exits
+                            and self.broker.open_position is not None
+                            and not self.broker.pending_orders
+                        ):
+                            break
 
                 last_snap = panel.snapshots[-1] if panel.snapshots else None
                 self._finalize_window(
@@ -389,6 +559,7 @@ class SessionRunner:
                     trades=trades,
                     daily_pnl=daily_pnl,
                     equity_curve=equity_curve,
+                    panel=panel,
                 )
                 continue
 
@@ -447,6 +618,7 @@ class SessionRunner:
                     rule_eval=rule_eval,
                     parity_model=parity_model,
                     trades=trades,
+                    has_post_entry_exits=has_post_entry_exits,
                 )
 
             avg_sp = float(np.mean(spreads)) if spreads else 0.0
@@ -465,7 +637,7 @@ class SessionRunner:
             )
 
         # Compute drawdown & KPI metrics
-        peak = self.initial_equity_usd
+        peak = initial_eq
         max_dd_usd = 0.0
         max_dd_pct = 0.0
         for eq in equity_curve:
@@ -483,13 +655,31 @@ class SessionRunner:
         total_fees = sum(t.entry_fee_usd + t.exit_fee_usd for t in trades)
         net_pnl = sum(t.pnl_usd for t in trades)
         roi = (net_pnl / total_cost * 100.0) if total_cost > 0 else 0.0
+        val_pnl = (
+            sum(t.pnl_usd for t in trades if t.window_start >= self.val_start_ws)
+            if self.val_start_ws is not None
+            else 0.0
+        )
+
+        out_resume = (
+            SessionResumeState(
+                session=session,
+                initial_equity_usd=initial_eq,
+                rejected_count=self.broker.rejected_count,
+                daily_pnl=daily_pnl,
+                equity_curve=equity_curve,
+                trades=trades,
+            )
+            if capture_resume_state
+            else None
+        )
 
         return SimulationReport(
             config_id=self.config.config_id,
             model_id=self.config.model.model_id,
             rule_ids=tuple(r.rule_id for r in self.config.rules),
             compounding_ids=tuple(c.compounding_id for c in self.config.compounding),
-            initial_equity_usd=self.initial_equity_usd,
+            initial_equity_usd=initial_eq,
             final_equity_usd=round(session.equity_usd, 4),
             active_equity_usd=round(session.active_equity_usd, 4),
             vault_equity_usd=round(session.vault_equity_usd, 4),
@@ -506,29 +696,55 @@ class SessionRunner:
             fill_rejection_count=self.broker.rejected_count,
             green_days=sum(1 for v in daily_pnl.values() if v > 0),
             red_days=sum(1 for v in daily_pnl.values() if v < 0),
-            daily_pnl={k: round(v, 4) for k, v in sorted(daily_pnl.items())},
-            equity_curve=[round(e, 4) for e in equity_curve],
-            trades=trades,
+            val_pnl_usd=round(val_pnl, 4),
+            daily_pnl={} if (self.slim_report or capture_resume_state) else {k: round(v, 4) for k, v in sorted(daily_pnl.items())},
+            equity_curve=[] if (self.slim_report or capture_resume_state) else [round(e, 4) for e in equity_curve],
+            trades=[] if (self.slim_report or capture_resume_state) else trades,
+            resume_state=out_resume,
         )
 
 
 _WORKER_WINDOWS: Sequence[ParsedWindowStream] = ()
 _WORKER_PANELS: Optional[Sequence[PrecomputedWindowPanel]] = None
+_WORKER_RESUME_STATES: Optional[Dict[str, SessionResumeState]] = None
+
+
+def clear_worker_panels() -> None:
+    """Explicitly drop module-level worker globals so parent & forked pages can be released."""
+    global _WORKER_WINDOWS, _WORKER_PANELS, _WORKER_RESUME_STATES
+    _WORKER_WINDOWS = ()
+    _WORKER_PANELS = None
+    _WORKER_RESUME_STATES = None
 
 
 def _init_parallel_worker(
     windows: Sequence[ParsedWindowStream],
     precomputed_panels: Optional[Sequence[PrecomputedWindowPanel]],
+    resume_states: Optional[Dict[str, SessionResumeState]] = None,
 ) -> None:
-    global _WORKER_WINDOWS, _WORKER_PANELS
+    global _WORKER_WINDOWS, _WORKER_PANELS, _WORKER_RESUME_STATES
     _WORKER_WINDOWS = windows
     _WORKER_PANELS = precomputed_panels
+    _WORKER_RESUME_STATES = resume_states
 
 
 def _eval_config_worker(
-    task: Tuple[ResearchConfiguration, float, float, float, bool, Optional[float], bool],
+    task: Tuple[ResearchConfiguration, float, float, float, bool, Optional[float], bool, bool, Optional[int], bool, float, bool],
 ) -> Tuple[str, SimulationReport]:
-    cfg, initial_equity_usd, latency_ms, max_slippage, allow_partial_fills, flat_benchmark_stake_usd, parity_spot_only = task
+    (
+        cfg,
+        initial_equity_usd,
+        latency_ms,
+        max_slippage,
+        allow_partial_fills,
+        flat_benchmark_stake_usd,
+        parity_spot_only,
+        slim_report,
+        val_start_ws,
+        capture_resume_state,
+        base_stake_usd,
+        sub_initial_base_bet,
+    ) = task
     runner = SessionRunner(
         config=cfg,
         initial_equity_usd=initial_equity_usd,
@@ -537,8 +753,18 @@ def _eval_config_worker(
         allow_partial_fills=allow_partial_fills,
         flat_benchmark_stake_usd=flat_benchmark_stake_usd,
         parity_spot_only=parity_spot_only,
+        slim_report=slim_report,
+        val_start_ws=val_start_ws,
+        base_stake_usd=base_stake_usd,
+        sub_initial_base_bet=sub_initial_base_bet,
     )
-    return cfg.config_id, runner.run(_WORKER_WINDOWS, precomputed_panels=_WORKER_PANELS)
+    r_state = _WORKER_RESUME_STATES.get(cfg.config_id) if _WORKER_RESUME_STATES is not None else None
+    return cfg.config_id, runner.run(
+        _WORKER_WINDOWS,
+        precomputed_panels=_WORKER_PANELS,
+        resume_state=r_state,
+        capture_resume_state=capture_resume_state,
+    )
 
 
 def run_configurations_parallel(
@@ -552,6 +778,12 @@ def run_configurations_parallel(
     allow_partial_fills: bool = False,
     flat_benchmark_stake_usd: Optional[float] = None,
     parity_spot_only: bool = False,
+    slim_reports: bool = False,
+    val_start_ws: Optional[int] = None,
+    capture_resume_states: bool = False,
+    resume_states: Optional[Dict[str, SessionResumeState]] = None,
+    base_stake_usd: float = 1.00,
+    sub_initial_base_bet: bool = False,
 ) -> Dict[str, SimulationReport]:
     """
     Evaluate independent `ResearchConfiguration` candidates concurrently across CPU
@@ -575,10 +807,21 @@ def run_configurations_parallel(
                 allow_partial_fills=allow_partial_fills,
                 flat_benchmark_stake_usd=flat_benchmark_stake_usd,
                 parity_spot_only=parity_spot_only,
+                slim_report=slim_reports,
+                val_start_ws=val_start_ws,
+                base_stake_usd=base_stake_usd,
+                sub_initial_base_bet=sub_initial_base_bet,
             )
-            results[cfg.config_id] = runner.run(windows, precomputed_panels=panels)
+            r_state = resume_states.get(cfg.config_id) if resume_states is not None else None
+            results[cfg.config_id] = runner.run(
+                windows,
+                precomputed_panels=panels,
+                resume_state=r_state,
+                capture_resume_state=capture_resume_states,
+            )
         return results
 
+    global _WORKER_WINDOWS, _WORKER_PANELS, _WORKER_RESUME_STATES
     tasks = [
         (
             cfg,
@@ -588,13 +831,50 @@ def run_configurations_parallel(
             allow_partial_fills,
             flat_benchmark_stake_usd,
             parity_spot_only,
+            slim_reports,
+            val_start_ws,
+            capture_resume_states,
+            base_stake_usd,
+            sub_initial_base_bet,
         )
         for cfg in configs
     ]
+
+    if "fork" in multiprocessing.get_all_start_methods():
+        mp_ctx = multiprocessing.get_context("fork")
+        _WORKER_WINDOWS = windows
+        _WORKER_PANELS = panels
+        _WORKER_RESUME_STATES = resume_states
+        gc.collect()
+        if hasattr(gc, "freeze"):
+            gc.freeze()
+        try:
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=mp_ctx,
+            ) as pool:
+                for cfg_id, report in pool.map(_eval_config_worker, tasks):
+                    results[cfg_id] = report
+        finally:
+            if hasattr(gc, "unfreeze"):
+                gc.unfreeze()
+            clear_worker_panels()
+        return results
+
+    panel_ladders = {p.manifest.window_start for p in panels if p.up_bids}
+    spawn_windows: Sequence[ParsedWindowStream] = (
+        tuple(ParsedWindowStream(manifest=pw.manifest, columns={}) for pw in windows)
+        if panels and all(
+            (pw.manifest.window_start in panel_ladders)
+            for pw in windows
+            if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+        )
+        else windows
+    )
     with concurrent.futures.ProcessPoolExecutor(
         max_workers=workers,
         initializer=_init_parallel_worker,
-        initargs=(windows, panels),
+        initargs=(spawn_windows, panels, resume_states),
     ) as pool:
         for cfg_id, report in pool.map(_eval_config_worker, tasks):
             results[cfg_id] = report

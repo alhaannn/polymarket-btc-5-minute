@@ -10,6 +10,7 @@ Implements canonical allocation rules:
 """
 from __future__ import annotations
 
+import datetime
 import decimal
 import logging
 import math
@@ -30,6 +31,16 @@ def round_half_up_to_whole_dollar(val: float | decimal.Decimal) -> int:
     """Deterministic rounding: exact half-dollar ties round upward."""
     d = decimal.Decimal(str(val))
     return int(d.quantize(decimal.Decimal("1"), rounding=decimal.ROUND_HALF_UP))
+
+
+def normalize_risk_overlay(raw: Optional[str]) -> str:
+    """Normalize opt-in C08/C10 risk overlay identifier safely."""
+    val = (raw or "none").strip().lower()
+    if val in ("c10", "c10_daily_cap", "c10_dailyriskcapoverlay", "daily_risk_cap"):
+        return "c10_daily_cap"
+    if val in ("c08", "c08_equity_ema", "c08_equityemaoverlay", "equity_ema"):
+        return "c08_equity_ema"
+    return "none"
 
 
 class CapitalManager:
@@ -54,6 +65,12 @@ class CapitalManager:
         vault_max_stake_usd: Optional[float] = None,
         vault_milestone_step_usd: Optional[float] = None,
         vault_skim_fraction: Optional[float] = None,
+        risk_overlay: Optional[str] = None,
+        c10_daily_loss_pct: Optional[float] = None,
+        c10_min_daily_budget_usd: Optional[float] = None,
+        c10_floor_small_account_usd: Optional[float] = None,
+        c08_ema_trades: Optional[int] = None,
+        c08_min_multiplier: Optional[float] = None,
     ):
         self.disable_daily_shutdown = (
             disable_daily_shutdown if disable_daily_shutdown is not None
@@ -79,6 +96,27 @@ class CapitalManager:
         )
         self.vault_skim_fraction = float(
             vault_skim_fraction if vault_skim_fraction is not None else os.getenv("VAULT_SKIM_FRACTION", "0.0875")
+        )
+        self.risk_overlay = normalize_risk_overlay(
+            risk_overlay if risk_overlay is not None else os.getenv("RISK_OVERLAY", "none")
+        )
+        self.c10_daily_loss_pct = float(
+            c10_daily_loss_pct if c10_daily_loss_pct is not None else os.getenv("C10_DAILY_LOSS_PCT", "0.12")
+        )
+        self.c10_min_daily_budget_usd = float(
+            c10_min_daily_budget_usd if c10_min_daily_budget_usd is not None else os.getenv("C10_MIN_DAILY_BUDGET_USD", "2.00")
+        )
+        self.c10_floor_small_account_usd = float(
+            c10_floor_small_account_usd
+            if c10_floor_small_account_usd is not None
+            else os.getenv("C10_FLOOR_SMALL_ACCOUNT_USD", "0.0")
+        )
+        self.c08_ema_trades = max(
+            1,
+            int(c08_ema_trades if c08_ema_trades is not None else os.getenv("C08_EMA_TRADES", "20")),
+        )
+        self.c08_min_multiplier = float(
+            c08_min_multiplier if c08_min_multiplier is not None else os.getenv("C08_MIN_MULTIPLIER", "0.50")
         )
         self.enable_high_equity_transition = (
             enable_high_equity_transition if enable_high_equity_transition is not None
@@ -444,15 +482,81 @@ class CapitalManager:
         raw = round(active * pct, 2)
         return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
 
+    def get_c10_daily_remaining_budget_usd(self, current_ts: Optional[float] = None) -> float:
+        """Compute remaining UTC daily loss budget for C10_DailyRiskCapOverlay."""
+        now = time.time() if current_ts is None else float(current_ts)
+        utc_mid = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).timestamp()
+        reset_ts = self.ledger.get_latest_equity_reset_ts() or 0.0
+        since_ts = max(utc_mid, reset_ts)
+        day_pnl_usd = self.ledger.get_net_pnl_cents_since(since_ts) / 100.0
+        day_loss_usd = max(0.0, -day_pnl_usd)
+
+        baseline, series = self.ledger.get_settled_equity_series_after_reset(limit=250)
+        peak_eq = max([self.state.total_equity] + ([baseline] if baseline is not None else []) + series)
+        daily_budget = max(self.c10_min_daily_budget_usd, self.c10_daily_loss_pct * peak_eq)
+        return round(max(0.0, daily_budget - day_loss_usd), 4)
+
+    def get_c08_ema_equity_usd(self) -> float:
+        """Compute 20-trade EMA total equity curve after the latest reset for C08_EquityEMAOverlay."""
+        baseline, series = self.ledger.get_settled_equity_series_after_reset(limit=250)
+        ema = baseline if baseline is not None else self.state.total_equity
+        alpha = 2.0 / (self.c08_ema_trades + 1.0)
+        for eq_pt in series:
+            ema = alpha * eq_pt + (1.0 - alpha) * ema
+        return float(ema)
+
+    def apply_risk_overlay_to_stake(
+        self,
+        base_stake_usd: float,
+        current_ts: Optional[float] = None,
+    ) -> float:
+        """
+        Apply non-expansive C10_DailyRiskCapOverlay or C08_EquityEMAOverlay to `base_stake_usd`.
+        Returns <= base_stake_usd cleanly; returns 0.0 if C10 remaining daily budget < min stake.
+        """
+        if base_stake_usd < self.vault_min_stake_usd:
+            return 0.0
+        if self.risk_overlay == "none":
+            return round(base_stake_usd, 2)
+
+        if self.risk_overlay == "c10_daily_cap":
+            rem_budget = self.get_c10_daily_remaining_budget_usd(current_ts=current_ts)
+            if rem_budget + 1e-9 < self.vault_min_stake_usd:
+                if (
+                    self.c10_floor_small_account_usd > 0.0
+                    and self.state.total_equity < self.c10_floor_small_account_usd
+                    and self.state.active_capital + 1e-9 >= self.vault_min_stake_usd
+                ):
+                    return round(min(base_stake_usd, self.vault_min_stake_usd), 2)
+                return 0.0
+            return round(max(self.vault_min_stake_usd, min(base_stake_usd, rem_budget)), 2)
+
+        if self.risk_overlay == "c08_equity_ema":
+            ema_eq = self.get_c08_ema_equity_usd()
+            cur_eq = self.state.total_equity
+            if cur_eq >= ema_eq or ema_eq <= 0.0:
+                mult = 1.0
+            else:
+                ratio = cur_eq / ema_eq
+                mult = max(self.c08_min_multiplier, min(1.0, 0.50 + 0.50 * (ratio - 0.85) / 0.15))
+            return round(max(self.vault_min_stake_usd, min(base_stake_usd, base_stake_usd * mult)), 2)
+
+        return round(base_stake_usd, 2)
+
     def get_dynamic_edge_stake_usd(
         self,
         vol_regime: str = "low",
         active_capital_usd: Optional[float] = None,
+        current_ts: Optional[float] = None,
     ) -> float:
-        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), and vol_adapt (C5)."""
+        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), and vol_adapt (C5) + risk overlay."""
         if self.sizing_mode == "vol_adapt":
-            return self.get_vol_adapt_stake_usd(vol_regime=vol_regime, active_capital_usd=active_capital_usd)
-        return self.get_vault_stake_usd(active_capital_usd=active_capital_usd)
+            base_stake = self.get_vol_adapt_stake_usd(vol_regime=vol_regime, active_capital_usd=active_capital_usd)
+        else:
+            base_stake = self.get_vault_stake_usd(active_capital_usd=active_capital_usd)
+        return self.apply_risk_overlay_to_stake(base_stake, current_ts=current_ts)
 
     def _process_vault_settlement(
         self,

@@ -219,7 +219,7 @@ def test_unified_pipeline_resume_and_complete_s3_restore_and_export(tmp_path: Pa
     res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
 
     assert res.mode == "resume_and_complete"
-    assert res.restored_cached_count >= 31  # 30 A_MODEL + 1 B1_PAIR preserved cleanly!
+    assert res.restored_cached_count >= 32  # 31 A_MODEL + 1 B1_PAIR preserved cleanly!
     assert any(k == "research/checkpoints/kaggle_run_phase2/experiment_ledger.db" for k in mock_s3.get_keys)
     # Bounded depth respected
     assert all(len(rids) <= 4 for _, rids, _ in res.signal_sets)
@@ -241,7 +241,7 @@ def test_unified_pipeline_resume_and_complete_s3_restore_and_export(tmp_path: Pa
     for fn in exported_files:
         assert f"research/runs/kaggle_run_phase2_final/{fn}" in mock_s3.objects
 
-    # Verify zero A_MODEL re-execution occurred (A_MODEL rows remain solely the 30 restored old_sha_123 rows)
+    # Verify zero A_MODEL re-execution occurred (A_MODEL rows remain solely the 31 restored old_sha_123 rows)
     check_ledger = ExperimentLedger(
         work_dir / "checkpoints" / "kaggle_run_phase2_final",
         run_id="kaggle_run_phase2_final",
@@ -250,7 +250,7 @@ def test_unified_pipeline_resume_and_complete_s3_restore_and_export(tmp_path: Pa
     )
     a_rows = check_ledger.fetch_all_records(stage="A_MODEL", all_runs=True)
     check_ledger.close()
-    assert len(a_rows) == 30
+    assert len(a_rows) == 31
     assert all(r["git_commit_sha"] == "old_sha_123" for r in a_rows)
 
 
@@ -311,10 +311,94 @@ def test_notebook_05_unified_valid_nbformat_and_defaults():
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
     assert nb.get("nbformat") == 4
     joined = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
-    assert '"resume_and_complete"' in joined
-    assert '"weekend_incremental"' in joined
+    assert 'os.getenv("POLYBOT_RUN_MODE", "weekend_incremental")' in joined
     assert '"kaggle_run_phase2"' in joined
-    assert '"kaggle_run_phase2_final"' in joined
+    assert "kaggle_run_weekly_" in joined
     assert 'rglob("polybot")' in joined
     assert 'rglob("dataset_manifest.json")' in joined
     assert "UnifiedResearchPipeline" in joined
+    assert UnifiedPipelineConfig().include_incumbents is False
+    assert "INCLUDE_INCUMBENTS = False" in joined
+    assert "SUB_INITIAL_BASE_BET = True" in joined
+    assert "BASE_STAKE_USD = 1.0" in joined
+    assert "TOP_K_MODELS = 3" in joined
+    assert "SEEDS_PER_ANCHOR = 3" in joined
+    assert "BEAM_WIDTH = 5" in joined
+    assert "MAX_RULE_DEPTH = 5" in joined
+    assert "EXPANSION_STEPS = 2" in joined
+    assert "SUB_BATCH_SIZE = 12" in joined
+    assert "REPLAY_WORKERS" in joined
+    assert "PRECOMPUTE_WORKERS" in joined
+
+
+def test_unified_pipeline_merges_dual_checkpoints_and_sub_batches(tmp_path: Path):
+    cache_dir = tmp_path / "cache"
+    tars_dir = tmp_path / "tars"
+    tars_dir.mkdir()
+    base_ws = 1797280000
+    tars = [_write_synthetic_window_tar(tars_dir, base_ws + i * 300, spot_shift=65.0, winner="Up") for i in range(14)]
+    etl = run_streaming_etl(output_dir=cache_dir, local_tar_paths=tars, batch_size=20, sample_interval_ms=1000, output_format="auto")
+
+    mock_s3 = _MockS3()
+    # Track every S3 checkpoint upload of experiment_ledger.db
+    ckpt_uploads: List[str] = []
+    orig_put = mock_s3.put_object
+
+    def _spy_put(Bucket: str, Key: str, Body: bytes, **kwargs: Any) -> None:
+        if Key.endswith("kaggle_run_phase2_final/experiment_ledger.db"):
+            ckpt_uploads.append(Key)
+        orig_put(Bucket=Bucket, Key=Key, Body=Body, **kwargs)
+
+    mock_s3.put_object = _spy_put  # type: ignore[method-assign]
+
+    # Seed S3 run 1 (`kaggle_run_phase2`) with M10_Z16 score=9.48 + all 30 Stage A models
+    seed1 = ExperimentLedger(tmp_path / "s1", run_id="kaggle_run_phase2", dataset_manifest_sha256=etl.dataset_manifest_sha256, git_commit_sha="sha_1")
+    for mcfg in generate_stage_a_candidates()["models_solo"]:
+        eid = seed1.register_experiment(mcfg, stage="A_MODEL")
+        seed1.mark_running(eid)
+        sc = 9.48 if mcfg.model.model_id == "M10_Z16" else (5.0 if mcfg.model.model_id == "M13_BnLead" else 1.0)
+        seed1.record_completion(eid, dev_metrics={"score": sc, "net_pnl": 4.0, "val_pnl": 1.5, "max_dd": 0.5, "trades": 20, "wr": 90.0}, force_flush=True)
+    seed1.sync_to_s3(mock_s3, "test-bucket", prefix="research/checkpoints")
+    seed1.close()
+
+    # Seed S3 run 2 (`kaggle_run_phase2_final`) with a completed B1_PAIR for M10_Z16
+    seed2 = ExperimentLedger(tmp_path / "s2", run_id="kaggle_run_phase2_final", dataset_manifest_sha256=etl.dataset_manifest_sha256, git_commit_sha="sha_2")
+    pair_m10 = compose_configuration("M10_Z16", ["R07_TwapLead", "R11_SprdDepth"], ["C01_Flat1"])
+    eid_p = seed2.register_experiment(pair_m10, stage="B1_PAIR")
+    seed2.mark_running(eid_p)
+    seed2.record_completion(eid_p, dev_metrics={"score": 14.5, "net_pnl": 5.2, "val_pnl": 2.0, "max_dd": 0.4, "trades": 19, "wr": 94.7}, force_flush=True)
+    seed2.sync_to_s3(mock_s3, "test-bucket", prefix="research/checkpoints")
+    seed2.close()
+
+    # Clear local uploads counter before pipeline run
+    ckpt_uploads.clear()
+
+    work_dir = tmp_path / "work"
+    cfg = UnifiedPipelineConfig(
+        mode="resume_and_complete",
+        checkpoint_run_id="kaggle_run_phase2",
+        export_run_id="kaggle_run_phase2_final",
+        cache_dir=cache_dir,
+        working_dir=work_dir,
+        git_commit_sha="sha_3",
+        max_workers=1,
+        warmup_windows=4,
+        top_k_models=2,
+        seeds_per_anchor=2,
+        beam_width=2,
+        max_rule_depth=4,
+        expansion_steps=1,
+        sub_batch_size=3,
+        b1_rule_limit=6,
+        b1_pair_limit=7,
+        b3_max_generations=1,
+        b3_mutations=1,
+        n_mc_simulations=100,
+    )
+    res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
+
+    # Restored BOTH the 30 A_MODEL rows from kaggle_run_phase2 AND the 1 B1_PAIR row from kaggle_run_phase2_final
+    assert res.restored_cached_count >= 31
+    assert any(mid == "M10_Z16" for mid, _, _ in res.signal_sets)
+    # Small sub_batch_size=3 flushed S3 checkpoints multiple times during Stage B!
+    assert len(ckpt_uploads) >= 3

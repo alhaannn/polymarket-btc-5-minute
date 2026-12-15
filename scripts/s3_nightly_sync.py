@@ -73,6 +73,9 @@ def resolve_paper_slot_meta(
     """Returns (compact_label_3_to_6_chars, sizing_note) from the slot's .env.paper* or capital_state."""
     env_name = SLOT_ENV_MAP.get(full_key)
     sizing_mode = ""
+    risk_overlay = ""
+    strategy_variant = ""
+    trailing_stop = False
     if env_name:
         env_path = Path(data_dir).parent / env_name
         if env_path.exists():
@@ -80,17 +83,34 @@ def resolve_paper_slot_meta(
                 s = raw.strip()
                 if s.startswith("SIZING_MODE="):
                     sizing_mode = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
-                    break
+                elif s.startswith("RISK_OVERLAY="):
+                    risk_overlay = s.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                elif s.startswith("STRATEGY_VARIANT="):
+                    strategy_variant = s.split("=", 1)[1].strip().strip('"').strip("'").upper()
+                elif s.startswith("TRAILING_PROB_STOP="):
+                    trailing_stop = s.split("=", 1)[1].strip().strip('"').strip("'").lower() in ("1", "true", "yes")
     if not sizing_mode and rep and full_key == "B0 (paper)" and ((rep.get("vault_next_ms") or 0) > 0 or (rep.get("vault_usd") or 0) > 0):
         sizing_mode = "vault_10"
 
+    is_m09 = trailing_stop or strategy_variant.startswith("M09")
     if sizing_mode == "vault_10":
         r = rep or {}
+        if is_m09:
+            if risk_overlay in ("c10", "c10_daily_cap", "daily_risk_cap", "c10_dailyriskcapoverlay"):
+                tag = "M09·C4+10"
+                ov_note = " · C10 DailyCap 12%"
+            elif risk_overlay in ("c08", "c08_equity_ema", "equity_ema", "c08_equityemaoverlay"):
+                tag = "M09·C4+08"
+                ov_note = " · C08 EMA20"
+            else:
+                tag = "M09·C4"
+                ov_note = ""
+            return tag, f"Active ${r.get('active_usd', r.get('equity_usd', 0.0)):.2f} · Vault ${r.get('vault_usd', 0.0):.2f} · Next Sweep ${r.get('vault_next_ms', 0.0):.2f}{ov_note}"
         return "M13·C4", f"Active ${r.get('active_usd', r.get('equity_usd', 0.0)):.2f} · Vault ${r.get('vault_usd', 0.0):.2f} · Next Sweep ${r.get('vault_next_ms', 0.0):.2f}"
     if sizing_mode == "smooth_10":
-        return "M13·C2", "C2 Smooth 10% Active ($1 Min · $25 Cap)"
+        return ("M09·C2" if is_m09 else "M13·C2"), "C2 Smooth 10% Active ($1 Min · $25 Cap)"
     if sizing_mode == "vol_adapt":
-        return "M13·C5", "C5 Vol-Adapt 12/9/5% ($1 Min · $25 Cap)"
+        return ("M09·C5" if is_m09 else "M13·C5"), "C5 Vol-Adapt 12/9/5% ($1 Min · $25 Cap)"
     return default_short.strip(), ""
 
 
@@ -475,7 +495,7 @@ def format_daily_telegram_digest(
             "",
             f"<blockquote><b>📅 Weekly Backtest Reminder · Day {day_num}</b>\n"
             f"<b>{day_num} days</b> (<code>{status_data.get('verified_total_count', 0)}</code> windows · <code>{status_data.get('s3_total_gb', 0):.2f} GB</code>) verified in S3.\n"
-            "Ready to pull locally for the multi-regime bake-off (<code>R1–R6</code>, <code>S1-1C</code>, <code>S2</code>).</blockquote>",
+            "Ready to run Kaggle Notebook <code>05_unified_research_pipeline.ipynb</code> (<code>weekend_incremental</code>) for <code>M01–M30 × R01–R50 × C01–C10</code> evaluation.</blockquote>",
         ])
 
     return "\n".join(lines)

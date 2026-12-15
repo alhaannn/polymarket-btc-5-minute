@@ -120,6 +120,7 @@ def export_run_bundle(
     s3_client: Optional[Any] = None,
     bucket: Optional[str] = None,
     research_prefix: str = "research/runs",
+    extra_text_files: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Assemble complete standardized export bundle locally inside `output_dir/<run_id>/`,
@@ -205,11 +206,16 @@ def export_run_bundle(
         encoding="utf-8",
     )
 
-    # 7. Parquet summaries
+    # 7. Parquet summaries & optional extra run reports
     default_mc = mc_rows if mc_rows is not None else [dataclasses.asdict(r) for r in outcome.top_10]
     default_curves = curve_rows if curve_rows is not None else []
     _write_table_artifact(default_mc, bundle_dir / "monte_carlo_summary.parquet")
     _write_table_artifact(default_curves, bundle_dir / "equity_drawdown_curves.parquet")
+
+    if extra_text_files:
+        for rel_name, content in extra_text_files.items():
+            target_p = bundle_dir / Path(rel_name).name
+            target_p.write_text(str(content), encoding="utf-8")
 
     uploaded_keys: List[str] = []
     if s3_client is not None and bucket:

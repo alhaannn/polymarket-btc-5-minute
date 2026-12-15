@@ -12,7 +12,11 @@ from polybot.research.features.extractors import (
     extract_side_book_metrics,
 )
 from polybot.research.features.pipeline import CausalFeaturePipeline, FeatureSnapshot
-from polybot.research.features.precompute import PrecomputedWindowPanel, precompute_window_feature_panels
+from polybot.research.features.precompute import (
+    PrecomputedWindowPanel,
+    precompute_window_feature_panels,
+    strip_raw_ticks,
+)
 from polybot.research.features.replay_stream import stream_window_features
 from polybot.research.features.session import (
     OnlineLearnerStates,
@@ -34,6 +38,7 @@ __all__ = [
     "CausalFeaturePipeline",
     "PrecomputedWindowPanel",
     "precompute_window_feature_panels",
+    "strip_raw_ticks",
     "stream_window_features",
     "SessionContext",
     "SettledWindowSummary",

@@ -608,6 +608,45 @@ _MODELS_LIST: List[ModelSpec] = [
         research_justification="Institutional meta-ensemble unifying analytical finance, ML, and CLOB microstructure.",
         parameters={"default_weights": (0.50, 0.30, 0.20), "brier_rebalance_windows": 100},
     ),
+    ModelSpec(
+        model_id="M31_M09_M10_Confluence",
+        short_code="M31",
+        legacy_id=None,
+        name="Chainlink M09 + Binance M10 Dual-Z Confluence",
+        is_existing=False,
+        family="Confluence",
+        entry_start_sec=220.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.025,
+        z_min=1.30,
+        prefer_binance_spot=False,
+        math_foundation=(
+            "Anchors on M09 Chainlink TWAP Brownian posterior inside ask band [0.88, 0.94] "
+            "while requiring simultaneous dual-feed momentum confirmation: "
+            "z_cl(side) >= 1.30 AND z_bn(side) >= 1.60 with directional agreement."
+        ),
+        prediction_mechanism=(
+            "Computes M09 Chainlink TWAP probability and independent Binance spot z-score; "
+            "gates entry strictly on dual-Z confluence while using Chainlink calibration."
+        ),
+        required_inputs=(
+            "chainlink_spot",
+            "chainlink_twap_60s",
+            "binance_spot",
+            "ewma_vol_30s",
+            "clob_best_ask",
+            "window_strike_K",
+            "elapsed_sec",
+        ),
+        assumptions="High-conviction moves register simultaneously on both Chainlink oracle and Binance spot.",
+        strengths="Retains M09 tight [0.88, 0.94] calibration while filtering Binance-only false breaks.",
+        weaknesses="Higher selectivity trims trade count relative to solo M09.",
+        computational_cost="O(1) per tick",
+        research_justification="Mitigates Day-1 live false breakouts by requiring M09 Chainlink + M10 Binance dual-Z confluence.",
+        parameters={"cl_z_min": 1.30, "bn_z_min": 1.60, "require_dual_momentum": True, "fat_tail_multiplier": 1.15},
+    ),
 ]
 
 

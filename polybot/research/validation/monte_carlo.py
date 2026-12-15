@@ -90,14 +90,14 @@ def _sample_block_bootstrap_matrix(
 
     b_len = block_len_override or max(3, min(16, int(round(np.mean([len(b) for b in blocks]))) if blocks else 4))
     n_blocks_needed = int(math.ceil(horizon_trades / b_len))
-    starts = rng.integers(0, n, size=(n_simulations, n_blocks_needed))
-    offsets = np.arange(b_len, dtype=np.int64)[None, None, :]
+    starts = rng.integers(0, n, size=(n_simulations, n_blocks_needed), dtype=np.int32)
+    offsets = np.arange(b_len, dtype=np.int32)[None, None, :]
     idx = (starts[:, :, None] + offsets) % n
     flat_idx = idx.reshape(n_simulations, n_blocks_needed * b_len)[:, :horizon_trades]
     return rois[flat_idx]
 
 
-def _simulate_equity_matrix(
+def _simulate_chunk_vectors(
     ret_matrix: np.ndarray,
     seed_usd: float,
     risk_fraction: float = 0.10,
@@ -106,11 +106,10 @@ def _simulate_equity_matrix(
     ruin_floor_ratio: float = 0.50,
     prepend_cold_losses: int = 0,
     backend: str = "cpu",
-) -> SeedMonteCarloStats:
-    """
-    Simulate exact `$1.00`-floored sequential equity trajectories across all Monte Carlo paths.
-    Runs vectorized across `N` paths simultaneously on PyTorch CUDA GPU or NumPy CPU.
-    """
+    sub_initial_base_bet: bool = False,
+    base_stake_usd: float = 1.00,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Run vectorized simulation for a single batch of `n_sim` paths and return raw 1D metric vectors."""
     n_sim, t_steps = ret_matrix.shape
     ruin_threshold = min(5.0, seed_usd * ruin_floor_ratio)
 
@@ -147,6 +146,8 @@ def _simulate_equity_matrix(
         for step in range(t_steps):
             alive = (~ruined) & (eq >= min_order_usd)
             raw_stake = torch.clamp(eq * risk_fraction, min=min_order_usd, max=max_stake_usd)
+            if sub_initial_base_bet:
+                raw_stake = torch.where(eq < seed_usd, torch.full_like(eq, base_stake_usd), raw_stake)
             stake = torch.where(alive, torch.minimum(raw_stake, eq), torch.zeros_like(eq))
             pnl = stake * rmat[:, step]
             eq = torch.clamp(eq + pnl, min=0.0)
@@ -166,12 +167,12 @@ def _simulate_equity_matrix(
             cur_uw = torch.where(new_peak, torch.zeros_like(cur_uw), cur_uw + 1)
             max_uw = torch.maximum(max_uw, cur_uw)
 
-        eq_np = eq.cpu().numpy()
-        dd_pct_np = max_dd_pct.cpu().numpy()
-        dd_usd_np = max_dd_usd.cpu().numpy()
-        streak_np = max_streak.cpu().numpy()
-        rec_np = max_uw.cpu().numpy()
-        ruin_np = ruined.cpu().numpy()
+        eq_np = eq.cpu().numpy().astype(np.float64)
+        dd_pct_np = max_dd_pct.cpu().numpy().astype(np.float64)
+        dd_usd_np = max_dd_usd.cpu().numpy().astype(np.float64)
+        streak_np = max_streak.cpu().numpy().astype(np.int32)
+        rec_np = max_uw.cpu().numpy().astype(np.int32)
+        ruin_np = ruined.cpu().numpy().astype(bool)
         rmat_np = ret_matrix
     else:
         eq_np = np.full(n_sim, seed_usd, dtype=np.float64)
@@ -188,6 +189,8 @@ def _simulate_equity_matrix(
         for step in range(t_steps):
             alive = (~ruin_np) & (eq_np >= min_order_usd)
             raw_stake = np.clip(eq_np * risk_fraction, min_order_usd, max_stake_usd)
+            if sub_initial_base_bet:
+                raw_stake = np.where(eq_np < seed_usd, base_stake_usd, raw_stake)
             stake = np.where(alive, np.minimum(raw_stake, eq_np), 0.0)
             pnl = stake * rmat_np[:, step]
             eq_np = np.maximum(0.0, eq_np + pnl)
@@ -207,20 +210,31 @@ def _simulate_equity_matrix(
             cur_uw = np.where(new_peak, 0, cur_uw + 1)
             rec_np = np.maximum(rec_np, cur_uw)
 
-    # Approximate session-day losing frequency across ~8-trade day blocks
     day_chunk = max(4, min(12, t_steps))
     n_day_chunks = max(1, t_steps // day_chunk)
     day_slice = rmat_np[:, : n_day_chunks * day_chunk].reshape(n_sim, n_day_chunks, day_chunk)
     day_sums = day_slice.sum(axis=2)
     red_freq = (day_sums < 0).mean(axis=1) * 100.0
+    return eq_np, dd_pct_np, dd_usd_np, streak_np, rec_np, ruin_np, red_freq
 
+
+def _summarize_mc_vectors(
+    seed_usd: float,
+    horizon_trades: int,
+    eq_np: np.ndarray,
+    dd_pct_np: np.ndarray,
+    dd_usd_np: np.ndarray,
+    streak_np: np.ndarray,
+    rec_np: np.ndarray,
+    ruin_np: np.ndarray,
+    red_freq: np.ndarray,
+) -> SeedMonteCarloStats:
     p05, p25, p50, p75, p95 = np.percentile(eq_np, [5.0, 25.0, 50.0, 75.0, 95.0])
     med_ret_pct = ((p50 - seed_usd) / seed_usd) * 100.0
-
     return SeedMonteCarloStats(
         seed_usd=round(seed_usd, 2),
-        n_simulations=n_sim,
-        horizon_trades=t_steps,
+        n_simulations=int(len(eq_np)),
+        horizon_trades=int(horizon_trades),
         median_terminal_equity_usd=round(float(p50), 2),
         p05_terminal_equity_usd=round(float(p05), 2),
         p25_terminal_equity_usd=round(float(p25), 2),
@@ -237,6 +251,30 @@ def _simulate_equity_matrix(
     )
 
 
+def _simulate_equity_matrix(
+    ret_matrix: np.ndarray,
+    seed_usd: float,
+    risk_fraction: float = 0.10,
+    min_order_usd: float = 1.00,
+    max_stake_usd: float = 25.00,
+    ruin_floor_ratio: float = 0.50,
+    prepend_cold_losses: int = 0,
+    backend: str = "cpu",
+) -> SeedMonteCarloStats:
+    """Simulate sequential equity trajectories across a single return matrix."""
+    vecs = _simulate_chunk_vectors(
+        ret_matrix,
+        seed_usd=seed_usd,
+        risk_fraction=risk_fraction,
+        min_order_usd=min_order_usd,
+        max_stake_usd=max_stake_usd,
+        ruin_floor_ratio=ruin_floor_ratio,
+        prepend_cold_losses=prepend_cold_losses,
+        backend=backend,
+    )
+    return _summarize_mc_vectors(seed_usd, ret_matrix.shape[1] + prepend_cold_losses, *vecs)
+
+
 def run_monte_carlo_stress(
     config_id: str,
     trades: Sequence[SimPosition],
@@ -246,17 +284,18 @@ def run_monte_carlo_stress(
     risk_fraction: float = 0.10,
     rng_seed: int = 20261213,
     backend: str = "auto",
+    chunk_size: int = 1000,
+    sub_initial_base_bet: bool = False,
+    base_stake_usd: float = 1.00,
 ) -> MonteCarloReport:
     """
-    Execute >= 10,000 dependence-aware block-bootstrap Monte Carlo simulations at `$20` & `$10` seeds
-    plus Cost Shock, Cold-Streak, and Win-Rate Haircut synthetic stress scenarios.
+    Execute >= 10,000 dependence-aware block-bootstrap Monte Carlo simulations in streaming
+    chunks (`chunk_size=1000`, <50 MB peak RAM) at `$20` & `$10` seeds plus stress scenarios.
     """
     rois, blocks = _partition_session_blocks(trades, block_hours=block_hours)
     h_trades = horizon_trades or max(len(trades), 120)
     b_len = max(3, min(16, int(round(np.mean([len(b) for b in blocks]))) if blocks else 4))
-
-    rng = np.random.default_rng(rng_seed)
-    base_mat = _sample_block_bootstrap_matrix(rois, blocks, n_simulations, h_trades, rng, block_len_override=b_len)
+    c_size = max(1, min(int(chunk_size), int(n_simulations)))
 
     resolved_backend = "cpu"
     if backend in ("gpu", "auto"):
@@ -268,20 +307,91 @@ def run_monte_carlo_stress(
         except ImportError:
             pass
 
-    b20 = _simulate_equity_matrix(base_mat, seed_usd=20.0, risk_fraction=risk_fraction, backend=resolved_backend)
-    b10 = _simulate_equity_matrix(base_mat, seed_usd=10.0, risk_fraction=risk_fraction, backend=resolved_backend)
+    rng = np.random.default_rng(rng_seed)
+    acc: Dict[str, List[Tuple[np.ndarray, ...]]] = {
+        "b20": [],
+        "b10": [],
+        "s_cost": [],
+        "s_cold": [],
+        "s_wr": [],
+    }
 
-    # Synthetic Stress 1: +1c / 50% cost shock (~ -0.015 ROI per trade)
-    cost_shock_mat = np.maximum(-1.0, base_mat - 0.015)
-    s_cost = _simulate_equity_matrix(cost_shock_mat, seed_usd=20.0, risk_fraction=risk_fraction, backend=resolved_backend)
+    done = 0
+    while done < n_simulations:
+        cur_n = min(c_size, n_simulations - done)
+        done += cur_n
+        base_chunk = _sample_block_bootstrap_matrix(rois, blocks, cur_n, h_trades, rng, block_len_override=b_len)
 
-    # Synthetic Stress 2: 3 consecutive initial -$1 losses before path begins
-    s_cold = _simulate_equity_matrix(base_mat, seed_usd=20.0, risk_fraction=risk_fraction, prepend_cold_losses=3, backend=resolved_backend)
+        acc["b20"].append(
+            _simulate_chunk_vectors(
+                base_chunk,
+                seed_usd=20.0,
+                risk_fraction=risk_fraction,
+                backend=resolved_backend,
+                sub_initial_base_bet=sub_initial_base_bet,
+                base_stake_usd=base_stake_usd,
+            )
+        )
+        acc["b10"].append(
+            _simulate_chunk_vectors(
+                base_chunk,
+                seed_usd=10.0,
+                risk_fraction=risk_fraction,
+                backend=resolved_backend,
+                sub_initial_base_bet=sub_initial_base_bet,
+                base_stake_usd=base_stake_usd,
+            )
+        )
 
-    # Synthetic Stress 3: -2.5% random winning-trade degradation -> -1.0 stake loss
-    haircut_mask = (base_mat > 0.0) & (rng.random(base_mat.shape) < 0.025)
-    haircut_mat = np.where(haircut_mask, np.float32(-1.0), base_mat)
-    s_wr = _simulate_equity_matrix(haircut_mat, seed_usd=20.0, risk_fraction=risk_fraction, backend=resolved_backend)
+        cost_shock_chunk = np.maximum(-1.0, base_chunk - 0.015)
+        acc["s_cost"].append(
+            _simulate_chunk_vectors(
+                cost_shock_chunk,
+                seed_usd=20.0,
+                risk_fraction=risk_fraction,
+                backend=resolved_backend,
+                sub_initial_base_bet=sub_initial_base_bet,
+                base_stake_usd=base_stake_usd,
+            )
+        )
+        del cost_shock_chunk
+
+        acc["s_cold"].append(
+            _simulate_chunk_vectors(
+                base_chunk,
+                seed_usd=20.0,
+                risk_fraction=risk_fraction,
+                prepend_cold_losses=3,
+                backend=resolved_backend,
+                sub_initial_base_bet=sub_initial_base_bet,
+                base_stake_usd=base_stake_usd,
+            )
+        )
+
+        haircut_mask = (base_chunk > 0.0) & (rng.random(base_chunk.shape) < 0.025)
+        haircut_chunk = np.where(haircut_mask, np.float32(-1.0), base_chunk)
+        acc["s_wr"].append(
+            _simulate_chunk_vectors(
+                haircut_chunk,
+                seed_usd=20.0,
+                risk_fraction=risk_fraction,
+                backend=resolved_backend,
+                sub_initial_base_bet=sub_initial_base_bet,
+                base_stake_usd=base_stake_usd,
+            )
+        )
+        del haircut_mask, haircut_chunk, base_chunk
+
+    def _merge(key: str, seed_usd: float, hz: int) -> SeedMonteCarloStats:
+        parts = acc[key]
+        merged = tuple(np.concatenate([p[idx] for p in parts]) for idx in range(7))
+        return _summarize_mc_vectors(seed_usd, hz, *merged)
+
+    b20 = _merge("b20", 20.0, h_trades)
+    b10 = _merge("b10", 10.0, h_trades)
+    s_cost = _merge("s_cost", 20.0, h_trades)
+    s_cold = _merge("s_cold", 20.0, h_trades + 3)
+    s_wr = _merge("s_wr", 20.0, h_trades)
 
     # Section 13.2 Mandatory Tail-Risk Hard Rejection Gate (at $20 seed)
     mc_reasons: List[str] = []

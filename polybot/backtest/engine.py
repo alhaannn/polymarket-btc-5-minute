@@ -146,6 +146,8 @@ class BacktestEngine:
                 def _on_rej(rej_order: Order, _reason: str) -> None:
                     if hasattr(s, "on_order_rejected"):
                         s.on_order_rejected(rej_order.signal_type, cooldown_sec=1.0, current_ts=cur_ts_ref[0])
+                    elif hasattr(s, "clear_unfilled_position") and rej_order.action == "BUY":
+                        s.clear_unfilled_position()
                 return _on_rej
 
             eng.execution.on_order_rejected = _make_reject_cb(strat)
@@ -206,7 +208,11 @@ class BacktestEngine:
                             strat.active_position = None
                             last_signals[idx] = None
 
-                    if (not getattr(strat, "has_traded", False)) or getattr(strat.config, "early_exit", False):
+                    if (
+                        (not getattr(strat, "has_traded", False))
+                        or getattr(strat.config, "early_exit", False)
+                        or getattr(strat.config, "trailing_prob_stop", False)
+                    ):
                         sig = strat.on_tick(current_btc_price, ts, books, health)
                         if sig:
                             if sig.action == "BUY":

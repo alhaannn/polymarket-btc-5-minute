@@ -485,6 +485,53 @@ class CapitalLedger:
             ).fetchone()
             return float(row[0]) if row and row[0] is not None else None
 
+    def get_net_pnl_cents_since(self, since_ts: float) -> int:
+        """Sum realized settlement PnL cents since `since_ts` for C10 daily loss-budget tracking."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(amount_cents), 0) FROM capital_transactions
+                WHERE event_type IN ('PROFIT_ALLOCATION', 'LOSS_DEDUCTION', 'PRE_MILESTONE_PNL')
+                  AND created_at_ts >= ?
+                """,
+                (float(since_ts),),
+            ).fetchone()
+            return int(row[0]) if row and row[0] is not None else 0
+
+    def get_settled_equity_series_after_reset(self, limit: int = 250) -> Tuple[Optional[float], List[float]]:
+        """
+        Return `(baseline_equity_usd, [total_after_usd, ...])` for chronological settlements
+        since the most recent equity reset (used by C08 20-trade EMA & peak equity checks).
+        """
+        reset_ts = self.get_latest_equity_reset_ts() or 0.0
+        with self._get_connection() as conn:
+            base_row = conn.execute(
+                """
+                SELECT total_after_cents FROM capital_transactions
+                WHERE (idempotency_key LIKE 'equity-reset-%' OR idempotency_key LIKE 'init-fresh-%')
+                  AND created_at_ts >= ?
+                ORDER BY created_at_ts DESC LIMIT 1
+                """,
+                (reset_ts,),
+            ).fetchone()
+            baseline = (float(base_row[0]) / 100.0) if base_row and base_row[0] is not None else None
+
+            rows = conn.execute(
+                """
+                SELECT total_after_cents FROM (
+                    SELECT total_after_cents, created_at_ts FROM capital_transactions
+                    WHERE event_type IN ('PROFIT_ALLOCATION', 'LOSS_DEDUCTION', 'PRE_MILESTONE_PNL')
+                      AND created_at_ts >= ?
+                    ORDER BY created_at_ts DESC
+                    LIMIT ?
+                ) sub
+                ORDER BY created_at_ts ASC
+                """,
+                (reset_ts, int(limit)),
+            ).fetchall()
+            series = [float(r[0]) / 100.0 for r in rows if r and r[0] is not None]
+            return baseline, series
+
     def reset_ledger(
         self,
         starting_equity_usd: float = 11.0,

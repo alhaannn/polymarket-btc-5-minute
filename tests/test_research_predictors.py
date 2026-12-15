@@ -234,8 +234,8 @@ def test_individual_feature_extractors_sanity():
 
 def test_all_30_models_execute_and_produce_valid_probabilities(tmp_path: Path):
     all_models = list_models()
-    assert len(all_models) == 30
-    assert len(PREDICTOR_CLASS_MAP) == 30
+    assert len(all_models) == 31
+    assert len(PREDICTOR_CLASS_MAP) == 31
 
     p = _make_synthetic_tar(tmp_path, 1797017400, spot_shift=65.0, winner="Up", ask_up=0.89, ask_sz=50.0)
     parsed = parse_tar_gz_stream(p, sample_interval_ms=1000)
@@ -320,3 +320,12 @@ def test_strict_zero_future_leakage_invariance_across_online_models(tmp_path: Pa
     # Wait: after window 25 finishes, the corrupt final learners SHOULD have diverged!
     assert trace_clean["logistic_w"] != trace_corrupt["logistic_w"]
     assert trace_clean["meta_w"] != trace_corrupt["meta_w"]
+
+
+def test_fast_student_t_cdf_exact_parity_with_scipy():
+    from scipy.stats import t as student_t_dist
+    from polybot.research.predictors.advanced_models import _fast_student_t_cdf
+
+    for nu in (4.5, 5.0, 7.0):
+        for z in (-8.0, -3.5, -1.75, -0.5, 0.0, 0.5, 1.75, 3.5, 8.0):
+            assert _fast_student_t_cdf(z, nu) == pytest.approx(float(student_t_dist.cdf(z, df=nu)), abs=1e-13, rel=1e-13)

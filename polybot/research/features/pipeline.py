@@ -24,7 +24,7 @@ from polybot.research.features.extractors import (
 from polybot.research.features.session import SessionContext
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeatureSnapshot:
     window_start: int
     window_end: int

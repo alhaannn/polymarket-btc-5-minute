@@ -293,6 +293,11 @@ async def run_paper(
         vault_max_stake_usd=config.risk.vault_max_stake_usd,
         vault_milestone_step_usd=config.risk.vault_milestone_step_usd,
         vault_skim_fraction=config.risk.vault_skim_fraction,
+        risk_overlay=config.risk.risk_overlay,
+        c10_daily_loss_pct=config.risk.c10_daily_loss_pct,
+        c10_min_daily_budget_usd=config.risk.c10_min_daily_budget_usd,
+        c08_ema_trades=config.risk.c08_ema_trades,
+        c08_min_multiplier=config.risk.c08_min_multiplier,
     )
     budget_calc = DynamicTradeBudgetCalculator(
         min_order_usd=1.0,
@@ -530,14 +535,19 @@ async def run_paper(
     # is_paused already determined above from config/args/env
     last_rest_poll_ts = 0.0
     last_balance_poll_ts = 0.0
+    last_budget_halt_ws: Optional[int] = None
 
     def handle_order_rejected(rej_order: Order, reason: str):
         rej_asset = rej_order.slug.split("-")[0].lower() if "-" in rej_order.slug else "btc"
         s = strategies.get(rej_asset, strat)
         unlatched = False
+        cleared_pending = False
         if hasattr(s, "on_order_rejected"):
             s.on_order_rejected(rej_order.signal_type, cooldown_sec=1.0, current_ts=time.time())
             unlatched = True
+        elif hasattr(s, "clear_unfilled_position") and rej_order.action == "BUY":
+            s.clear_unfilled_position()
+            cleared_pending = True
         if not is_live:
             multi_orch.arbiter.release(rej_asset)
         if hasattr(risk, "record_trade_rejected"):
@@ -548,7 +558,11 @@ async def run_paper(
             if it.get("order_id") != rej_order.order_id
         ]
         dash_state.add_log("REJECTED", f"{rej_order.signal_type} fill rejected: {reason}")
-        state_msg = "state unlatched" if unlatched else "strategy remains latched for window"
+        state_msg = (
+            "state unlatched"
+            if unlatched
+            else ("active_position cleared, latched for window" if cleared_pending else "strategy remains latched for window")
+        )
         log.warning("[ORDER_REJECTED_CALLBACK] %s fill rejected (%s) - %s", rej_order.signal_type, reason, state_msg)
 
     engine.on_order_rejected = handle_order_rejected
@@ -838,9 +852,16 @@ async def run_paper(
                 )
                 if f.action == "SELL":
                     open_trades_to_settle = [it for it in open_trades_to_settle if it.get("slug") != f.slug]
-                    closed_pos = next((p for p in engine.settled_positions if p.order_id == f.linked_order_id or p.slug == f.slug), None)
+                    closed_pos = next((p for p in reversed(engine.settled_positions) if p.order_id == f.linked_order_id or p.slug == f.slug), None)
                     if closed_pos:
-                        risk.record_trade_settled(closed_pos.realized_pnl_usd, closed_pos.total_cost_usd, current_window_idx)
+                        if not is_live:
+                            sell_asset = f.slug.split("-")[0].lower() if "-" in f.slug else "btc"
+                            multi_orch.cell_manager.get_cell(sell_asset).record_trade_result(
+                                closed_pos.realized_pnl_usd,
+                                is_reversal=closed_pos.signal_type.startswith("REVERSAL"),
+                            )
+                            multi_orch.arbiter.release(sell_asset)
+                        risk.record_trade_settled(closed_pos.realized_pnl_usd, closed_pos.total_cost_usd, current_window_idx, current_ts=now)
                         settle_id = f"settle-early-{f.slug}-{closed_pos.order_id}"
                         try:
                             capital_mgr.process_settlement(
@@ -856,9 +877,15 @@ async def run_paper(
                             log.error("Failed to process early exit settlement for %s: %s", settle_id, e)
 
                         open_exp = engine.get_open_exposure()
-                        init_b, rev_b = capital_mgr.get_trade_budgets(ist_today_str())
+                        if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                            init_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime(), current_ts=now)
+                            rev_b = 0.0
+                            dash_state.stake_usd = init_b
+                        else:
+                            init_b, rev_b = capital_mgr.get_trade_budgets(ist_today_str())
                         dash_cap = capital_mgr.state.to_dict()
                         dash_cap.update({
+                            "sizing_mode": sizing_mode,
                             "current_initial_budget": init_b,
                             "current_reversal_budget": rev_b,
                             "open_exposure": round(open_exp, 2),
@@ -868,6 +895,11 @@ async def run_paper(
                             "unsettled_funds": round(open_exp, 2),
                         })
                         dash_state.update_capital(dash_cap)
+                        dash_state.add_log(
+                            "SETTLED",
+                            f"Early exit {f.slug}: {closed_pos.side} | PnL=${closed_pos.realized_pnl_usd:+.2f} | "
+                            f"Active=${capital_mgr.state.active_capital:.2f} Vault=${capital_mgr.state.protected_capital:.2f}"
+                        )
 
             # Update dashboard market clock & state
             dash_state.update_clock(
@@ -1014,9 +1046,9 @@ async def run_paper(
                     skip_live_tick = False
                     if isinstance(strat, EdgeStrategy):
                         if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
-                            live_edge_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime())
+                            live_edge_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime(), current_ts=now)
                             if live_edge_b < 1.0 or capital_mgr.state.active_capital < 1.0:
-                                skip_live_tick = True
+                                skip_live_tick = not bool(strat.has_traded and strat.active_position)
                             else:
                                 strat.set_dynamic_budgets(live_edge_b, 0.0)
                                 dash_state.stake_usd = live_edge_b
@@ -1038,6 +1070,9 @@ async def run_paper(
                             strat.set_dynamic_budgets(init_b, rev_b)
 
                     sig = None if skip_live_tick else strat.on_tick(cur_price, now, clob.side_books, health)
+                    if sig and sig.action == "BUY" and isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+                        if capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat.get_vol_regime(), current_ts=now) < 1.0:
+                            sig = None
                     if sig:
                         if sig.action == "SELL":
                             tok_id = current_tokens.get(sig.side) if current_tokens else None
@@ -1075,6 +1110,8 @@ async def run_paper(
                         if capital_mgr.is_daily_shutdown_active(today):
                             if hasattr(strat, "on_order_rejected"):
                                 strat.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
+                            elif hasattr(strat, "clear_unfilled_position"):
+                                strat.clear_unfilled_position()
                             log.warning("Order blocked: Daily shutdown active for %s (%s)", today, capital_mgr.state.daily_shutdown_reason)
                             dash_state.add_log("SHUTDOWN", f"Daily shutdown active: {capital_mgr.state.daily_shutdown_reason}")
                             continue
@@ -1082,6 +1119,8 @@ async def run_paper(
                         if capital_mgr.state.active_shortfall_cents > 0:
                             if hasattr(strat, "on_order_rejected"):
                                 strat.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
+                            elif hasattr(strat, "clear_unfilled_position"):
+                                strat.clear_unfilled_position()
                             log.warning("Order blocked: Active shortfall ($%.2f) exists. Trading halted.", capital_mgr.state.active_shortfall)
                             dash_state.add_log("WARNING", f"Shortfall halt: ${capital_mgr.state.active_shortfall:.2f}")
                             continue
@@ -1096,6 +1135,8 @@ async def run_paper(
                         if not b_val.allowed:
                             if hasattr(strat, "on_order_rejected"):
                                 strat.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
+                            elif hasattr(strat, "clear_unfilled_position"):
+                                strat.clear_unfilled_position()
                             log.warning("[ORDER_BUDGET_REJECTED] %s: %s", sig.signal_type, b_val.reason)
                             dash_state.add_log("REJECTED", f"Order budget blocked ({sig.signal_type}): {b_val.reason}")
                             continue
@@ -1152,6 +1193,8 @@ async def run_paper(
                         else:
                             if hasattr(strat, "on_order_rejected"):
                                 strat.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
+                            elif hasattr(strat, "clear_unfilled_position"):
+                                strat.clear_unfilled_position()
                             log.warning("Trade rejected by Risk Manager: %s", reason)
                             dash_state.add_log("REJECTED", f"Risk check rejected ({sig.signal_type}): {reason}")
                 else:
@@ -1162,15 +1205,27 @@ async def run_paper(
                         if not isinstance(strat_a, EdgeStrategy) and cell_a.status == CellStatus.HALTED_DEPLETED:
                             continue
 
+                        skip_entry_only = False
                         if isinstance(strat_a, EdgeStrategy):
                             if sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
-                                init_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat_a.get_vol_regime())
+                                init_b = capital_mgr.get_dynamic_edge_stake_usd(vol_regime=strat_a.get_vol_regime(), current_ts=now)
                                 if init_b < 1.0 or capital_mgr.state.active_capital < 1.0:
-                                    continue
-                                dash_state.stake_usd = init_b
+                                    if last_budget_halt_ws != window_start:
+                                        last_budget_halt_ws = window_start
+                                        log.warning(
+                                            "[PAPER_BUDGET_ZERO] Entries paused in window %d: stake=$%.2f active=$%.2f overlay=%s",
+                                            window_start, init_b, capital_mgr.state.active_capital, capital_mgr.risk_overlay,
+                                        )
+                                    if not (strat_a.has_traded and strat_a.active_position):
+                                        continue
+                                    skip_entry_only = True
+                                else:
+                                    dash_state.stake_usd = init_b
                             else:
                                 if capital_mgr.state.active_capital < float(config.strategy.stake_usd):
-                                    continue
+                                    if not (strat_a.has_traded and strat_a.active_position):
+                                        continue
+                                    skip_entry_only = True
                                 init_b = float(config.strategy.stake_usd)
                             rev_b = 0.0
                         elif sizing_mode == "fixed":
@@ -1195,6 +1250,8 @@ async def run_paper(
                             books_a = clob.side_books
 
                         sig = strat_a.on_tick(spot_a, now, books_a, health)
+                        if sig and sig.action == "BUY" and skip_entry_only:
+                            sig = None
                         if sig:
                             tok_id = discovered_tokens.get(a, {}).get(sig.side)
                             if sig.action == "SELL":
@@ -1225,7 +1282,7 @@ async def run_paper(
                                 continue
 
                             enforce_paper_risk = (
-                                exec_mode == "paper1"
+                                (exec_mode == "paper1" and not getattr(config.risk, "disable_daily_shutdown", False))
                                 or getattr(config.risk, "session_max_loss_usd", None) is not None
                                 or getattr(config.risk, "session_profit_target_usd", None) is not None
                                 or getattr(config.risk, "trailing_arm_usd", None) is not None
@@ -1244,6 +1301,8 @@ async def run_paper(
                                 if not allowed:
                                     if hasattr(strat_a, "on_order_rejected"):
                                         strat_a.on_order_rejected(sig.signal_type, cooldown_sec=3.0, current_ts=now)
+                                    elif hasattr(strat_a, "clear_unfilled_position"):
+                                        strat_a.clear_unfilled_position()
                                     dash_state.session_shutdown_active = risk.session_shutdown_active
                                     dash_state.session_shutdown_reason = risk.session_shutdown_reason
                                     dash_state.cooldown_until_ts = risk.cooldown_until_ts
@@ -1253,6 +1312,8 @@ async def run_paper(
 
                             fleet_equity = multi_orch.cell_manager.total_fleet_equity_usd
                             if not multi_orch.arbiter.can_acquire(a, fleet_equity):
+                                if hasattr(strat_a, "clear_unfilled_position"):
+                                    strat_a.clear_unfilled_position()
                                 dash_state.add_log(
                                     "ARBITER",
                                     f"[{a.upper()}] Concurrency slot denied for {sig.signal_type} {sig.side} (Max slots: {multi_orch.arbiter.get_max_slots(fleet_equity)})"

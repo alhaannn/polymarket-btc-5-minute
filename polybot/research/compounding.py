@@ -47,6 +47,7 @@ class CompoundingState:
     fee_rate: float = 0.005
     vol_ratio: float = 1.0  # current_vol / baseline_vol
     top2_ask_liquidity_usd: float = 100.0
+    er_120s: float = 0.50
 
 
 _COMPOUNDING_LIST: List[CompoundingSpec] = [
@@ -265,6 +266,36 @@ _COMPOUNDING_LIST: List[CompoundingSpec] = [
         compatible_partner_roles=("base_sizer", "base_sizer_with_ratchet"),
         parameters={"daily_loss_pct": 0.12, "min_daily_budget_usd": 2.00},
     ),
+    CompoundingSpec(
+        compounding_id="C11_RegimeFilteredKelly",
+        short_code="C11",
+        legacy_id=None,
+        name="Regime-Filtered Fractional Kelly ($10 Seed / $1 Sub-$10 Floor)",
+        is_existing=False,
+        role="base_sizer",
+        math_formula=(
+            "If equity < $10.00 (and >= $1.00): stake = $1.00; else "
+            "f_kelly = min(0.25 * f*, 0.15); er_scale = clip(0.35 + 0.90 * ER_120s, 0.35, 1.25); "
+            "vol_scale = clip(1.0 / max(vol_ratio, 0.50), 0.50, 1.50); "
+            "stake = clamp(min(0.15, f_kelly * er_scale * vol_scale) * equity, $1.00, $25.00)."
+        ),
+        capital_requirements="$10.00 starting bankroll with automatic $1.00 base-bet floor whenever equity dips below $10.00.",
+        exposure_growth="Scales up capped quarter-Kelly in clean high-ER calm trends; contracts smoothly toward $1.00 in high-vol chop.",
+        drawdown_amplification="Strongly bounded in turbulent sideways markets via dual ER + inverse-vol attenuation and sub-$10 floor.",
+        losing_streak_sensitivity="Moderate: automatically drops stake to $1.00 below $10.00 and trims sizing when vol spikes or ER collapses.",
+        recovery_requirements="Preserves compounding upside on high-edge calm breakouts without blowing up small accounts.",
+        risk_of_ruin="Low under $10.00 seed + $1.00 floor; improves further when paired with C10/C08 risk overlays.",
+        min_trade_size_usd=1.00,
+        execution_feasibility="Depends only on calibrated probability, fee rate, EWMA vol_ratio, and causal ER_120s.",
+        compatible_partner_roles=("risk_overlay",),
+        parameters={
+            "kelly_fraction": 0.25,
+            "max_bankroll_pct": 0.15,
+            "initial_equity_floor_usd": 10.00,
+            "min_stake_usd": 1.00,
+            "max_stake_usd": 25.00,
+        },
+    ),
 ]
 
 
@@ -349,6 +380,21 @@ def compute_base_stake(spec: CompoundingSpec, state: CompoundingState) -> float:
         delta = 4.00
         level = int(math.floor((1.0 + math.sqrt(1.0 + (8.0 * profit) / delta)) / 2.0))
         return _clamp_stake(float(level) * 1.00, 1.00, 25.00)
+
+    if cid == "C11_RegimeFilteredKelly":
+        floor_eq = float(spec.parameters.get("initial_equity_floor_usd", 10.00))
+        if eq < floor_eq:
+            return float(spec.min_trade_size_usd)
+        c_eff = max(0.01, min(0.99, state.entry_price * (1.0 + max(0.0, state.fee_rate))))
+        b = (1.0 - c_eff) / c_eff
+        p = max(0.0, min(1.0, state.model_prob))
+        full_kelly = max(0.0, (p * (b + 1.0) - 1.0) / b) if b > 0 else 0.0
+        kelly_frac = min(0.25 * full_kelly, 0.15)
+        er_val = max(0.0, min(1.0, float(state.er_120s)))
+        er_scale = max(0.35, min(1.25, 0.35 + 0.90 * er_val))
+        vol_scale = max(0.50, min(1.50, 1.0 / max(float(state.vol_ratio), 0.50)))
+        eff_frac = min(0.15, kelly_frac * er_scale * vol_scale)
+        return _clamp_stake(eff_frac * eq, 1.00, 25.00)
 
     raise KeyError(f"Unsupported base compounding strategy: {cid}")
 

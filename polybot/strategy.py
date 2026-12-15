@@ -284,6 +284,7 @@ class EdgeStrategy(BaseStrategy):
         self.strike_price_K: Optional[float] = None
         self.has_traded: bool = False
         self.active_position: Optional[TradeSignal] = None
+        self._peak_post_entry_prob: float = 0.0
         self._twap_sum: float = 0.0
         self._twap_count: int = 0
         self._twap_last_ts: float = 0.0
@@ -322,12 +323,18 @@ class EdgeStrategy(BaseStrategy):
         self.strike_price_K = strike_price_K
         self.has_traded = False
         self.active_position = None
+        self._peak_post_entry_prob = 0.0
         self.filter_engine = FilterEngine(self.config)
         self._twap_sum = 0.0
         self._twap_count = 0
         self._twap_last_ts = 0.0
         self._last_cl_price = None
         self._last_telemetry = {}
+
+    def clear_unfilled_position(self) -> None:
+        """Clears unfilled active_position when BUY is rejected/blocked while staying latched."""
+        self.active_position = None
+        self._peak_post_entry_prob = 0.0
 
     def _effective_spot_and_twap(
         self,
@@ -534,6 +541,7 @@ class EdgeStrategy(BaseStrategy):
             "require_twap_lead": bool(getattr(self.config, "require_twap_lead", False)),
             "use_5m_crypto_fee": bool(getattr(self.config, "use_5m_crypto_fee", False)),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
+            "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
             "platt_a": self.model.platt_a,
             "platt_b": self.model.platt_b,
             "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
@@ -578,8 +586,8 @@ class EdgeStrategy(BaseStrategy):
         elapsed = timestamp_sec - self.window_start
         time_left = max(0.0, 300.0 - elapsed)
 
-        # 1. Check for Early Exit if currently holding an open trade
-        if self.has_traded and self.active_position and self.config.early_exit:
+        # 1. Check for Early Exit / R46 Trailing Prob Stop if currently holding an open trade
+        if self.has_traded and self.active_position and (self.config.early_exit or getattr(self.config, "trailing_prob_stop", False)):
             exit_sig = self._check_early_exit(spot, time_left, books, timestamp_sec, locked_twap=locked_twap)
             if exit_sig:
                 return exit_sig
@@ -682,6 +690,7 @@ class EdgeStrategy(BaseStrategy):
 
             self.has_traded = True
             self.active_position = sig
+            self._peak_post_entry_prob = float(m_output.p_calibrated)
             log.info(
                 "EDGE %s BUY %s @ %.3f x %.2f shares ($%.2f) | P_cal=%.3f Edge=%.3f z=%.2f (t+%.1fs)",
                 self.config.order_style.upper(), side, entry_price, shares, spent, m_output.p_calibrated, edge, m_output.z_score, elapsed
@@ -705,10 +714,29 @@ class EdgeStrategy(BaseStrategy):
 
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
         m_output = self._compute_side_model(current_price, time_left_sec, vol_per_sec, pos.side, locked_twap)
+        self._peak_post_entry_prob = max(self._peak_post_entry_prob, float(m_output.p_calibrated))
 
-        # Trigger exit if model probability collapses below EXIT_P or lead flips sign
-        if m_output.p_calibrated < self.config.exit_p or m_output.lead_usd < 0:
-            book = books.get(pos.side)
+        book = books.get(pos.side)
+        best_bid = book.best_bid() if book else None
+
+        exit_reason = ""
+        if self.config.early_exit and (m_output.p_calibrated < self.config.exit_p or m_output.lead_usd < 0):
+            exit_reason = f"P={m_output.p_calibrated:.3f} < {self.config.exit_p:.2f}"
+        elif getattr(self.config, "trailing_prob_stop", False) and best_bid is not None and best_bid > 0:
+            tau_min = float(getattr(self.config, "trailing_prob_min_rem_sec", 20.0))
+            drop = float(getattr(self.config, "trailing_prob_drop", 0.28))
+            min_edge_exit = float(getattr(self.config, "trailing_prob_min_exit_edge", 0.05))
+            if (
+                time_left_sec >= tau_min
+                and (self._peak_post_entry_prob - m_output.p_calibrated) >= drop
+                and (best_bid - m_output.p_calibrated) >= min_edge_exit
+            ):
+                exit_reason = (
+                    f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
+                    f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f})"
+                )
+
+        if exit_reason:
             if not book:
                 return None
 
@@ -717,10 +745,13 @@ class EdgeStrategy(BaseStrategy):
                 return None
 
             avg_exit_price, shares_sold, usd_received = sell_fill
-            fee = usd_received * self.config.taker_fee_rate
+            if self.config.order_style == "taker" and getattr(self.config, "use_5m_crypto_fee", False):
+                fee = calculate_polymarket_5m_crypto_fee(shares_sold, avg_exit_price)
+            else:
+                fee = usd_received * self.config.taker_fee_rate
             log.info(
-                "EARLY EXIT %s: selling %.2f shares @ %.3f (rec=$%.2f) because P=%.3f < %.2f",
-                pos.side, shares_sold, avg_exit_price, usd_received, m_output.p_calibrated, self.config.exit_p
+                "EARLY EXIT %s: selling %.2f shares @ %.3f (rec=$%.2f, fee=$%.3f) | %s",
+                pos.side, shares_sold, avg_exit_price, usd_received, fee, exit_reason,
             )
             # Clear position
             self.active_position = None
@@ -737,6 +768,7 @@ class EdgeStrategy(BaseStrategy):
                 model_prob=m_output.p_calibrated,
                 expected_edge=0.0,
                 timestamp_sec=timestamp_sec,
+                signal_type="EARLY_EXIT",
             )
 
         return None

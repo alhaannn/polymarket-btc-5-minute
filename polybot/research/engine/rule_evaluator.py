@@ -385,6 +385,22 @@ def _tick_r50_wr_throttle(snap: FeatureSnapshot, pred: ModelPrediction, session:
     return pred.z_score >= ctx["z_min"]
 
 
+def _tick_r53_tight_chop_guard(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    min_er = float(params.get("min_er_120s", 0.35))
+    if not math.isfinite(snap.kaufman_er_120s) or snap.kaufman_er_120s < min_er:
+        return False
+    sb = snap.side_book(pred.side)
+    bb = sb.get("best_bid", math.nan)
+    ba = sb.get("best_ask", math.nan)
+    if not (math.isfinite(bb) and math.isfinite(ba) and bb >= 0.01 and ba > bb):
+        return False
+    sp = sb.get("spread", ba - bb)
+    max_sp = float(params.get("max_spread", 0.035))
+    max_hs = float(params.get("max_half_spread", 0.020))
+    half_spread = ba - 0.5 * (bb + ba)
+    return (not math.isfinite(sp) or sp <= max_sp) and (half_spread <= max_hs)
+
+
 _TICK_HANDLERS: Dict[str, Callable[[FeatureSnapshot, ModelPrediction, SessionContext, Dict[str, Any], Dict[str, Any]], bool]] = {
     "R01_End245": _tick_r01_end245,
     "R02_FlowGtNeg5": _tick_r02_flow_gt_neg5,
@@ -425,6 +441,7 @@ _TICK_HANDLERS: Dict[str, Callable[[FeatureSnapshot, ModelPrediction, SessionCon
     "R43_MidPriceSpreadCap": _tick_r43_half_spread_cap,
     "R49_AdaptiveEdgeFloor": _tick_r49_adaptive_edge,
     "R50_RollingWinRateThrottle": _tick_r50_wr_throttle,
+    "R53_TightChopGuard": _tick_r53_tight_chop_guard,
 }
 
 
@@ -480,8 +497,10 @@ def evaluate_post_entry_exits(
     current_model_prob: float,
     peak_post_entry_prob: float,
     config: ResearchConfiguration,
+    adverse_cross_ticks: int = 0,
+    adverse_cross_sec: float = 0.0,
 ) -> ExitDecision:
-    """Check M15 built-in stop + R44/R45/R46 post-fill early exit triggers."""
+    """Check M15 built-in stop + R44/R45/R46/R51 post-fill early exit triggers."""
     best_bid = snapshot.side_book(side).get("best_bid", math.nan)
     if not (math.isfinite(best_bid) and best_bid > 0):
         return ExitDecision(False)
@@ -518,6 +537,31 @@ def evaluate_post_entry_exits(
                     rule_id="R46_TrailingProbStop",
                 )
 
+        elif r.rule_id == "R51_SpotCrossHardStop":
+            min_adverse_usd = float(r.parameters.get("min_adverse_usd", 12.0))
+            min_consec_ticks = int(r.parameters.get("min_consec_ticks", 6))
+            min_consec_sec = float(r.parameters.get("min_consec_sec", 1.5))
+            min_bid = float(r.parameters.get("min_bid", 0.45))
+            if best_bid < min_bid or snapshot.strike_price_k <= 0:
+                continue
+            spot = _spot_price(snapshot, prefer_bn=True)
+            if not math.isfinite(spot) or spot <= 0:
+                continue
+            adverse_cross_usd = (snapshot.strike_price_k - spot) if side == "Up" else (spot - snapshot.strike_price_k)
+            if adverse_cross_usd > 0.0 and (
+                adverse_cross_usd >= min_adverse_usd
+                or adverse_cross_ticks >= min_consec_ticks
+                or adverse_cross_sec >= min_consec_sec
+            ):
+                return ExitDecision(
+                    True,
+                    reason=(
+                        f"R51 spot-cross exit adv=${adverse_cross_usd:.2f} "
+                        f"ticks={adverse_cross_ticks} dur={adverse_cross_sec:.2f}s @ bid {best_bid:.2f}"
+                    ),
+                    rule_id="R51_SpotCrossHardStop",
+                )
+
     return ExitDecision(False)
 
 
@@ -528,7 +572,7 @@ class MultiRuleEvaluator:
         set(_PRE_ENTRY_HANDLERS.keys())
         | set(_TICK_HANDLERS.keys())
         | {"R47_DepthCappedStake", "R48_ConfidenceTierMultiplier"}
-        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop"}
+        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop"}
     )
 
     def __init__(self, config: ResearchConfiguration):

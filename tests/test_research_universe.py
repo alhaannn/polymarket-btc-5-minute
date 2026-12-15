@@ -30,27 +30,27 @@ def test_exact_universe_counts_and_uniqueness():
     all_rules = list_rules()
     all_comp = list_compounding()
 
-    assert len(all_models) == 30
-    assert len(MODEL_REGISTRY) == 30
-    assert len({m.model_id for m in all_models}) == 30
-    assert len({m.short_code for m in all_models}) == 30
+    assert len(all_models) == 31
+    assert len(MODEL_REGISTRY) == 31
+    assert len({m.model_id for m in all_models}) == 31
+    assert len({m.short_code for m in all_models}) == 31
 
-    assert len(all_rules) == 50
-    assert len(RULE_REGISTRY) == 50
-    assert len({r.rule_id for r in all_rules}) == 50
-    assert len({r.short_code for r in all_rules}) == 50
+    assert len(all_rules) == 52
+    assert len(RULE_REGISTRY) == 52
+    assert len({r.rule_id for r in all_rules}) == 52
+    assert len({r.short_code for r in all_rules}) == 52
 
-    assert len(all_comp) == 10
-    assert len(COMPOUNDING_REGISTRY) == 10
-    assert len({c.compounding_id for c in all_comp}) == 10
-    assert len({c.short_code for c in all_comp}) == 10
+    assert len(all_comp) == 11
+    assert len(COMPOUNDING_REGISTRY) == 11
+    assert len({c.compounding_id for c in all_comp}) == 11
+    assert len({c.short_code for c in all_comp}) == 11
 
 
 def test_existing_components_preserved_and_legacy_aliases_work():
     existing_models = list_models(existing_only=True)
     new_models = list_models(existing_only=False)
     assert len(existing_models) == 15
-    assert len(new_models) == 15
+    assert len(new_models) == 16
 
     legacy_model_ids = [
         "M1_B0", "M2_B9", "M3_B11", "M4_Wide180", "M5_180_245",
@@ -73,7 +73,7 @@ def test_existing_components_preserved_and_legacy_aliases_work():
     existing_rules = list_rules(existing_only=True)
     new_rules = list_rules(existing_only=False)
     assert len(existing_rules) == 15
-    assert len(new_rules) == 35
+    assert len(new_rules) == 37
 
     legacy_rule_ids = [
         "R1_End245", "R2_FlowGtNeg5", "R3_FlowGt0", "R4_Floor087", "R5_RegimeWF",
@@ -87,7 +87,7 @@ def test_existing_components_preserved_and_legacy_aliases_work():
     existing_comp = list_compounding(existing_only=True)
     new_comp = list_compounding(existing_only=False)
     assert len(existing_comp) == 5
-    assert len(new_comp) == 5
+    assert len(new_comp) == 6
 
     for idx, cid in enumerate(["C1_Flat1", "C2_Smooth10", "C3_EdgeKelly", "C4_Vault", "C5_VolAdapt"], start=1):
         assert get_compounding(cid) == get_compounding(f"C{idx:02d}")

@@ -44,13 +44,13 @@ log = logging.getLogger("polybot.telegram")
 
 TELEGRAM_MENU_COMMANDS = [
     {"command": "status", "description": "System, PM2 fleet, feeds & S3 health"},
-    {"command": "pnl", "description": "Today IST & cumulative M13 Vault / B9 / B11 PnL"},
-    {"command": "losses", "description": "Today losing trades & slippage detail"},
-    {"command": "compare", "description": "Live M13/B0 vs R1+R2+R6 & 1C compounding"},
-    {"command": "recorder", "description": "Recorder status & live market feeds"},
+    {"command": "pnl", "description": "Today IST & cumulative M09+R46 Paper Fleet PnL"},
+    {"command": "losses", "description": "Today losing trades, R46 exits & slippage"},
+    {"command": "compare", "description": "Live vs R1+R2+R6 & 1C compounding compare"},
+    {"command": "recorder", "description": "24/7 recorder status & live market feeds"},
     {"command": "s3", "description": "Multi-day S3 cloud archive & DB ledger"},
     {"command": "sync_now", "description": "Run immediate S3 upload & MD5 verification"},
-    {"command": "logs", "description": "Tail last 15 lines (paper/m13/recorder/s3)"},
+    {"command": "logs", "description": "Tail last 15 lines (paper/m09/recorder/s3)"},
     {"command": "help", "description": "Show command directory"},
 ]
 
@@ -58,6 +58,7 @@ LOG_TARGET_MAP = {
     "recorder": ("polybot-recorder-out.log", "polybot-recorder-error.log"),
     "paper": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "b0": ("polybot-paper-out.log", "polybot-paper-error.log"),
+    "m09": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "m13": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "paper1": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
     "b9": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
@@ -331,16 +332,16 @@ class TelegramCommander:
             "<code>Whitelisted Read-Only Telemetry &amp; Diagnostics</code>",
             "",
             "<blockquote><b>Trading &amp; Strategy</b>\n"
-            "<code>/pnl</code>       · Today IST &amp; cumulative B0/B9/B11 PnL\n"
-            "<code>/losses</code>    · Today's losing trades &amp; slippage\n"
-            "<code>/compare</code>   · B0 live vs R1+R2+R6 &amp; 1C compounding\n"
+            "<code>/pnl</code>       · Today IST &amp; cumulative M09+R7+R46 PnL\n"
+            "<code>/losses</code>    · Today's losing trades, R46 exits &amp; slippage\n"
+            "<code>/compare</code>   · Paper live vs R1+R2+R6 &amp; 1C compounding\n"
             "<code>/status</code>    · PM2 fleet, feeds, EC2 disk &amp; S3 health</blockquote>",
             "",
             "<blockquote><b>Recorder &amp; Cloud Archive</b>\n"
-            "<code>/recorder</code>  · 168h capture, Strike K, Spot &amp; queues\n"
+            "<code>/recorder</code>  · 24/7 capture, Strike K, Spot &amp; queues\n"
             "<code>/s3</code>        · Multi-day S3 archive &amp; DB ledger\n"
             "<code>/sync_now</code>  · Run immediate S3 upload &amp; MD5 verify\n"
-            "<code>/logs</code>      · Tail last 15 lines (<code>recorder|paper|s3</code>)</blockquote>",
+            "<code>/logs</code>      · Tail last 15 lines (<code>recorder|paper|m09|s3</code>)</blockquote>",
         ])
 
     def cmd_status(self, now_ts: Optional[float] = None) -> str:
@@ -562,13 +563,19 @@ class TelegramCommander:
         basis = mkt.get("basis_usd")
         basis_s = f"${basis:+.2f}" if basis is not None else "--"
 
+        title_rec = "24/7 Data Recorder" if sess.get("continuous") else "7-Day Data Recorder"
+        mode_line = (
+            "Mode      <code>24/7 Continuous (48h Prune)</code>"
+            if sess.get("continuous")
+            else f"Auto-Stop <code>{html.escape(str(sess.get('stop_eta_ist', '--')))}</code>"
+        )
         return "\n".join([
-            "<b>Alphora Quant</b> · <i>7-Day Data Recorder</i>",
+            f"<b>Alphora Quant</b> · <i>{title_rec}</i>",
             f"<code>{_now_ist_str(now_ts)}</code>",
             "",
             f"<blockquote>{dot} <b>Session · {html.escape(str(rec.get('status')))}</b>\n"
             f"Elapsed   <code>{html.escape(str(sess.get('elapsed_formatted', '--')))}</code> ({sess.get('progress_pct', 0)}%)\n"
-            f"Auto-Stop <code>{html.escape(str(sess.get('stop_eta_ist', '--')))}</code>\n"
+            f"{mode_line}\n"
             f"Disk      <code>{st.get('disk_free_gb', 0)} GB free</code> · <code>{st.get('raw_dir_mb', 0)} MB</code> raw ({st.get('compressed_windows', 0)} .tar.gz)</blockquote>",
             "",
             "<blockquote><b>Active 5m Window</b>\n"

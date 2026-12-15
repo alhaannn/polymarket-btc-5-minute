@@ -212,6 +212,7 @@ class SessionContext:
         fee_rate: float = 0.005,
         vol_ratio: float = 1.0,
         top2_ask_liquidity_usd: float = 100.0,
+        er_120s: float = 0.50,
     ) -> CompoundingState:
         return CompoundingState(
             equity_usd=self.equity_usd,
@@ -226,4 +227,5 @@ class SessionContext:
             fee_rate=fee_rate,
             vol_ratio=vol_ratio,
             top2_ask_liquidity_usd=top2_ask_liquidity_usd,
+            er_120s=er_120s,
         )

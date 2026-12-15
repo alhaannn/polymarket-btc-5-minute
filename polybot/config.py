@@ -191,6 +191,10 @@ class StrategyConfig:
     platt_b: float = 0.0
     twap_window_sec: float = 60.0
     reject_adverse_price_drop: float = 0.0
+    trailing_prob_stop: bool = False
+    trailing_prob_drop: float = 0.28
+    trailing_prob_min_rem_sec: float = 20.0
+    trailing_prob_min_exit_edge: float = 0.05
     strategy_variant: str = ""
     bot_label: str = ""
 
@@ -269,6 +273,10 @@ class StrategyConfig:
             platt_b=_get_env_val("PLATT_B", 0.0, float),
             twap_window_sec=_get_env_val("TWAP_WINDOW_SEC", 60.0, float),
             reject_adverse_price_drop=_get_env_val("REJECT_ADVERSE_PRICE_DROP", 0.0, float),
+            trailing_prob_stop=_get_env_val("TRAILING_PROB_STOP", False, bool),
+            trailing_prob_drop=_get_env_val("TRAILING_PROB_DROP", 0.28, float),
+            trailing_prob_min_rem_sec=_get_env_val("TRAILING_PROB_MIN_REM_SEC", 20.0, float),
+            trailing_prob_min_exit_edge=_get_env_val("TRAILING_PROB_MIN_EXIT_EDGE", 0.05, float),
             strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
             bot_label=os.getenv("BOT_LABEL", ""),
         )
@@ -292,6 +300,11 @@ class RiskConfig:
     vault_max_stake_usd: float = 25.0
     vault_milestone_step_usd: float = 5.0
     vault_skim_fraction: float = 0.0875  # 0.35 * 0.25 at every +$5 milestone above baseline
+    risk_overlay: str = "none"  # "none", "c10_daily_cap", "c08_equity_ema"
+    c10_daily_loss_pct: float = 0.12
+    c10_min_daily_budget_usd: float = 2.00
+    c08_ema_trades: int = 20
+    c08_min_multiplier: float = 0.50
     disable_daily_shutdown: bool = False
     session_aligned_reset: bool = False
     prime_hours_only: bool = False
@@ -319,6 +332,11 @@ class RiskConfig:
             vault_max_stake_usd=_get_env_val("VAULT_MAX_STAKE_USD", 25.0, float),
             vault_milestone_step_usd=_get_env_val("VAULT_MILESTONE_STEP_USD", 5.0, float),
             vault_skim_fraction=_get_env_val("VAULT_SKIM_FRACTION", 0.0875, float),
+            risk_overlay=os.getenv("RISK_OVERLAY", "none"),
+            c10_daily_loss_pct=_get_env_val("C10_DAILY_LOSS_PCT", 0.12, float),
+            c10_min_daily_budget_usd=_get_env_val("C10_MIN_DAILY_BUDGET_USD", 2.00, float),
+            c08_ema_trades=_get_env_val("C08_EMA_TRADES", 20, int),
+            c08_min_multiplier=_get_env_val("C08_MIN_MULTIPLIER", 0.50, float),
             disable_daily_shutdown=_get_env_val("DISABLE_DAILY_SHUTDOWN", False, bool),
             session_aligned_reset=_get_env_val("SESSION_ALIGNED_RESET", False, bool),
             prime_hours_only=_get_env_val("PRIME_HOURS_ONLY", False, bool),

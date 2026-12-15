@@ -365,6 +365,97 @@ class ExperimentLedger:
             self._conn.commit()
         return imported
 
+    def merge_from_checkpoint_dir(self, src_dir: Path) -> int:
+        """
+        Merge completed experiments from another checkpoint directory (`experiment_ledger.db`
+        and/or `results.jsonl`) without overwriting newer completed rows.
+        """
+        src_path = Path(src_dir)
+        merged = 0
+        existing_exp_ids: Set[str] = {
+            str(r["experiment_id"])
+            for r in self._conn.execute("SELECT experiment_id FROM experiments").fetchall()
+        }
+        src_db = src_path / "experiment_ledger.db"
+        if src_db.exists():
+            src_conn = sqlite3.connect(str(src_db), timeout=30.0)
+            src_conn.row_factory = sqlite3.Row
+            try:
+                rows = src_conn.execute(
+                    """
+                    SELECT experiment_id, run_id, config_id, model_id, rule_ids_json, compounding_ids_json,
+                           dataset_manifest_sha256, git_commit_sha, parameters_json, stage, status,
+                           started_at_utc, completed_at_utc, heartbeat_utc,
+                           dev_metrics_json, oos_metrics_json, mc_metrics_json, validation_status
+                    FROM experiments
+                    WHERE status IN ('COMPLETED', 'REJECTED_GATE')
+                    """
+                ).fetchall()
+            finally:
+                src_conn.close()
+
+            new_jsonl_lines: List[str] = []
+            for r in rows:
+                exp_id = str(r["experiment_id"])
+                vals = (
+                    exp_id,
+                    str(r["run_id"]),
+                    str(r["config_id"]),
+                    str(r["model_id"]),
+                    str(r["rule_ids_json"]),
+                    str(r["compounding_ids_json"]),
+                    str(r["dataset_manifest_sha256"]),
+                    str(r["git_commit_sha"]),
+                    str(r["parameters_json"]),
+                    str(r["stage"]),
+                    str(r["status"]),
+                    r["started_at_utc"],
+                    r["completed_at_utc"],
+                    r["heartbeat_utc"],
+                    r["dev_metrics_json"],
+                    r["oos_metrics_json"],
+                    r["mc_metrics_json"],
+                    str(r["validation_status"]),
+                )
+                try:
+                    cur = self._conn.execute(
+                        """
+                        INSERT INTO experiments (
+                            experiment_id, run_id, config_id, model_id, rule_ids_json, compounding_ids_json,
+                            dataset_manifest_sha256, git_commit_sha, parameters_json, stage, status,
+                            started_at_utc, completed_at_utc, heartbeat_utc,
+                            dev_metrics_json, oos_metrics_json, mc_metrics_json, validation_status
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(config_id, dataset_manifest_sha256, git_commit_sha, stage) DO UPDATE SET
+                            status = excluded.status,
+                            completed_at_utc = excluded.completed_at_utc,
+                            heartbeat_utc = excluded.heartbeat_utc,
+                            dev_metrics_json = excluded.dev_metrics_json,
+                            oos_metrics_json = excluded.oos_metrics_json,
+                            mc_metrics_json = excluded.mc_metrics_json,
+                            validation_status = excluded.validation_status
+                        WHERE experiments.status NOT IN ('COMPLETED', 'REJECTED_GATE')
+                        """,
+                        vals,
+                    )
+                    if cur.rowcount > 0 or exp_id not in existing_exp_ids:
+                        merged += 1
+                        if exp_id not in existing_exp_ids:
+                            existing_exp_ids.add(exp_id)
+                            new_jsonl_lines.append(json.dumps(dict(r), sort_keys=True))
+                except sqlite3.IntegrityError:
+                    continue
+            if new_jsonl_lines:
+                with self.jsonl_path.open("a", encoding="utf-8") as fh:
+                    for line in new_jsonl_lines:
+                        fh.write(line + "\n")
+            self._conn.commit()
+
+        src_jsonl = src_path / "results.jsonl"
+        if src_jsonl.exists():
+            merged += self.import_jsonl_fallback(src_jsonl)
+        return merged
+
     @classmethod
     def restore_from_s3(
         cls,

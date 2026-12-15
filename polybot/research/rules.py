@@ -1117,6 +1117,58 @@ _RULES_LIST: List[RuleSpec] = [
         stage="tick_confirmation",
         parameters={"window_trades": 20, "margin_buffer": 0.02, "max_z_bump": 0.40},
     ),
+    RuleSpec(
+        rule_id="R51_SpotCrossHardStop",
+        short_code="R51",
+        legacy_id=None,
+        name="Spot-Cross Anti-Whipsaw Hard Stop (>= $12 or 1.5s & Bid >= 0.45)",
+        category="Exit",
+        math_logic=(
+            "Compute adverse_cross_usd = (K - S_t) for Up or (S_t - K) for Down; "
+            "trigger early L2 bid SELL exit iff (adverse_cross_usd >= 12.0 OR "
+            "consec_adverse_ticks >= 6 OR consec_adverse_sec >= 1.5) AND best_bid >= 0.45."
+        ),
+        required_inputs=("binance_spot", "chainlink_spot", "window_strike_K", "clob_best_bid"),
+        entry_conditions="N/A (post-entry asymmetric hard stop-loss).",
+        exit_conditions=(
+            "Active position exits via 400ms L2 bid walk iff spot crosses K adversarially "
+            "by >= $12.00 OR stays adverse across K for >= 1.5s (6 ticks), AND best_bid >= 0.45."
+        ),
+        expected_contribution="Cuts true late-window strike-cross blowups early while filtering sub-$12 / <1.5s whipsaws and avoiding empty-book fire sales.",
+        potential_weaknesses="May still give up late recovery when a brief >1.5s cross immediately reverses back across strike.",
+        model_compatibility="Compatible with M01-M31 except redundant overlap with M15_EarlyExit.",
+        rule_compatibility="Pairs cleanly with R46_TrailingProbStop and R45_ProfitLockTakeProfit; conflicts with R44_DynamicProbStop.",
+        potential_conflicts="Conflicts with R44_DynamicProbStop; overlaps M15_EarlyExit.",
+        computational_complexity="O(1) per tick while position open",
+        is_existing=False,
+        stage="post_entry_exit",
+        conflicts_with=("R44_DynamicProbStop",),
+        incompatible_model_ids=("M15_EarlyExit",),
+        parameters={"min_adverse_usd": 12.0, "min_consec_ticks": 6, "min_consec_sec": 1.5, "min_bid": 0.45},
+    ),
+    RuleSpec(
+        rule_id="R53_TightChopGuard",
+        short_code="R53",
+        legacy_id=None,
+        name="Tighter Chop Regime Guard (ER_120s >= 0.35 + Spread Stability)",
+        category="Regime",
+        math_logic=(
+            "ER_120s = |S_t - S_{t-120}| / sum(|S_i - S_{i-1}|); "
+            "allow iff ER_120s >= 0.35 AND spread <= 0.035 AND half_spread <= 0.020."
+        ),
+        required_inputs=("kaufman_er_120s", "clob_best_bid", "clob_best_ask"),
+        entry_conditions="ER_120s >= 0.35 and stable CLOB quote spread (spread <= 0.035, best_bid >= 0.01).",
+        exit_conditions="N/A.",
+        expected_contribution="Blocks range-bound sideways chop entries around strike K where coin-flip whipsaws dominate losses.",
+        potential_weaknesses="Significantly reduces trade volume in low-efficiency mean-reverting sessions.",
+        model_compatibility="Compatible with all models M01-M31.",
+        rule_compatibility="Compatible with R07, R14, R46, R51 and most entry/exit rules; supersedes looser R18_KamaEfficiency.",
+        potential_conflicts="None.",
+        computational_complexity="O(1) rolling ER & spread check",
+        is_existing=False,
+        stage="tick_confirmation",
+        parameters={"min_er_120s": 0.35, "max_spread": 0.035, "max_half_spread": 0.020},
+    ),
 ]
 
 

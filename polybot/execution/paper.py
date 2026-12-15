@@ -246,7 +246,17 @@ class PaperExecutionEngine(ExecutionEngine):
             return fill
 
         elif order.action == "SELL":
-            # Early exit sell
+            # Early exit sell: guard strictly against phantom/unfilled SELLs
+            open_pos = self.open_positions.get(order.slug)
+            if not open_pos or open_pos.status != "OPEN" or open_pos.side != order.side:
+                order.status = "REJECTED"
+                order.reject_reason = "no_open_position"
+                log.warning(
+                    "Taker SELL rejected: no open %s position for %s",
+                    order.side, order.slug,
+                )
+                return None
+
             sim = book.simulate_sell(order.shares)
             if sim is None:
                 order.status = "REJECTED"

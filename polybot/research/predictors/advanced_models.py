@@ -6,11 +6,12 @@ with strict point-in-time causality and post-settlement online updates (`M21, M2
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Dict, Tuple
 
 import numpy as np
-from scipy.stats import t as student_t_dist  # type: ignore
+from scipy.special import stdtr  # type: ignore
 
 from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
 from polybot.model import standard_normal_cdf
@@ -25,6 +26,17 @@ from polybot.research.predictors.base import (
     platt_calibrate,
     sigmoid,
 )
+
+_SQRT5 = math.sqrt(5.0)
+_INV_PI = 1.0 / math.pi
+
+
+def _fast_student_t_cdf(z: float, nu: float) -> float:
+    """Exact closed-form Student-t CDF for nu=5 (machine epsilon) and fast C stdtr otherwise."""
+    if nu == 5.0:
+        r = 5.0 + z * z
+        return 0.5 + (math.atan(z / _SQRT5) + (z * _SQRT5 / r) * (1.0 + (10.0 / 3.0) / r)) * _INV_PI
+    return float(stdtr(nu, z))
 
 
 def _signed_log_dist(spot: float, strike_k: float, side: str) -> float:
@@ -47,7 +59,7 @@ class StudentTPredictor(BasePredictor):
         scale = vol * math.sqrt(tau_eff)
         z_std = _signed_log_dist(spot, snapshot.strike_price_k, side) / max(scale, 1e-9)
         z_t = math.sqrt(nu / (nu - 2.0)) * z_std
-        p_raw = clamp_prob(float(student_t_dist.cdf(z_t, df=nu)))
+        p_raw = clamp_prob(_fast_student_t_cdf(z_t, nu))
         p_cal = platt_calibrate(p_raw, a, b)
         return self._build_prediction(snapshot, side, p_raw, p_cal, z_std, details={"nu": nu, "z_t": z_t})
 
@@ -285,7 +297,7 @@ class RegimeMixturePredictor(BasePredictor):
         w_hi = sigmoid(slope * (snapshot.vol_ratio - thresh))
         p_calm = platt_calibrate(clamp_prob(standard_normal_cdf(z)), self.spec.platt_a, self.spec.platt_b)
         z_t = math.sqrt(nu / (nu - 2.0)) * (_signed_log_dist(spot, snapshot.strike_price_k, side) / max(vol * math.sqrt(tau_eff), 1e-9))
-        p_stressed = clamp_prob(float(student_t_dist.cdf(z_t, df=nu)))
+        p_stressed = clamp_prob(_fast_student_t_cdf(z_t, nu))
         p_mix = clamp_prob((1.0 - w_hi) * p_calm + w_hi * p_stressed)
         return self._build_prediction(snapshot, side, p_mix, p_mix, z, details={"w_hi": w_hi})
 
@@ -417,3 +429,70 @@ class StackedMetaPredictor(BasePredictor):
         if s > 0 and np.all(np.isfinite(w_new)):
             session.learners.meta_weights = w_new / s
             session.learners.meta_updates += 1
+
+
+class M31ConfluencePredictor(BasePredictor):
+    """
+    M31_M09_M10_Confluence: Chainlink M09 [0.88, 0.94] anchor requiring simultaneous
+    dual-feed momentum confirmation (z_cl >= 1.30 AND z_bn >= 1.60 with sign agreement).
+    """
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        vol = max(snapshot.vol_30s, 1e-6)
+        cl_spot = (
+            snapshot.cl_spot
+            if (math.isfinite(snapshot.cl_spot) and snapshot.cl_spot > 0)
+            else snapshot.strike_price_k
+        )
+        locked_twap = (
+            snapshot.cl_twap_60s
+            if (math.isfinite(snapshot.cl_twap_60s) and snapshot.cl_twap_60s > 0)
+            else None
+        )
+        out_cl = self._prob_model.compute_twap_probability(
+            current_price=cl_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked_twap,
+        )
+
+        has_bn = math.isfinite(snapshot.bn_spot) and snapshot.bn_spot > 0
+        if has_bn:
+            out_bn = self._prob_model.compute_twap_probability(
+                current_price=snapshot.bn_spot,
+                strike_price_K=snapshot.strike_price_k,
+                time_left_sec=snapshot.tau_sec,
+                vol_per_sec=vol,
+                side=side,
+                twap_window_sec=60.0,
+                locked_twap_price=None,
+            )
+            z_bn = float(out_bn.z_score)
+        else:
+            z_bn = 0.0
+
+        cl_z_min = float(self.spec.parameters.get("cl_z_min", self.spec.z_min))
+        bn_z_min = float(self.spec.parameters.get("bn_z_min", 1.60))
+        z_cl = float(out_cl.z_score)
+        confluence_ok = has_bn and (z_cl >= cl_z_min) and (z_bn >= bn_z_min)
+
+        pred = self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=out_cl.p_raw,
+            p_cal=out_cl.p_calibrated,
+            z_score=z_cl,
+            details={
+                "spot_used": cl_spot,
+                "bn_spot": snapshot.bn_spot,
+                "z_cl": round(z_cl, 4),
+                "z_bn": round(z_bn, 4),
+                "confluence_ok": bool(confluence_ok),
+            },
+        )
+        if not confluence_ok and pred.passes_model_band:
+            return dataclasses.replace(pred, passes_model_band=False)
+        return pred

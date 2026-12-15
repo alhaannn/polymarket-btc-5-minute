@@ -6,54 +6,51 @@
 
 ---
 
-## 1. Current Status & Roadmap (Updated `2026-12-14 IST` — Top-3 Finalists, Latency Fix, Kaggle Pipeline & 24/7 Recorder)
+## 1. Current Status & Roadmap (Updated `2026-12-15 IST` — Kaggle `M09+R7+R46` Top-3 Paper Deployment)
 
-We completed the initial **7-day forward paper test (`2026-12-05` → `2026-12-12 IST`, `1,986` valid resolved windows)**, evaluated all `1,125` combinations in [ULTIMATE_SYSTEM_SELECTION.md](./ULTIMATE_SYSTEM_SELECTION.md), deployed the Top-3 finalists to EC2 paper validation (`$20.00` starting equity), patched post-latency price spikes (`cf800f7`), expanded the research universe (`30 × 50 × 10`) for Kaggle execution, and upgraded `polybot-recorder` + `/recorder/` to **24/7 continuous capture with full-bucket S3 storage & monthly bill tracking**.
+We completed the **`1,321`-trial expanded Kaggle discovery (`kaggle_run_phase2_final`)** and the **`6`-model `$10`-seed / `$1`-floor Head-to-Head Tournament (`paper_vs_challengers_w1`)** across the 7-day (`2,011` window / `6.98` day) archive, ported **`R46_TrailingProbStop`** + **`C10_DailyRiskCapOverlay`** + **`C08_EquityEMAOverlay`** behind opt-in production flags, and upgraded the EC2 paper fleet (`polybot-paper`, `polybot-paper1`, `polybot-paper2`, `$10.00` clean reset) from the failing `M13` configs to the **Top 3 `M09+R7+R46` contenders** while keeping `polybot-live` untouched.
 
 ### What We Have Built & Deployed So Far
-1. **Top-3 Finalists Deployed to EC2 Paper Fleet (`0cb313e`, `2e45ddc`, `$20.00` Start Balance):**
-   - Replaced the `B0`/`B9`/`B11` Day-1–7 control group with the Top-3 finalists from `ULTIMATE_SYSTEM_SELECTION.md`:
-     - **`polybot-paper` (`CFG_0934` — `M13 + R7 + C4 Vault`, `/paper/`):** TWAP lead filter (`R7`), vaulted drawdown protection (`C4`), plus live 5m fee correction (`0cb313e`).
-     - **`polybot-paper1` (`CFG_0932` — `C2_Smooth10`, `/paper1/`):** Smooth fractional compounding finalist (`2e45ddc`).
-     - **`polybot-paper2` (`CFG_0935` — `C5_VolAdapt`, `/paper2/`):** Volatility-adaptive sizing finalist (`2e45ddc`).
-   - Updated dashboard & Telegram `/status` + `/pnl` cards to track vault/compounding telemetry across all three bots, and fell back `/status` feed health to paper bots whenever the recorder is stopped (`9309080`).
-2. **Dec 13 Execution Latency & WebSocket Patch (`cf800f7`):**
-   - **Root Cause Fixed:** Paper bots entered trades when a tick passed pre-latency guards, waited `400ms`, and filled blindly into a spiked ask price that erased net edge (exceeding `price_max` / minimum edge threshold).
-   - **Fix Applied (`polybot/execution/paper.py`, `base.py`, `backtest/engine.py`):** Guarded post-latency fill prices against upward price spikes (`price_max` + minimum post-latency edge check) and tightened WebSocket keepalive handling (`feeds/binance.py`, `clob_ws.py`), verified by 3 new tests in `tests/test_execution.py`.
-3. **Quantitative Research Universe Expansion & Kaggle Infrastructure (`polybot/research/`, `kaggle/`):**
+1. **Kaggle Discovery & Head-to-Head Tournament Findings (`2026-12-14` – `2026-12-15`):**
+   - **`kaggle_run_phase2_final` (`05_unified_research_pipeline.ipynb`):** Evaluated `30 × 50 × 10` space using slotted low-RAM precomputation + 10k-path block-bootstrap MC. Verdict: **`INCONCLUSIVE` (`INTERIM_DISCOVERY_PASS`)** awaiting `>= 14–30` days of data, with Top-3 **`M09__R07+R46__C04+C10`** (`73.48`), **`M09__R07+R46__C04`** (`73.40`), and **`M09__R07+R46__C04+C08`** (`73.34`).
+   - **`paper_vs_challengers_w1` (`06_paper_vs_challengers_benchmark.ipynb`, `$10` start / `$1` sub-`$10` floor):**
+     - **EC2 `M13__R07` Raw (`CFG_0934`/`0932`/`0935`) Failed Hard Gates (`REJECTED_HARD_GATE`):** Dropped `$10.00 → $4.80–$4.86` (`74.7%–75.3%` MaxDD, `1.025` OOS PF, `3` red Dev days, **`71.32%` `$10`-seed ruin**).
+     - **EC2 `M13` + 4 Rules (`paper_plus4`/`1_plus4`/`2_plus4`) Overfitted Dev:** Earned `+$25–$40` in Dev but collapsed Out-of-Sample (`0.827–0.969` compounded OOS PF).
+     - **Top 3 `M09__R07+R46` Swept Top 5 (`STAGE_4_RUNNER_UP`, `74.06`):** `0` red days out of 6 Dev + 3 OOS UTC buckets (`100%` green days historically), `$10.00 → $29.33` (`$10.00` Vaulted), `2.043` OOS PF (`86.17%` WR), `11.68%` MaxDD, **`0.00%` MC ruin** (`$34.94` median / `$23.27` `p05` terminal equity on `$10` start).
+2. **Production Port of `R46`, `C10`, `C08` & EC2 Paper Fleet Upgrade (`2026-12-15`):**
+   - **Strategy & Config (`polybot/config.py`, `strategy.py`):** Added opt-in `TRAILING_PROB_STOP` (`R46`: triggers taker `SELL` / `EARLY_EXIT` when `tau >= 20s`, `peak_p - p_cal >= 0.28`, and `best_bid - p_cal >= 0.05` using `use_5m_crypto_fee`), keeping `StrategyConfig` default `False` (`polybot-live` unaffected).
+   - **Capital Overlays (`polybot/capital/ledger.py`, `manager.py`):** Added opt-in `RISK_OVERLAY` (`c10_daily_cap` `12%` / `$2.00` UTC daily loss cap; `c08_equity_ema` 20-trade EMA drawdown throttle), plus early-exit arbiter/open-position handling in `polybot/main.py` and Telegram labels (`M09·C4+10`, `M09·C4`, `M09·C4+08`) in `scripts/s3_nightly_sync.py` & `telegram_commander.py`.
+   - **EC2 Rollout (`$10.00` Clean Reset, History Preserved):** Backed up `.env.paper*` (`*.bak_m13_before_m09`), reset `paper_ledger.db`, `paper1_ledger.db`, `paper2_ledger.db` cleanly to `$10.00` (`$1.00` base floor), and restarted `polybot-paper`, `polybot-paper1`, `polybot-paper2`, and `polybot-telegram` (verified by `47/47` local tests and `19/19` EC2 pytest checks).
+3. **Dec 13 Execution Latency & WebSocket Patch (`cf800f7`):**
+   - Guarded post-latency fill prices against upward price spikes (`price_max` + minimum post-latency edge check) across `polybot/execution/paper.py`, `base.py`, `backtest/engine.py`.
+4. **Quantitative Research Universe Expansion & Kaggle Infrastructure (`polybot/research/`, `kaggle/`):**
    - Expanded from `15 × 15 × 5` to **`30 Models × 50 Rules × 10 Compounding Strategies`** ([RESEARCH_UNIVERSE_EXPANSION.md](./RESEARCH_UNIVERSE_EXPANSION.md)) with compatibility gating (`polybot/research/compatibility.py`, `composer.py`).
-   - Designed & built the full Kaggle research stack ([KAGGLE_RESEARCH_ARCHITECTURE.md](./KAGGLE_RESEARCH_ARCHITECTURE.md)):
-     - **`polybot/research/ingestion/` (`s3_client.py`, `archive_reader.py`, `parquet_etl.py`):** Streams S3 `.tar.gz` windows into flat `float32` L2 Parquet shards (`kaggle/notebooks/00_s3_etl_to_parquet.ipynb`).
-     - **`polybot/research/features/` + `predictors/`:** Causal point-in-time feature extraction (with parallel chunked `precompute_window_feature_panels()`) and unified `M01–M30` predictors (`BLK-01`–`BLK-04` resolved inside research).
-     - **`polybot/research/engine/` + `search/`:** Causal multi-rule `R01–R50` evaluator (`PostEntryExitMonitor` for `R44–R46`), L2 depth-walked `SimBroker`, multi-core `SessionRunner`, and Stage A–D beam/genetic rule search.
-     - **`polybot/research/validation/` + `checkpoint/` + `pipeline/`:** Chronological Two-Tier OOS validation, `>= 10,000`-path block-bootstrap Monte Carlo (`auto` CPU/GPU), Top `10 → 5 → 3 → 1` committee selection, SQLite+S3 checkpointing, `kaggle/notebooks/01`–`05_unified_research_pipeline.ipynb`, and `scripts/fetch_kaggle_results.py` (`--light` default).
-4. **Continuous 24/7 Pruned Recorder, Live S3 Usage & Cost Estimator (`polybot/s3_billing.py`, `2026-12-14`):**
-   - Switched `polybot-recorder` from its expired `168h` `--no-autorestart` mission (`started_at_ts=1796418579`, stopped cleanly on Dec 11 `21:09 UTC` after 168.00h) to **24/7 continuous capture** (`--max-hours 0 --min-free-gb 1.5`) paired with cron **`--enable-prune --prune-hours 48`** so EC2 retains only the recent 48h locally after S3 `MD5+Size` verification.
-   - Added `polybot/s3_billing.py` (`summarize_s3_objects`, `estimate_s3_monthly_bill`, `scan_s3_bucket_usage`): scans **all** S3 prefixes (`raw/`, `dbs/`, `research/`, `status/`) and estimates AWS S3 `eu-west-1` monthly charges (`$0.023/GB-mo` + PUT/LIST/GET + intra-region/100GB free-tier egress + 30-day growth projection).
-   - Updated `MarketRecorder` (`300s` background live S3 refresh + `POST /api/recorder/s3/refresh`) and `/recorder/` UI (`24/7 Continuous Capture`, **S3 Total Space** prefix breakdown, **Est. S3 Monthly Bill** KPI card, and **Refresh S3** button), plus fixed `polybot/main.py` `--data-dir .../data/raw` so `data_dir` resolves cleanly to its parent `data/`.
+   - Built [KAGGLE_RESEARCH_ARCHITECTURE.md](./KAGGLE_RESEARCH_ARCHITECTURE.md) & `polybot/research/`: streaming S3→Parquet ETL (`00_s3_etl_to_parquet.ipynb`), chunked feature precomputation, causal `M01–M30 × R01–R50 × C01–C10` multi-core simulation, Two-Tier OOS validation, 10k-path block-bootstrap MC, SQLite+S3 checkpointing, zero-edit weekly **`05_unified_research_pipeline.ipynb`** (`weekend_incremental`), **`06_paper_vs_challengers_benchmark.ipynb`**, and `scripts/fetch_kaggle_results.py` (`--light` includes `head_to_head_table.csv` / `.json`).
+5. **Continuous 24/7 Pruned Recorder, Live S3 Usage & Cost Estimator (`polybot/s3_billing.py`, `2026-12-14`):**
+   - Switched `polybot-recorder` to **24/7 continuous capture** (`--max-hours 0 --min-free-gb 1.5`) paired with cron **`--enable-prune --prune-hours 48`** and live full-bucket S3 usage & monthly bill estimator at `/recorder/`.
 
 ### What Remains / Next Priorities
-1. **Complete Kaggle Unified Pipeline Run (`05_unified_research_pipeline.ipynb`):**
-   - Finish Stage B2/B3 + Stage C/D + 10k Monte Carlo + Top-10→1 Committee export to `s3://alphora-polymarket-btc-archive/research/runs/<run_id>/`, then pull lightweight artifacts locally via `scripts/fetch_kaggle_results.py --light`.
-2. **Accumulate ≥ 14–30 Days of S3 Windows & Monitor Top-3 Paper Bots:**
-   - Observe `CFG_0934` / `CFG_0932` / `CFG_0935` post-`cf800f7` forward alignment on EC2 and re-run Final Promotion Tier OOS checks once ≥ 14–30 days accumulate.
+1. **Validate `M09+R7+R46` Live Paper Fills on EC2:**
+   - Observe real-time CLOB bid fills during `R46_TrailingProbStop` exits and `C10_DailyRiskCapOverlay` pacing across `polybot-paper`, `paper1`, and `paper2`.
+2. **Accumulate `>= 14–30` Days & Run Weekly Notebook `05`:**
+   - Run `kaggle/notebooks/05_unified_research_pipeline.ipynb` (`weekend_incremental`) once `>= 14` days of S3 archives accumulate; deploy **`M09__R07+R46__C04+C10`** to `polybot-live` only after achieving **`FINAL_PROMOTION_CERTIFIED`** and live-paper fill parity.
 3. **Before March AWS Account Expiry (Migration):**
    - Sync `s3://alphora-polymarket-btc-archive` inside `eu-west-1` and cut over EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs to the new AWS account.
 
 ---
 
-## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-14 IST` — Top-3 Finalists + 24/7 Recorder)
+## 2. Live EC2 PM2 Fleet Snapshot (`2026-12-15 IST` — Top-3 `M09+R7+R46` Fleet + 24/7 Recorder)
 
 Do **not** touch `polybot-live` (`id 0`) unless explicitly requested.
 
 | PM2 Name | Route / Port | Ledger / Data | Status / Config Summary |
 | :--- | :---: | :--- | :--- |
-| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`31D+` uptime), `$0.03` equity — **untouched** |
-| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`CFG_0934` (`M13 + R7 + C4 Vault`)**: `$20.00` paper validation + post-latency spike/edge guard (`cf800f7`) |
-| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`CFG_0932` (`C2_Smooth10`)**: `$20.00` paper validation + post-latency spike/edge guard (`cf800f7`) |
-| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`CFG_0935` (`C5_VolAdapt`)**: `$20.00` paper validation + post-latency spike/edge guard (`cf800f7`) |
+| `polybot-live` | `/` (`8080`) | `data/live_ledger.db` | Online (`33D+` uptime), `$0.03` equity — **untouched** |
+| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **`M09_R7_R46_C4_C10`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` + `C10 DailyCap 12%` (`$10.00` start) |
+| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **`M09_R7_R46_C4`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` (`$10.00` start) |
+| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **`M09_R7_R46_C4_C08`**: `M09` (`0.88–0.94`, Chainlink, `z>=1.3`, `edge>=2.5%`) + `R7` + `R46` + `C4 Vault` + `C08 EMA20` (`$10.00` start) |
 | **`polybot-recorder`** | `/recorder/` (`8084`) | `data/raw/*.tar.gz` | **24/7 Continuous Compact Recorder (`--max-hours 0`, autorestart)** + **Live Full-Bucket S3 Usage & Monthly Bill UI** + `00:00 IST` `--enable-prune --prune-hours 48` cron |
-| **`polybot-telegram`** | Bot API (Long-Poll) | `.env.s3` (Isolated) | **Whitelisted Command Bot (`scripts/telegram_commander.py`)**: Apple-styled `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, `/help` (paper feed fallback when recorder stopped) |
+| **`polybot-telegram`** | Bot API (Long-Poll) | `.env.s3` (Isolated) | **Whitelisted Command Bot (`scripts/telegram_commander.py`)**: Apple-styled `/status`, `/pnl` (`M09·C4+10`, `M09·C4`, `M09·C4+08`), `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, `/help` |
 
 Recent commits on branch `feature/new-5m-strategy`:
 - `97eb281` / `be9715a`: Expanded Day-7 `15 × 15 × 5` unhalted profit-first matrix and Day-7 audit in `7_DAY_RESEARCH_RULES.md`.
@@ -88,8 +85,8 @@ Recent commits on branch `feature/new-5m-strategy`:
 | Strategy | `polybot/strategy.py` | `LegacyStrategy`, `EdgeStrategy` (Brownian + TWAP + filters), `ReversalStrategy`, `InitialRecoveryTracker` |
 | Math & Risk | `polybot/model.py`, `filters.py`, `risk.py`, `tz.py` | `ProbabilityModel` (`compute_probability` & `compute_twap_probability`), `RollingEWMAVol`, `FilterEngine`, `RiskManager`, IST schedule |
 | Recording | `polybot/recorder.py`, `s3_billing.py` | 24/7 compact JSONL writer (`WindowWriter`), 100ms Binance flow, active-token CLOB filter, live full-bucket S3 scanner & `eu-west-1` monthly cost estimator |
-| S3 & Alerts | `scripts/s3_nightly_sync.py`, `telegram_commander.py`, `fetch_kaggle_results.py` | Nightly `00:00 IST` S3 archive sync, `tar`/`MD5` verification, `--enable-prune --prune-hours 48`, SQLite `.backup`, full-bucket usage + cost ledger, Apple HTML digests, Telegram bot & Kaggle light result puller |
+| S3 & Alerts | `scripts/s3_nightly_sync.py`, `telegram_commander.py`, `fetch_kaggle_results.py` | Nightly `00:00 IST` S3 archive sync, `tar`/`MD5` verification, `--enable-prune --prune-hours 48`, SQLite `.backup`, full-bucket usage + cost ledger, Apple HTML digests, Telegram bot (`M09·C4+10`, `M09·C4`, `M09·C4+08`) & Kaggle light result puller |
 | Dashboards | `polybot/dashboard/server.py`, `recorder_server.py`, `auth.py`, `state.py` | Edge Quant Trading UI (`/`, `/paper/`, `/paper1/`, `/paper2/`) and 24/7 Recorder Monitor + Live S3 Space & Monthly Bill UI (`/recorder/`, `POST /api/recorder/s3/refresh`) |
 | Backtesting | `polybot/backtest/loader.py`, `engine.py`, `sweep.py`, `report.py`, `calibrate.py` | Parses raw/tar windows, replays ticks via `PaperExecutionEngine` (`_NullLedger`), fits Platt `(a, b)` & evaluates Path-A hypotheses |
-| Kaggle Research | `polybot/research/{ingestion,features,predictors,engine,search,validation,checkpoint,pipeline}`, `kaggle/notebooks/00..05` | Streaming S3→Parquet ETL, causal feature precomputation, `M01–M30` × `R01–R50` × `C01–C10` multi-core simulation, Two-Tier OOS validation, 10k block-bootstrap Monte Carlo, SQLite/S3 checkpointing & unified pipeline |
+| Kaggle Research | `polybot/research/{ingestion,features,predictors,engine,search,validation,checkpoint,pipeline}`, `kaggle/notebooks/00..06` | Streaming S3→Parquet ETL, causal feature precomputation, `M01–M30` × `R01–R50` × `C01–C10` multi-core simulation, Two-Tier OOS validation, 10k block-bootstrap Monte Carlo, SQLite/S3 checkpointing, weekly pipeline (`05`) & head-to-head benchmark (`06`) |
 | Runtime | `polybot/main.py`, `polybot/execution/paper.py`, `base.py`, `live.py` | Async loops, `resolve_btc_strike_k`, post-latency upward spike & edge erosion guard (`cf800f7`), UI state sync, `apply_initial_loss_protection`, execution engines & SQLite ledgers |

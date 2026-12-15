@@ -216,7 +216,7 @@ def test_50_window_exact_parity_vs_backtest_engine(tmp_path: Path):
 
 def test_all_50_rules_implemented_and_execute_cleanly(tmp_path: Path):
     all_rules = list_rules()
-    assert len(all_rules) == 50
+    assert len(all_rules) == 52
     assert MultiRuleEvaluator.IMPLEMENTED_RULE_IDS == {r.rule_id for r in all_rules}
 
     p = _write_synthetic_window_tar(tmp_path, 1797050000, spot_shift=65.0, winner="Up", ask_up=0.89, bid_up=0.87)
@@ -301,9 +301,9 @@ def test_session_cooldowns_daily_brakes_and_dual_overlays(tmp_path: Path):
 
 def test_stage_ad_generators_unbounded_multi_rule_and_dsr():
     stage_a = generate_stage_a_candidates()
-    assert len(stage_a["models_solo"]) == 30
-    assert len(stage_a["compounding_suite"]) == 22  # 8 base + 14 valid (base + C08/C10)
-    assert len(valid_compounding_sets()) == 22
+    assert len(stage_a["models_solo"]) == 31
+    assert len(stage_a["compounding_suite"]) == 25  # 9 base + 16 valid (base + C08/C10)
+    assert len(valid_compounding_sets()) == 25
 
     # Correlation pruning drops pairs > 0.90
     pool = ["R07_TwapLead", "R11_SprdDepth", "R16_EmaSlopeAlign", "R19_RocSurgeGuard", "R24_TwapSpotConvergence", "R29_OrderbookImbalance", "R35_DualFeedAgree", "R37_CrossBookMidCheck"]
@@ -340,7 +340,7 @@ def test_stage_ad_generators_unbounded_multi_rule_and_dsr():
     assert surviving_ids == useful  # Reached 6 rules (>5!) and LOO pruned noise rule R19!
 
     cd = generate_stage_cd_configs([("M13_BnLead", sorted(surviving_ids))])
-    assert len(cd) == 22
+    assert len(cd) == 25
 
     dsr_good = compute_deflated_sharpe_ratio(observed_sharpe=3.0, n_obs=120, n_trials=tracker.n_trials)
     dsr_weak = compute_deflated_sharpe_ratio(observed_sharpe=0.3, n_obs=120, n_trials=500)
@@ -433,3 +433,138 @@ def test_notebooks_recursive_kaggle_discovery_and_parallel_wiring():
             assert 'rglob("dataset_manifest.json")' in joined
             assert "precompute_window_feature_panels" in joined
             assert "run_configurations_parallel" in joined
+
+
+def test_zero_alloc_tuple_broker_exact_parity_with_token_orderbook():
+    from polybot.feeds.clob_ws import TokenOrderBook
+    from polybot.research.engine.sim_broker import (
+        _partial_walk_asks,
+        _partial_walk_asks_tuples,
+        _simulate_buy_tuples,
+        _simulate_sell_tuples,
+    )
+    from polybot.research.features.precompute import _dedup_sort_pairs
+
+    raw_bids = [(0.87, 30.0), (0.86, 50.0), (0.87, 45.0), (0.84, 100.0)]
+    raw_asks = [(0.89, 25.0), (0.91, 40.0), (0.89, 35.0), (0.93, 80.0)]
+
+    book = TokenOrderBook("Up")
+    book.apply_snapshot(
+        [{"price": p, "size": s} for p, s in raw_bids],
+        [{"price": p, "size": s} for p, s in raw_asks],
+    )
+    opp_book = TokenOrderBook("Down")
+    opp_book.apply_snapshot(
+        [{"price": 0.10, "size": 50.0}, {"price": 0.08, "size": 50.0}],
+        [{"price": 0.92, "size": 50.0}],
+    )
+
+    sorted_bids = _dedup_sort_pairs(raw_bids, True)
+    sorted_asks = _dedup_sort_pairs(raw_asks, False)
+    opp_bids = _dedup_sort_pairs([(0.10, 50.0), (0.08, 50.0)], True)
+
+    assert book.simulate_buy(45.0, opposing_bids=opp_book.get_sorted_bids()) == _simulate_buy_tuples(
+        sorted_asks, 45.0, opposing_bids=opp_bids
+    )
+    assert _partial_walk_asks(book, 200.0, opp_book, 1.0) == _partial_walk_asks_tuples(
+        sorted_asks, 200.0, opp_bids, 1.0
+    )
+    assert book.simulate_sell(60.0) == _simulate_sell_tuples(sorted_bids, 60.0)
+
+    # Verify fallback to synthetic opposing bids when direct asks are empty
+    empty_book = TokenOrderBook("Up")
+    assert empty_book.simulate_buy(5.0, opposing_bids=opp_book.get_sorted_bids()) == _simulate_buy_tuples(
+        (), 5.0, opposing_bids=opp_bids
+    )
+
+
+def test_strip_raw_ticks_and_slim_report_parity(tmp_path: Path):
+    from polybot.research.features import precompute_window_feature_panels, strip_raw_ticks
+
+    parsed = []
+    base_ws = 1797150000
+    for i in range(6):
+        p = _write_synthetic_window_tar(tmp_path, base_ws + i * 300, spot_shift=70.0, winner="Up", ask_up=0.87, bid_up=0.85)
+        parsed.append(parse_tar_gz_stream(p, sample_interval_ms=1000))
+
+    panels = precompute_window_feature_panels(parsed, default_stake_usd=2.0, max_workers=1)
+    cfg = compose_configuration("M16_StudentT", ["R07_TwapLead", "R11_SprdDepth"], ["C04_Vault"])
+
+    full_rep = SessionRunner(cfg, initial_equity_usd=20.0).run(parsed, precomputed_panels=panels)
+    cleared = strip_raw_ticks(parsed)
+    assert cleared == 6
+    assert all(len(pw.columns) == 0 for pw in parsed)
+
+    val_ws = parsed[3].manifest.window_start
+    slim_rep = SessionRunner(
+        cfg,
+        initial_equity_usd=20.0,
+        slim_report=True,
+        val_start_ws=val_ws,
+    ).run(parsed, precomputed_panels=panels)
+
+    assert slim_rep.total_trades == full_rep.total_trades
+    assert slim_rep.net_pnl_usd == full_rep.net_pnl_usd
+    assert slim_rep.max_drawdown_usd == full_rep.max_drawdown_usd
+    assert slim_rep.val_pnl_usd == round(
+        sum(t.pnl_usd for t in full_rep.trades if t.window_start >= val_ws), 4
+    )
+    assert slim_rep.trades == []
+    assert slim_rep.equity_curve == []
+    assert slim_rep.daily_pnl == {}
+
+
+def test_phase_separated_dev_oos_stitch_exact_parity(tmp_path: Path):
+    """
+    Verify Dev -> capture_resume_state -> free dev_panels -> OOS resume_state
+    produces bit-for-bit identical SimulationReport as contiguous full replay.
+    """
+    from polybot.research.features import precompute_window_feature_panels
+
+    base_ws = 1797170000
+    parsed = []
+    for i in range(12):
+        if i in (4, 9):
+            p = _write_synthetic_window_tar(
+                tmp_path, base_ws + i * 300, spot_shift=65.0, winner="Down", ask_up=0.88, bid_up=0.86, late_flip_shift=-95.0, late_bid_up=0.35
+            )
+        else:
+            p = _write_synthetic_window_tar(
+                tmp_path, base_ws + i * 300, spot_shift=70.0, winner="Up", ask_up=0.86, bid_up=0.84
+            )
+        parsed.append(parse_tar_gz_stream(p, sample_interval_ms=1000))
+
+    all_panels = precompute_window_feature_panels(parsed, default_stake_usd=2.0, max_workers=1)
+    dev_w = parsed[:8]
+    oos_w = parsed[8:]
+    dev_panels = all_panels[:8]
+    oos_panels = all_panels[8:]
+
+    for cfg in (
+        compose_configuration("M14_PlattWF", ["R44_DynamicProbStop"], ["C04_Vault", "C08_EquityEMAOverlay"]),
+        compose_configuration("M21_OnlineLogistic", ["R07_TwapLead"], ["C02_Smooth10"]),
+        compose_configuration("M16_StudentT", ["R07_TwapLead", "R11_SprdDepth"], ["C04_Vault"]),
+    ):
+        mono = SessionRunner(cfg, initial_equity_usd=20.0).run(parsed, precomputed_panels=all_panels)
+
+        dev_rep = SessionRunner(cfg, initial_equity_usd=20.0).run(
+            dev_w, precomputed_panels=dev_panels, capture_resume_state=True
+        )
+        assert dev_rep.resume_state is not None
+        stitched = SessionRunner(cfg, initial_equity_usd=20.0).run(
+            oos_w, precomputed_panels=oos_panels, resume_state=dev_rep.resume_state
+        )
+
+        assert stitched.final_equity_usd == mono.final_equity_usd
+        assert stitched.vault_equity_usd == mono.vault_equity_usd
+        assert stitched.net_pnl_usd == mono.net_pnl_usd
+        assert stitched.max_drawdown_usd == mono.max_drawdown_usd
+        assert stitched.max_drawdown_pct == mono.max_drawdown_pct
+        assert stitched.total_trades == mono.total_trades
+        assert stitched.daily_pnl == mono.daily_pnl
+        assert stitched.equity_curve == mono.equity_curve
+        assert len(stitched.trades) == len(mono.trades)
+        for ts, tm in zip(stitched.trades, mono.trades):
+            assert (ts.window_start, ts.side, ts.status, ts.entry_price, ts.cost_usd, ts.pnl_usd) == (
+                tm.window_start, tm.side, tm.status, tm.entry_price, tm.cost_usd, tm.pnl_usd
+            )
