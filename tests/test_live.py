@@ -340,5 +340,106 @@ def test_live_exact_5m_crypto_and_standard_fee_calculation(tmp_path: Path):
     assert engine_std.all_fills[-1].fee_usd == pytest.approx(expected_std_fee, abs=1e-6)
 
 
+def test_is_v2_position_id_detection():
+    from polybot.execution.live import is_v2_position_id
+
+    # Protocol V2 position ID (BTC 5m market since Dec 2026 -> Exchange V3)
+    assert is_v2_position_id("492452507114667143587207746633376863045916881220455978848494250311892860928") is True
+    assert is_v2_position_id("0x0116b7deaee0679f2e22bb8aa6d3f99910000000000000000000000000000000") is True
+    # Legacy CTF ERC1155 asset_id (Nov 2026 -> Exchange V2)
+    assert is_v2_position_id("87408104607256552933190287495459201625399894332482977213431441387952296445949") is False
+    # Placeholder/invalid strings
+    assert is_v2_position_id("tok-btc-updown-5m-1000-Up") is False
+    assert is_v2_position_id("") is False
+    assert is_v2_position_id(None) is False
+
+
+def test_live_v2_position_id_routes_to_exchange_v3(tmp_path: Path):
+    """Protocol V2 position IDs must use position_id=... (Exchange V3) in MarketOrderArgs & OrderArgs."""
+    try:
+        from py_clob_client_v2.client import _resolve_order_routing
+    except ImportError:
+        pytest.skip("py_clob_client_v2 not installed in local environment")
+
+    v2_pos_id = "492452507114667143587207746633376863045916881220455978848494250311892860928"
+    legacy_tok_id = "87408104607256552933190287495459201625399894332482977213431441387952296445949"
+
+    class CapturingClobClient:
+        def __init__(self):
+            self.market_args = []
+            self.limit_args = []
+
+        def get_balance_allowance(self, *args, **kwargs):
+            return {"balance": "11000000"}
+
+        def create_and_post_market_order(self, order_args, order_type=None):
+            self.market_args.append(order_args)
+            return {"orderID": "ord-v3-mkt", "makingAmount": "1.00", "takingAmount": "1.11"}
+
+        def create_and_post_order(self, order_args, order_type=None):
+            self.limit_args.append(order_args)
+            return {"orderID": "ord-v3-lim", "makingAmount": "1.00", "takingAmount": "1.11"}
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+
+    cap_client = CapturingClobClient()
+    engine = LiveExecutionEngine(cfg, clob_client=cap_client, ledger=TradeLedger(tmp_path / "v3.db"))
+
+    # 1. Taker order with Protocol V2 position_id -> version 3
+    o_v2 = Order(
+        order_id="ord-1", slug="btc-updown-5m-1797450000", side="Up", action="BUY",
+        order_type="taker", price=0.90, usd_amount=1.00, shares=1.11,
+        created_at_ts=1000.0, token_id=v2_pos_id,
+    )
+    assert engine.submit_order(o_v2).status == "FILLED"
+    assert cap_client.market_args[-1].position_id == v2_pos_id
+    assert cap_client.market_args[-1].token_id is None
+    assert _resolve_order_routing(cap_client.market_args[-1]) == (v2_pos_id, 3)
+
+    # 2. Taker order with legacy CTF token_id -> keeps version None/2
+    o_legacy = Order(
+        order_id="ord-2", slug="btc-updown-5m-1794481500", side="Up", action="BUY",
+        order_type="taker", price=0.90, usd_amount=1.00, shares=1.11,
+        created_at_ts=1001.0, token_id=legacy_tok_id,
+    )
+    assert engine.submit_order(o_legacy).status == "FILLED"
+    assert cap_client.market_args[-1].token_id == legacy_tok_id
+    assert cap_client.market_args[-1].position_id is None
+    assert _resolve_order_routing(cap_client.market_args[-1]) == (legacy_tok_id, None)
+
+    # 3. Maker limit order with Protocol V2 position_id -> version 3
+    o_lim = Order(
+        order_id="ord-3", slug="btc-updown-5m-1797450000", side="Up", action="BUY",
+        order_type="maker", price=0.90, usd_amount=1.00, shares=1.11,
+        created_at_ts=1002.0, token_id=v2_pos_id,
+    )
+    assert engine.submit_order(o_lim).status == "FILLED"
+    assert cap_client.limit_args[-1].position_id == v2_pos_id
+    assert cap_client.limit_args[-1].token_id is None
+    assert _resolve_order_routing(cap_client.limit_args[-1]) == (v2_pos_id, 3)
+
+
+def test_live_sell_order_skips_usdc_balance_floor_rejection(tmp_path: Path):
+    """Early-exit SELL orders liquidate outcome shares and must not be blocked by low USDC cash."""
+    class LowCashClobClient(MockClobClient):
+        def get_balance_allowance(self, *args, **kwargs):
+            return {"balance": "500000"}  # $0.50 USDC
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    engine = LiveExecutionEngine(cfg, clob_client=LowCashClobClient(), ledger=TradeLedger(tmp_path / "sell.db"))
+    sell_ord = Order(
+        order_id="ord-sell-exit", slug="btc-updown-5m-1797450000", side="Up", action="SELL",
+        order_type="taker", price=0.75, usd_amount=5.00, shares=6.67,
+        created_at_ts=1000.0, token_id="492452507114667143587207746633376863045916881220455978848494250311892860928",
+    )
+    res = engine.submit_order(sell_ord)
+    assert res.status == "FILLED"
+
+
+
 
 

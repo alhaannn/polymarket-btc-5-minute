@@ -5,6 +5,7 @@ position reconciliation on startup (fail-closed), partial fill tracking, and on-
 """
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -19,6 +20,45 @@ from polybot.execution.fees import calculate_fee, FeeSchedule
 from polybot.execution.ledger import TradeLedger
 
 log = logging.getLogger("polybot.execution.live")
+
+_UINT256_MAX = (1 << 256) - 1
+_V2_RESERVED_BITS_MASK = ((1 << 64) - 1) << 40
+
+
+def is_v2_position_id(asset_id: Any) -> bool:
+    """Return True when asset_id lies in Polymarket's Protocol V2 position-ID namespace (Exchange V3)."""
+    if asset_id is None:
+        return False
+    raw = str(asset_id).strip()
+    if not raw:
+        return False
+    try:
+        low = raw.lower()
+        if low.startswith("0x"):
+            val = int(raw, 16)
+        elif low.startswith("0b"):
+            val = int(raw, 2)
+        elif low.startswith("0o"):
+            val = int(raw, 8)
+        elif raw.isdigit():
+            val = int(raw, 10)
+        else:
+            return False
+    except ValueError:
+        return False
+    return 0 <= val <= _UINT256_MAX and (val & _V2_RESERVED_BITS_MASK) == 0
+
+
+def _asset_order_kwargs(args_cls: Any, asset_id: str) -> Dict[str, str]:
+    """Select `position_id` (Exchange V3) for Protocol V2 assets when supported, else `token_id`."""
+    if is_v2_position_id(asset_id):
+        try:
+            params = inspect.signature(args_cls.__init__).parameters
+            if "position_id" in params:
+                return {"position_id": asset_id}
+        except (TypeError, ValueError):
+            pass
+    return {"token_id": asset_id}
 
 
 def create_clob_client(config: Optional[PolybotConfig] = None) -> Any:
@@ -270,18 +310,19 @@ class LiveExecutionEngine(ExecutionEngine):
             if order.price > 0 and order.usd_amount <= 0:
                 order.usd_amount = round(order.shares * order.price, 4)
 
-        # Pre-execution wallet balance check
-        try:
-            avail_bal = self.get_wallet_balance()
-            if avail_bal > 0 and avail_bal < order.usd_amount:
-                order.status = "REJECTED"
-                msg = f"Insufficient wallet balance: Available ${avail_bal:.2f} < Required ${order.usd_amount:.2f}"
-                log.error("[INSUFFICIENT_FUNDS] %s", msg)
-                if self.on_order_rejected:
-                    self.on_order_rejected(order, msg)
-                return order
-        except Exception as e:
-            log.warning("Pre-order balance check warning: %s", e)
+        # Pre-execution wallet balance check (applies to collateral spend on BUY only)
+        if side_str == BUY:
+            try:
+                avail_bal = self.get_wallet_balance()
+                if avail_bal > 0 and avail_bal < order.usd_amount:
+                    order.status = "REJECTED"
+                    msg = f"Insufficient wallet balance: Available ${avail_bal:.2f} < Required ${order.usd_amount:.2f}"
+                    log.error("[INSUFFICIENT_FUNDS] %s", msg)
+                    if self.on_order_rejected:
+                        self.on_order_rejected(order, msg)
+                    return order
+            except Exception as e:
+                log.warning("Pre-order balance check warning: %s", e)
 
         try:
             try:
@@ -304,31 +345,33 @@ class LiveExecutionEngine(ExecutionEngine):
                 market_amount = round(order.usd_amount, 2) if side_str == BUY else round(order.shares, 2)
                 if side_str == BUY and market_amount < 1.00:
                     market_amount = 1.00
+                asset_kwargs = _asset_order_kwargs(MarketOrderArgs, order.token_id)
                 market_args = MarketOrderArgs(
-                    token_id=order.token_id,
+                    **asset_kwargs,
                     amount=market_amount,
                     side=side_str,
                     price=round(order.price, 3),
                     order_type=OrderType.FAK,
                 )
                 log.info(
-                    "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s token=%s price=%.3f amount=%.2f (%s)",
-                    side_str, order.token_id, order.price, market_amount, "USD" if side_str == BUY else "shares"
+                    "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s asset_mode=%s token=%s price=%.3f amount=%.2f (%s)",
+                    side_str, next(iter(asset_kwargs)), order.token_id, order.price, market_amount, "USD" if side_str == BUY else "shares"
                 )
                 resp = self.clob_client.create_and_post_market_order(market_args, order_type=OrderType.FAK)
 
             # 2. Limit order path (GTC maker or fallback when client lacks create_and_post_market_order)
             if resp is None:
                 clob_size = round(order.shares, 2) + 1e-6
+                limit_asset_kwargs = _asset_order_kwargs(OrderArgs, order.token_id)
                 order_args = OrderArgs(
                     price=round(order.price, 3),
                     size=clob_size,
                     side=side_str,
-                    token_id=order.token_id,
+                    **limit_asset_kwargs,
                 )
                 log.info(
-                    "[LIVE_LIMIT_ORDER_POSTING] Submitting order: side=%s token=%s price=%.3f size=%.2f ($%.2f)",
-                    side_str, order.token_id, order.price, order.shares, order.usd_amount
+                    "[LIVE_LIMIT_ORDER_POSTING] Submitting order: side=%s asset_mode=%s token=%s price=%.3f size=%.2f ($%.2f)",
+                    side_str, next(iter(limit_asset_kwargs)), order.token_id, order.price, order.shares, order.usd_amount
                 )
                 clob_order_type = OrderType.GTC
                 try:
