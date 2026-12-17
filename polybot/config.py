@@ -359,6 +359,9 @@ class LiveConfig:
     funder_address: str = ""
     signature_type: int = 3
     micro_stake_cap_usd: float = 75.0
+    live_pre_submit_adverse_drop: float = 0.025
+    live_entry_max_attempts: int = 3
+    live_entry_retry_cooldown_sec: float = 2.0
 
     @classmethod
     def from_env(cls) -> LiveConfig:
@@ -369,6 +372,9 @@ class LiveConfig:
             funder_address=os.getenv("POLY_FUNDER_ADDRESS", ""),
             signature_type=_get_env_val("POLY_SIG_TYPE", 3, int),
             micro_stake_cap_usd=_get_env_val("MICRO_STAKE_CAP_USD", 75.0, float),
+            live_pre_submit_adverse_drop=_get_env_val("LIVE_PRE_SUBMIT_ADVERSE_DROP", 0.025, float),
+            live_entry_max_attempts=_get_env_val("LIVE_ENTRY_MAX_ATTEMPTS", 3, int),
+            live_entry_retry_cooldown_sec=_get_env_val("LIVE_ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
         )
 
     def is_live_authorized(self) -> bool:

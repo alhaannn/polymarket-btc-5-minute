@@ -133,6 +133,7 @@ def test_live_reversal_stake_cap_allows_up_to_75(tmp_path: Path):
     cfg.live.is_live_requested = True
     cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
     cfg.live.micro_stake_cap_usd = 75.0
+    cfg.strategy.max_slippage = 0.0
 
     mock_client = MockClobClient()
     test_ledger = TradeLedger(tmp_path / "test_rev.db")
@@ -181,6 +182,7 @@ def test_live_marketable_buy_strict_dollar_floor_precision(tmp_path: Path):
     cfg = PolybotConfig()
     cfg.live.is_live_requested = True
     cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.max_slippage = 0.0
 
     for price in [0.890, 0.900, 0.910, 0.920]:
         mock_client = MockClobClient()
@@ -227,6 +229,7 @@ def test_live_order_minimum_floor_enforcement(tmp_path: Path):
     cfg.live.is_live_requested = True
     cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
     cfg.live.micro_stake_cap_usd = 75.0
+    cfg.strategy.max_slippage = 0.0
 
     mock_client = MockClobClient()
     test_ledger = TradeLedger(tmp_path / "test_floor.db")
@@ -294,6 +297,7 @@ def test_live_exact_5m_crypto_and_standard_fee_calculation(tmp_path: Path):
     cfg.live.is_live_requested = True
     cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
     cfg.strategy.use_5m_crypto_fee = True
+    cfg.strategy.max_slippage = 0.0
 
     ledger_5m = TradeLedger(tmp_path / "test_fee_5m.db")
     engine_5m = LiveExecutionEngine(cfg, clob_client=MockClobClient(), ledger=ledger_5m)
@@ -320,6 +324,7 @@ def test_live_exact_5m_crypto_and_standard_fee_calculation(tmp_path: Path):
     cfg_std.live.live_confirm_token = "YES_I_UNDERSTAND"
     cfg_std.strategy.use_5m_crypto_fee = False
     cfg_std.strategy.taker_fee_rate = 0.001
+    cfg_std.strategy.max_slippage = 0.0
 
     ledger_std = TradeLedger(tmp_path / "test_fee_std.db")
     engine_std = LiveExecutionEngine(cfg_std, clob_client=MockClobClient(), ledger=ledger_std)
@@ -651,6 +656,177 @@ def test_clob_v2_fak_buy_builder_dry_run_1usd_and_quantized_precision():
             assert raw_maker_units >= 1_000_000
             assert raw_maker_units % 10_000 == 0  # <= 2 decimals USDC
             assert raw_taker_units % 100 == 0     # <= 4 decimals shares
+
+
+def test_live_fak_buy_1c_buffer_clamped_and_quantized(tmp_path: Path):
+    """Verify +1c FAK BUY submit_price across 0.88..0.94, capped at price_max and max_slippage."""
+    assert LiveExecutionEngine._compute_fak_buy_submit_price(0.88, 0.015, 0.94) == pytest.approx(0.89)
+    assert LiveExecutionEngine._compute_fak_buy_submit_price(0.90, 0.015, 0.94) == pytest.approx(0.91)
+    assert LiveExecutionEngine._compute_fak_buy_submit_price(0.93, 0.015, 0.94) == pytest.approx(0.94)
+    assert LiveExecutionEngine._compute_fak_buy_submit_price(0.94, 0.015, 0.94) == pytest.approx(0.94)
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.price_min = 0.88
+    cfg.strategy.price_max = 0.94
+    cfg.strategy.max_slippage = 0.015
+
+    client = MockClobClient()
+    engine = LiveExecutionEngine(cfg, clob_client=client, ledger=TradeLedger(tmp_path / "fak_buf.db"))
+    ord_ = Order(
+        order_id="ord-fak-93",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.93,
+        usd_amount=1.00,
+        shares=0.0,
+        created_at_ts=1000.0,
+        token_id="tok-up-1",
+    )
+    res = engine.submit_order(ord_)
+    assert res.status == "FILLED"
+    assert client.orders[-1]["price"] == pytest.approx(0.94, abs=1e-6)
+    assert client.orders[-1]["amount"] == pytest.approx(1.00, abs=1e-6)
+    assert round(res.shares, 4) == res.shares
+
+
+def test_live_pre_submit_drop_guard_allows_1c_dip_blocks_crash_and_slip(tmp_path: Path):
+    """Verify 1c-2c dips inside 0.88-0.94 are allowed while 0.88->0.18 crashes & >price_max are blocked."""
+    from polybot.feeds.clob_ws import TokenOrderBook
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.live.live_pre_submit_adverse_drop = 0.025
+    cfg.strategy.strategy_name = "edge"
+    cfg.strategy.price_min = 0.88
+    cfg.strategy.price_max = 0.94
+    cfg.strategy.max_slippage = 0.015
+
+    # 1. Normal 1c dip (0.92 -> 0.91) inside band is allowed and filled
+    client_ok = MockClobClient()
+    engine_ok = LiveExecutionEngine(cfg, clob_client=client_ok, ledger=TradeLedger(tmp_path / "dip_ok.db"))
+    book_ok = TokenOrderBook("tok-up")
+    book_ok.apply_snapshot([{"price": "0.89", "size": "50"}], [{"price": "0.91", "size": "50"}])
+    engine_ok.set_side_books({"Up": book_ok})
+    res_ok = engine_ok.submit_order(Order(
+        order_id="ord-dip-ok", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.92, trigger_prob=0.92, usd_amount=1.0, shares=0.0,
+        created_at_ts=1000.0, token_id="tok-up",
+    ))
+    assert res_ok.status == "FILLED"
+
+    # 2. Flash crash (0.88 -> 0.18) is blocked by SKIP_ADVERSE_PRE_SUBMIT
+    client_crash = MockClobClient()
+    engine_crash = LiveExecutionEngine(cfg, clob_client=client_crash, ledger=TradeLedger(tmp_path / "crash.db"))
+    book_crash = TokenOrderBook("tok-up")
+    book_crash.apply_snapshot([{"price": "0.17", "size": "50"}], [{"price": "0.18", "size": "50"}])
+    engine_crash.set_side_books({"Up": book_crash})
+    res_crash = engine_crash.submit_order(Order(
+        order_id="ord-crash", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.88, trigger_prob=0.88, usd_amount=1.0, shares=0.0,
+        created_at_ts=1000.0, token_id="tok-up",
+    ))
+    assert res_crash.status == "REJECTED"
+    assert "SKIP_ADVERSE_PRE_SUBMIT" in res_crash.reject_reason
+    assert len(client_crash.orders) == 0
+
+    # 3. Over-band slippage (0.93 -> 0.95 > price_max 0.94) is blocked
+    client_slip = MockClobClient()
+    engine_slip = LiveExecutionEngine(cfg, clob_client=client_slip, ledger=TradeLedger(tmp_path / "slip.db"))
+    book_slip = TokenOrderBook("tok-up")
+    book_slip.apply_snapshot([{"price": "0.93", "size": "50"}], [{"price": "0.95", "size": "50"}])
+    engine_slip.set_side_books({"Up": book_slip})
+    res_slip = engine_slip.submit_order(Order(
+        order_id="ord-slip", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.93, trigger_prob=0.93, usd_amount=1.0, shares=0.0,
+        created_at_ts=1000.0, token_id="tok-up",
+    ))
+    assert res_slip.status == "REJECTED"
+    assert "SKIP_ADVERSE_PRE_SUBMIT" in res_slip.reject_reason
+    assert len(client_slip.orders) == 0
+
+
+def test_live_entry_retry_on_fak_miss_and_pre_submit_skip(tmp_path: Path):
+    """Verify live entry retry clears active_position with 2s cooldown for FAK miss/pre-submit skip, capped at 3 attempts."""
+    from polybot.config import StrategyConfig
+    from polybot.execution.base import Position
+    from polybot.feeds.clob_ws import TokenOrderBook
+    from polybot.feeds.health import FeedHealthTracker
+    from polybot.strategy import EdgeStrategy
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.live.live_entry_max_attempts = 3
+    cfg.live.live_entry_retry_cooldown_sec = 2.0
+    engine = LiveExecutionEngine(cfg, clob_client=MockClobClient(), ledger=TradeLedger(tmp_path / "retry.db"))
+
+    ord_init = Order(
+        order_id="ord-init", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.91, usd_amount=1.0, shares=1.0989,
+        created_at_ts=1240.0, signal_type="INITIAL",
+    )
+    assert engine.is_retryable_live_entry_miss(ord_init, "no orders found to match with FAK order") is True
+    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: live ask 0.87") is True
+    assert engine.is_retryable_live_entry_miss(ord_init, "invalid amounts") is False
+    assert engine.is_retryable_live_entry_miss(ord_init, "Insufficient wallet balance") is False
+
+    # Never retry if position already exists for this slug
+    engine.open_positions["btc-updown-5m-1000"] = Position(
+        slug="btc-updown-5m-1000", side="Up", shares=1.1, avg_entry_price=0.91,
+        total_cost_usd=1.0, total_fees_usd=0.01, opened_at_ts=1240.0,
+    )
+    assert engine.is_retryable_live_entry_miss(ord_init, "no orders found to match with FAK order") is False
+
+    # Strategy retry mechanics: 2.0s cooldown + max_attempts=3
+    scfg = StrategyConfig(
+        entry_start_sec=220.0, entry_end_sec=285.0, price_min=0.88, price_max=0.94,
+        min_edge=0.01, z_min=0.5, min_lead_usd=5.0, use_twap_model=False, require_twap_lead=False,
+        stake_usd=1.0,
+    )
+    strat = EdgeStrategy(scfg)
+    strat.configure_entry_retries(max_attempts=3, retry_cooldown_sec=2.0)
+    strat.reset_window(window_start=1000, strike_price_K=80000.0)
+    for i in range(15):
+        strat.ewma_vol.update(80000.0 + i * 2, 1000.0 + i)
+
+    health = FeedHealthTracker()
+    health.record_tick("chainlink", 80200.0, 1245000)
+
+    b_up = TokenOrderBook("tok-up")
+    b_down = TokenOrderBook("tok-down")
+    b_up.apply_snapshot([{"price": "0.89", "size": "100"}], [{"price": "0.91", "size": "100"}])
+    b_down.apply_snapshot([{"price": "0.07", "size": "100"}], [{"price": "0.09", "size": "100"}])
+    books = {"Up": b_up, "Down": b_down}
+
+    # Attempt 1 at t=1240
+    sig1 = strat.on_tick(current_price=80200.0, timestamp_sec=1240.0, books=books, health=health)
+    assert sig1 is not None and sig1.action == "BUY"
+    assert strat.on_live_entry_retry_eligible("no orders found to match", current_ts=1240.0) is True
+    assert strat.active_position is None and strat.has_traded is False
+
+    # Inside 2.0s cooldown -> blocked
+    assert strat.on_tick(current_price=80200.0, timestamp_sec=1241.5, books=books, health=health) is None
+
+    # Attempt 2 at t=1242.5 -> allowed
+    health.record_tick("chainlink", 80200.0, 1242500)
+    sig2 = strat.on_tick(current_price=80200.0, timestamp_sec=1242.5, books=books, health=health)
+    assert sig2 is not None and sig2.action == "BUY"
+    assert strat.on_live_entry_retry_eligible("SKIP_ADVERSE_PRE_SUBMIT", current_ts=1242.5) is True
+
+    # Attempt 3 at t=1245.0 -> allowed
+    health.record_tick("chainlink", 80200.0, 1245000)
+    sig3 = strat.on_tick(current_price=80200.0, timestamp_sec=1245.0, books=books, health=health)
+    assert sig3 is not None and sig3.action == "BUY"
+
+    # Attempt 4 exhausted -> returns False and stays latched
+    assert strat.on_live_entry_retry_eligible("no orders found to match", current_ts=1245.0) is False
+    assert strat.has_traded is True
+    assert strat.on_tick(current_price=80200.0, timestamp_sec=1250.0, books=books, health=health) is None
 
 
 

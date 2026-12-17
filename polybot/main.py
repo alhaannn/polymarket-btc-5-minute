@@ -550,6 +550,18 @@ async def run_paper(
         else:
             strategies[a] = EdgeStrategy(config.strategy)
     strat = strategies["btc"]
+    if is_live and isinstance(strat, EdgeStrategy) and hasattr(strat, "configure_entry_retries"):
+        strat.configure_entry_retries(
+            max_attempts=config.live.live_entry_max_attempts,
+            retry_cooldown_sec=config.live.live_entry_retry_cooldown_sec,
+        )
+        log.info(
+            "LIVE ENTRY RETRY CONFIG | max_attempts=%d cooldown=%.1fs pre_submit_drop=%.3f fak_slip_cap=%.2f%%",
+            config.live.live_entry_max_attempts,
+            config.live.live_entry_retry_cooldown_sec,
+            config.live.live_pre_submit_adverse_drop,
+            float(getattr(config.strategy, "max_slippage", 0.015) or 0.0) * 100.0,
+        )
 
     from polybot.multi_market import MultiMarketOrchestrator
     from polybot.capital.cell import CellStatus, MarketCellManager
@@ -626,10 +638,35 @@ async def run_paper(
         s = strategies.get(rej_asset, strat)
         unlatched = False
         cleared_pending = False
-        if hasattr(s, "on_order_rejected"):
+        if (
+            is_live
+            and isinstance(s, EdgeStrategy)
+            and hasattr(engine, "is_retryable_live_entry_miss")
+            and hasattr(s, "on_live_entry_retry_eligible")
+            and engine.is_retryable_live_entry_miss(rej_order, reason)
+        ):
+            unlatched = s.on_live_entry_retry_eligible(
+                reason=reason,
+                current_ts=time.time(),
+                cooldown_sec=config.live.live_entry_retry_cooldown_sec,
+                has_open_or_partial=(rej_order.slug in engine.open_positions),
+            )
+            if unlatched:
+                log.info(
+                    "[LIVE_ENTRY_RETRY_ARMED] %s attempt=%d/%d (%s) -> cooldown=%.1fs",
+                    rej_order.slug,
+                    s._entry_attempts,
+                    s._max_entry_attempts,
+                    reason,
+                    config.live.live_entry_retry_cooldown_sec,
+                )
+        elif hasattr(s, "on_order_rejected"):
             s.on_order_rejected(rej_order.signal_type, cooldown_sec=1.0, current_ts=time.time())
             unlatched = True
         elif hasattr(s, "clear_unfilled_position") and rej_order.action == "BUY":
+            s.clear_unfilled_position()
+            cleared_pending = True
+        if not unlatched and not cleared_pending and hasattr(s, "clear_unfilled_position") and rej_order.action == "BUY":
             s.clear_unfilled_position()
             cleared_pending = True
         if not is_live:

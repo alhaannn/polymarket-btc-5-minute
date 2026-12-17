@@ -140,7 +140,15 @@ class LiveExecutionEngine(ExecutionEngine):
         if cap_val is None:
             cap_val = float(os.getenv("MICRO_STAKE_CAP_USD", "75.0"))
         self.micro_stake_cap_usd = float(cap_val)
-        log.info("Live trading safety cap: stake hard-capped at $%.2f", self.micro_stake_cap_usd)
+        self.live_pre_submit_adverse_drop = float(
+            getattr(self.live_config, "live_pre_submit_adverse_drop", 0.025) if self.live_config else 0.025
+        )
+        log.info(
+            "Live trading safety cap: stake hard-capped at $%.2f | pre_submit_drop=%.3f | fak_slip_cap=%.2f%%",
+            self.micro_stake_cap_usd,
+            self.live_pre_submit_adverse_drop,
+            float(getattr(self.config.strategy, "max_slippage", 0.015) or 0.0) * 100.0,
+        )
 
         self.clob_client = clob_client
         self.ledger = ledger or TradeLedger(self.config.recorder.data_dir / "live_ledger.db")
@@ -227,6 +235,32 @@ class LiveExecutionEngine(ExecutionEngine):
         shares_dec = Decimal(str(max(0.0, float(shares or 0.0)))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
         proceeds_dec = (shares_dec * price_dec).quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
         return float(price_dec), float(proceeds_dec), float(shares_dec), float(shares_dec), float(proceeds_dec)
+
+    @staticmethod
+    def _compute_fak_buy_submit_price(signal_price: float, max_slippage: float, price_max: float) -> float:
+        """Compute +1c marketable FAK BUY limit cap clamped at price_max and max_slippage."""
+        sig_px = Decimal(str(max(0.01, min(0.99, float(signal_price or 0.5)))))
+        slip = Decimal(str(max(0.0, float(max_slippage or 0.0))))
+        p_max = Decimal(str(max(0.01, min(0.99, float(price_max or 0.99)))))
+        buffered = (sig_px * (Decimal("1") + slip)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        submit_px = min(p_max.quantize(Decimal("0.01"), rounding=ROUND_DOWN), buffered)
+        submit_px = max(Decimal("0.01"), min(Decimal("0.99"), submit_px))
+        return float(submit_px)
+
+    def is_retryable_live_entry_miss(self, order: Order, reason: str) -> bool:
+        """True ONLY for transient zero-fill INITIAL BUY misses (FAK no-match / pre-submit skip)."""
+        if order.action != "BUY" or order.signal_type != "INITIAL":
+            return False
+        if getattr(order, "partial_filled", False):
+            return False
+        if order.slug in self.open_positions:
+            return False
+        if any(f.slug == order.slug and f.action == "BUY" for f in self.all_fills):
+            return False
+        low = (reason or "").lower()
+        if any(blk in low for blk in ("insufficient", "invalid amounts", "balance", "allowance", "signature", "already filled")):
+            return False
+        return ("skip_adverse_pre_submit" in low) or ("no orders found to match" in low)
 
     def _get_live_best_quote(self, order: Order, quote_kind: str = "ask") -> Optional[float]:
         """Fetch latest live best ask or bid from local WS side_books or REST fallback."""
@@ -405,14 +439,18 @@ class LiveExecutionEngine(ExecutionEngine):
         tick_size = self._resolve_tick_size(order)
 
         # Pre-submit fresh-book adverse-selection & floor check for BUY orders
+        strat_cfg = self.config.strategy
+        price_min = float(getattr(strat_cfg, "price_min", 0.0) or 0.0)
+        price_max = float(getattr(strat_cfg, "price_max", 1.0) or 1.0)
+        max_slip = float(getattr(strat_cfg, "max_slippage", 0.0) or 0.0)
         if side_str == BUY:
             live_ask = self._get_live_best_quote(order, "ask")
             if live_ask is not None and live_ask > 0:
-                strat_cfg = self.config.strategy
-                price_min = float(getattr(strat_cfg, "price_min", 0.0) or 0.0)
-                price_max = float(getattr(strat_cfg, "price_max", 1.0) or 1.0)
-                drop_limit = float(getattr(strat_cfg, "reject_adverse_price_drop", 0.0) or 0.0)
-                max_slip = float(getattr(strat_cfg, "max_slippage", 0.0) or 0.0)
+                drop_limit = float(
+                    getattr(self, "live_pre_submit_adverse_drop", 0.025)
+                    if getattr(self, "live_pre_submit_adverse_drop", None) is not None
+                    else float(getattr(strat_cfg, "reject_adverse_price_drop", 0.025) or 0.025)
+                )
                 ref_px = (
                     float(order.trigger_prob)
                     if float(getattr(order, "trigger_prob", 0.0) or 0.0) > 0
@@ -479,10 +517,16 @@ class LiveExecutionEngine(ExecutionEngine):
             except Exception as e:
                 log.warning("Pre-order balance check warning: %s", e)
 
-        # Quantize price / maker_amount / taker_amount with Decimal ROUND_DOWN
+        # Apply +1c marketable FAK BUY buffer clamped at price_max and max_slippage, then quantize
+        signal_price = float(order.price)
+        effective_submit_price = (
+            self._compute_fak_buy_submit_price(signal_price, max_slip, price_max)
+            if (is_taker and side_str == BUY)
+            else signal_price
+        )
         q_price, q_usd, q_shares, maker_amt, taker_amt = self._quantize_clob_amounts(
             side_str=side_str,
-            price=order.price,
+            price=effective_submit_price,
             usd_amount=order.usd_amount,
             shares=order.shares,
             is_taker=is_taker,
@@ -492,8 +536,8 @@ class LiveExecutionEngine(ExecutionEngine):
         order.usd_amount = q_usd
         order.shares = q_shares
         log.debug(
-            "[LIVE_PRE_SUBMIT_PAYLOAD] side=%s price=%.4f maker_amount=%.4f taker_amount=%.4f usd_amount=%.2f shares=%.4f tick=%s",
-            side_str, q_price, maker_amt, taker_amt, order.usd_amount, order.shares, tick_size,
+            "[LIVE_PRE_SUBMIT_PAYLOAD] side=%s signal_price=%.4f submit_price=%.4f maker_amount=%.4f taker_amount=%.4f usd_amount=%.2f shares=%.4f tick=%s",
+            side_str, signal_price, q_price, maker_amt, taker_amt, order.usd_amount, order.shares, tick_size,
         )
 
         try:
@@ -528,8 +572,8 @@ class LiveExecutionEngine(ExecutionEngine):
                         order_type=OrderType.FAK,
                     )
                     log.info(
-                        "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s asset_mode=%s token=%s price=%.2f amount=%.2f (USD)",
-                        side_str, next(iter(asset_kwargs)), order.token_id, q_price, maker_amt,
+                        "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s asset_mode=%s token=%s signal_price=%.2f submit_price=%.2f amount=%.2f (USD)",
+                        side_str, next(iter(asset_kwargs)), order.token_id, signal_price, q_price, maker_amt,
                     )
                     resp = self.clob_client.create_and_post_market_order(market_args, **mkt_post_kwargs)
                 else:

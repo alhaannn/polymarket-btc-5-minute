@@ -294,6 +294,10 @@ class EdgeStrategy(BaseStrategy):
         self._last_telemetry: Dict[str, Any] = {}
         self._sec_spot_bars: List[Tuple[int, float]] = []
         self._spot_180s: List[Tuple[float, float]] = []
+        self._entry_attempts: int = 0
+        self._entry_retry_until_ts: float = 0.0
+        self._max_entry_attempts: int = 1
+        self._default_retry_cooldown_sec: float = 2.0
 
     def set_dynamic_budgets(self, initial_budget_usd: float, _reversal_budget_usd: float = 0.0) -> None:
         """Sets per-tick dynamic stake budget (used by C4_Vault compounding) while keeping config safe."""
@@ -372,11 +376,36 @@ class EdgeStrategy(BaseStrategy):
         self._twap_last_ts = 0.0
         self._last_cl_price = None
         self._last_telemetry = {}
+        self._entry_attempts = 0
+        self._entry_retry_until_ts = 0.0
+
+    def configure_entry_retries(self, max_attempts: int = 1, retry_cooldown_sec: float = 2.0) -> None:
+        """Enable bounded transient BUY retry loop (used strictly in live mode)."""
+        self._max_entry_attempts = max(1, int(max_attempts))
+        self._default_retry_cooldown_sec = max(0.0, float(retry_cooldown_sec))
 
     def clear_unfilled_position(self) -> None:
         """Clears unfilled active_position when BUY is rejected/blocked while staying latched."""
         self.active_position = None
         self._peak_post_entry_prob = 0.0
+
+    def on_live_entry_retry_eligible(
+        self,
+        reason: str = "",
+        current_ts: Optional[float] = None,
+        cooldown_sec: Optional[float] = None,
+        has_open_or_partial: bool = False,
+    ) -> bool:
+        """Unlatch transient live BUY miss with cooldown if attempts remain and no position/fill exists."""
+        if has_open_or_partial or self._entry_attempts >= self._max_entry_attempts:
+            return False
+        ts_now = time.time() if current_ts is None else float(current_ts)
+        cd = self._default_retry_cooldown_sec if cooldown_sec is None else max(0.0, float(cooldown_sec))
+        self.has_traded = False
+        self.active_position = None
+        self._peak_post_entry_prob = 0.0
+        self._entry_retry_until_ts = ts_now + cd
+        return True
 
     def _effective_spot_and_twap(
         self,
@@ -642,7 +671,9 @@ class EdgeStrategy(BaseStrategy):
         if self.has_traded:
             return None
 
-        # 2. Check Entry Window [ENTRY_START, ENTRY_END] (e.g. 120s - 285s)
+        # 2. Check Entry Window [ENTRY_START, ENTRY_END] (e.g. 120s - 285s) and retry cooldown
+        if timestamp_sec < self._entry_retry_until_ts:
+            return None
         if not (self.config.entry_start_sec <= elapsed <= self.config.entry_end_sec):
             return None
 
@@ -736,6 +767,7 @@ class EdgeStrategy(BaseStrategy):
             )
 
             self.has_traded = True
+            self._entry_attempts += 1
             self.active_position = sig
             self._peak_post_entry_prob = float(m_output.p_calibrated)
             log.info(
