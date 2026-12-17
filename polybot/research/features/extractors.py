@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import collections
 import math
-from typing import Deque, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -401,11 +402,61 @@ class PartialTwapTracker:
         return alpha, obs_mean
 
 
+@dataclass(frozen=True, slots=True)
+class BookMetrics:
+    """Compact slotted container for one side's L2 book metrics (dict-compatible)."""
+
+    best_bid: float = math.nan
+    best_ask: float = math.nan
+    best_ask_usd: float = 0.0
+    spread: float = math.nan
+    mid: float = math.nan
+    half_spread: float = math.nan
+    microprice: float = math.nan
+    obi_top3: float = 0.5
+    top2_ask_usd: float = 0.0
+    vwap_ask: float = math.nan
+    effective_cost_per_share: float = math.nan
+
+    def __getitem__(self, key: str) -> float:
+        try:
+            return getattr(self, key)
+        except AttributeError as exc:
+            raise KeyError(key) from exc
+
+    def get(self, key: str, default: float = math.nan) -> float:
+        return getattr(self, key, default)
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and hasattr(self, key) and not key.startswith("_")
+
+    def keys(self) -> Tuple[str, ...]:
+        return (
+            "best_bid",
+            "best_ask",
+            "best_ask_usd",
+            "spread",
+            "mid",
+            "half_spread",
+            "microprice",
+            "obi_top3",
+            "top2_ask_usd",
+            "vwap_ask",
+            "effective_cost_per_share",
+        )
+
+    def items(self) -> List[Tuple[str, float]]:
+        return [(k, getattr(self, k)) for k in self.keys()]
+
+    def to_dict(self) -> Dict[str, float]:
+        return {k: getattr(self, k) for k in self.keys()}
+
+
 def extract_side_book_metrics(
     bids: Sequence[Tuple[float, float]],
     asks: Sequence[Tuple[float, float]],
     stake_usd: float = 2.0,
-) -> Dict[str, float]:
+) -> BookMetrics:
     """
     Pure CLOB microstructure extractor for one side (Up or Down):
     L1 bid/ask, mid, spread, half_spread, microprice, top-3 OBI, top-2 ask depth USD,
@@ -458,16 +509,16 @@ def extract_side_book_metrics(
         else:
             vwap_ask = math.nan
 
-    return {
-        "best_bid": best_bid,
-        "best_ask": best_ask,
-        "best_ask_usd": top1_ask_usd,
-        "spread": spread,
-        "mid": mid,
-        "half_spread": half_spread,
-        "microprice": microprice,
-        "obi_top3": obi_top3,
-        "top2_ask_usd": top2_ask_usd,
-        "vwap_ask": vwap_ask,
-        "effective_cost_per_share": eff_cost,
-    }
+    return BookMetrics(
+        best_bid=best_bid,
+        best_ask=best_ask,
+        best_ask_usd=top1_ask_usd,
+        spread=spread,
+        mid=mid,
+        half_spread=half_spread,
+        microprice=microprice,
+        obi_top3=obi_top3,
+        top2_ask_usd=top2_ask_usd,
+        vwap_ask=vwap_ask,
+        effective_cost_per_share=eff_cost,
+    )

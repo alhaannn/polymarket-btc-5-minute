@@ -22,7 +22,7 @@ import math
 import multiprocessing
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -183,15 +183,16 @@ class SessionRunner:
         # 1. Process pending orders at current tick timestamp (zero-allocation tuple ladder when ready)
         if self.broker.pending_orders and self.broker.has_ready_pending(ts_sec):
             prev_pending = list(self.broker.pending_orders)
-            if panel is not None and panel.up_bids:
+            if panel is not None and panel.has_ladders:
+                up_b, up_a, dn_b, dn_a, up_ltp_v, dn_ltp_v = panel.row_l2_ladders(i)
                 res_pos = self.broker.process_pending_tuples(
                     ts_sec,
-                    up_bids=panel.up_bids[i],
-                    up_asks=panel.up_asks[i],
-                    down_bids=panel.down_bids[i],
-                    down_asks=panel.down_asks[i],
-                    up_ltp=panel.up_ltp[i],
-                    down_ltp=panel.down_ltp[i],
+                    up_bids=up_b,
+                    up_asks=up_a,
+                    down_bids=dn_b,
+                    down_asks=dn_a,
+                    up_ltp=up_ltp_v,
+                    down_ltp=dn_ltp_v,
                 )
             else:
                 up_b, up_a = _sorted_l2_pairs(cols, i, "up")
@@ -372,16 +373,17 @@ class SessionRunner:
         if self.broker.pending_orders:
             end_ts = float(m.window_end)
             if self.broker.has_ready_pending(end_ts):
-                if panel is not None and panel.up_bids and n_rows > 0:
+                if panel is not None and panel.has_ladders and n_rows > 0:
                     last_i = n_rows - 1
+                    up_b, up_a, dn_b, dn_a, up_ltp_v, dn_ltp_v = panel.row_l2_ladders(last_i)
                     end_res = self.broker.process_pending_tuples(
                         end_ts,
-                        up_bids=panel.up_bids[last_i],
-                        up_asks=panel.up_asks[last_i],
-                        down_bids=panel.down_bids[last_i],
-                        down_asks=panel.down_asks[last_i],
-                        up_ltp=panel.up_ltp[last_i],
-                        down_ltp=panel.down_ltp[last_i],
+                        up_bids=up_b,
+                        up_asks=up_a,
+                        down_bids=dn_b,
+                        down_asks=dn_a,
+                        up_ltp=up_ltp_v,
+                        down_ltp=dn_ltp_v,
                     )
                 elif cols and n_rows > 0:
                     last_i = n_rows - 1
@@ -509,12 +511,19 @@ class SessionRunner:
                 if can_enter and n_rows > 0:
                     probe_stake = self.flat_benchmark_stake_usd or max(1.00, 0.10 * session.active_equity_usd)
                     refresh_depth = needs_dynamic_depth and abs(probe_stake - panel.default_stake_for_depth_usd) > 1e-9
-                    has_ladders = bool(panel.up_bids)
+                    has_ladders = panel.has_ladders
+                    eff_start = float(self.config.effective_entry_start_sec)
+                    eff_end = float(self.config.effective_entry_end_sec)
                     for i, snap in enumerate(panel.snapshots):
+                        if self.broker.open_position is None and not self.broker.pending_orders:
+                            if has_committed_trade:
+                                break
+                            el_sec = snap.elapsed_sec
+                            if el_sec < eff_start or el_sec > eff_end:
+                                continue
                         if refresh_depth and self.broker.open_position is None and (not has_committed_trade or self.broker.pending_orders):
                             if has_ladders:
-                                up_b, up_a = panel.up_bids[i], panel.up_asks[i]
-                                dn_b, dn_a = panel.down_bids[i], panel.down_asks[i]
+                                up_b, up_a, dn_b, dn_a, _, _ = panel.row_l2_ladders(i)
                             else:
                                 up_b, up_a = _sorted_l2_pairs(cols, i, "up")
                                 dn_b, dn_a = _sorted_l2_pairs(cols, i, "down")
@@ -784,6 +793,7 @@ def run_configurations_parallel(
     resume_states: Optional[Dict[str, SessionResumeState]] = None,
     base_stake_usd: float = 1.00,
     sub_initial_base_bet: bool = False,
+    progress_callback: Optional[Callable[[str, SimulationReport], None]] = None,
 ) -> Dict[str, SimulationReport]:
     """
     Evaluate independent `ResearchConfiguration` candidates concurrently across CPU
@@ -813,12 +823,15 @@ def run_configurations_parallel(
                 sub_initial_base_bet=sub_initial_base_bet,
             )
             r_state = resume_states.get(cfg.config_id) if resume_states is not None else None
-            results[cfg.config_id] = runner.run(
+            rep = runner.run(
                 windows,
                 precomputed_panels=panels,
                 resume_state=r_state,
                 capture_resume_state=capture_resume_states,
             )
+            results[cfg.config_id] = rep
+            if progress_callback is not None:
+                progress_callback(cfg.config_id, rep)
         return results
 
     global _WORKER_WINDOWS, _WORKER_PANELS, _WORKER_RESUME_STATES
@@ -853,15 +866,19 @@ def run_configurations_parallel(
                 max_workers=workers,
                 mp_context=mp_ctx,
             ) as pool:
-                for cfg_id, report in pool.map(_eval_config_worker, tasks):
+                futs = [pool.submit(_eval_config_worker, t) for t in tasks]
+                for fut in concurrent.futures.as_completed(futs):
+                    cfg_id, report = fut.result()
                     results[cfg_id] = report
+                    if progress_callback is not None:
+                        progress_callback(cfg_id, report)
         finally:
             if hasattr(gc, "unfreeze"):
                 gc.unfreeze()
             clear_worker_panels()
         return results
 
-    panel_ladders = {p.manifest.window_start for p in panels if p.up_bids}
+    panel_ladders = {p.manifest.window_start for p in panels if p.has_ladders}
     spawn_windows: Sequence[ParsedWindowStream] = (
         tuple(ParsedWindowStream(manifest=pw.manifest, columns={}) for pw in windows)
         if panels and all(
@@ -876,7 +893,11 @@ def run_configurations_parallel(
         initializer=_init_parallel_worker,
         initargs=(spawn_windows, panels, resume_states),
     ) as pool:
-        for cfg_id, report in pool.map(_eval_config_worker, tasks):
+        futs = [pool.submit(_eval_config_worker, t) for t in tasks]
+        for fut in concurrent.futures.as_completed(futs):
+            cfg_id, report = fut.result()
             results[cfg_id] = report
+            if progress_callback is not None:
+                progress_callback(cfg_id, report)
 
     return results

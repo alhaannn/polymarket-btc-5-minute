@@ -100,6 +100,15 @@ class FilterEngine:
             return f"R7 TWAP lead {tw_lead:+.2f} <= $0.00"
         return None
 
+    def check_vwap_overextension(self, spot_vwap_z: Optional[float]) -> Optional[str]:
+        """R22_ZScoreOverextCap: block extreme rubber-band spot extension beyond MAX_VWAP_Z sigma."""
+        max_z = getattr(self.config, "max_vwap_z", None)
+        if max_z is None or max_z <= 0 or spot_vwap_z is None:
+            return None
+        if spot_vwap_z > float(max_z):
+            return f"R22 overextension z={spot_vwap_z:.2f} > {float(max_z):.2f}"
+        return None
+
     def check_order_book(
         self,
         book: Optional[TokenOrderBook],
@@ -158,6 +167,7 @@ class FilterEngine:
         current_ts: Optional[float] = None,
         official_twap: Optional[float] = None,
         strike_k: Optional[float] = None,
+        spot_vwap_z: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
@@ -174,6 +184,11 @@ class FilterEngine:
         f_twap = self.check_twap_lead(side, twap_val, strike_k)
         if f_twap:
             res.add_failure(f_twap)
+
+        # 2b. R22 180s Overextension Cap (when MAX_VWAP_Z is set)
+        f_vwap = self.check_vwap_overextension(spot_vwap_z)
+        if f_vwap:
+            res.add_failure(f_vwap)
 
         # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)

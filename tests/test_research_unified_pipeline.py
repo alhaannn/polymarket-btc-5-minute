@@ -13,18 +13,21 @@ import hashlib
 import io
 import json
 import tarfile
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
 from polybot.research import compose_configuration
 from polybot.research.checkpoint import ExperimentLedger
-from polybot.research.engine import SessionRunner
+from polybot.research.engine import SessionRunner, run_configurations_parallel
 from polybot.research.features import precompute_window_feature_panels
 from polybot.research.ingestion import load_windows_from_parquet_cache, parse_tar_gz_stream, run_streaming_etl
-from polybot.research.pipeline import UnifiedPipelineConfig, UnifiedResearchPipeline
+from polybot.research.pipeline import PipelineProgressTracker, UnifiedPipelineConfig, UnifiedResearchPipeline
 from polybot.research.search import generate_stage_a_candidates, generate_stage_b1_pairs
+from polybot.research.validation import run_monte_carlo_stress
 
 
 def _write_synthetic_window_tar(
@@ -312,21 +315,31 @@ def test_notebook_05_unified_valid_nbformat_and_defaults():
     assert nb.get("nbformat") == 4
     joined = "\n".join("".join(c.get("source", [])) for c in nb.get("cells", []))
     assert 'os.getenv("POLYBOT_RUN_MODE", "weekend_incremental")' in joined
-    assert '"kaggle_run_phase2"' in joined
+    assert "unified_w2_2766" in joined
+    assert "kaggle_run_phase2" in joined
     assert "kaggle_run_weekly_" in joined
     assert 'rglob("polybot")' in joined
     assert 'rglob("dataset_manifest.json")' in joined
     assert "UnifiedResearchPipeline" in joined
     assert UnifiedPipelineConfig().include_incumbents is False
+    assert UnifiedPipelineConfig().log_interval_sec == pytest.approx(5.0)
+    assert 'os.environ["PYTHONUNBUFFERED"] = "1"' in joined
+    assert "line_buffering=True" in joined
+    assert "LOG_INTERVAL_SEC" in joined
+    assert "log_interval_sec=LOG_INTERVAL_SEC" in joined
     assert "INCLUDE_INCUMBENTS = False" in joined
     assert "SUB_INITIAL_BASE_BET = True" in joined
     assert "BASE_STAKE_USD = 1.0" in joined
     assert "TOP_K_MODELS = 3" in joined
-    assert "SEEDS_PER_ANCHOR = 3" in joined
-    assert "BEAM_WIDTH = 5" in joined
-    assert "MAX_RULE_DEPTH = 5" in joined
+    assert "SEEDS_PER_ANCHOR = 2" in joined
+    assert "BEAM_WIDTH = 3" in joined
+    assert "MAX_RULE_DEPTH = 4" in joined
     assert "EXPANSION_STEPS = 2" in joined
     assert "SUB_BATCH_SIZE = 12" in joined
+    assert "CONSOLE_LOG_INTERVAL_SEC" in joined
+    assert "FORCE_INCLUDE_SPECS" in joined
+    assert "RESTORE_CHECKPOINT_IDS" in joined
+    assert "TARGET_S3_WINDOWS" in joined
     assert "REPLAY_WORKERS" in joined
     assert "PRECOMPUTE_WORKERS" in joined
 
@@ -402,3 +415,206 @@ def test_unified_pipeline_merges_dual_checkpoints_and_sub_batches(tmp_path: Path
     assert any(mid == "M10_Z16" for mid, _, _ in res.signal_sets)
     # Small sub_batch_size=3 flushed S3 checkpoints multiple times during Stage B!
     assert len(ckpt_uploads) >= 3
+
+
+def test_pipeline_progress_tracker_lifecycle_and_thread_cleanup():
+    lines: List[str] = []
+    before_threads = {t.ident for t in threading.enumerate() if t.name == "PipelineProgressHeartbeat"}
+
+    tracker = PipelineProgressTracker(interval_sec=0.05, sink=lines.append)
+    tracker.set_stage("[4/6] Stage A/B Discovery", total=10, unit="configs", substep="B2_BEAM")
+    tracker.start()
+    try:
+        assert tracker.is_running is True
+        tracker.record_candidate("M09_088_094__R07", 12.5, increment=True)
+        tracker.record_candidate("M10_Z16__R01", 8.2, increment=True)
+        time.sleep(0.18)
+    finally:
+        tracker.stop()
+
+    assert tracker.is_running is False
+    after_threads = {t.ident for t in threading.enumerate() if t.name == "PipelineProgressHeartbeat"}
+    assert after_threads == before_threads
+    assert len(lines) >= 2
+    sample = lines[-1]
+    assert "UTC" in sample and "IST" in sample
+    assert "[4/6] Stage A/B Discovery (B2_BEAM)" in sample
+    assert "2/10 configs" in sample
+    assert "configs/s" in sample
+    assert "ETA " in sample
+    assert "best=M09_088_094__R07 (+12.50)" in sample
+    assert "RAM=" in sample and "load=" in sample
+
+    # Verify exception inside context manager cleans up background thread without leak
+    exc_lines: List[str] = []
+    with pytest.raises(RuntimeError, match="boom"):
+        with PipelineProgressTracker(interval_sec=0.05, sink=exc_lines.append) as tr_err:
+            tr_err.set_stage("[3/6] Dev Precompute", total=5, unit="windows")
+            assert tr_err.is_running is True
+            raise RuntimeError("boom")
+
+    assert {t.ident for t in threading.enumerate() if t.name == "PipelineProgressHeartbeat"} == before_threads
+
+
+def test_stage_progress_callbacks_monotonic(tmp_path: Path):
+    base_ws = 1797290000
+    tars_dir = tmp_path / "tars"
+    tars_dir.mkdir()
+    tars = [_write_synthetic_window_tar(tars_dir, base_ws + i * 300, spot_shift=65.0, winner="Up") for i in range(12)]
+    cache_dir = tmp_path / "cache"
+
+    etl_events: List[Tuple[int, int, str]] = []
+    run_streaming_etl(
+        output_dir=cache_dir,
+        local_tar_paths=tars,
+        batch_size=6,
+        sample_interval_ms=1000,
+        output_format="auto",
+        progress_callback=lambda d, tot, fn: etl_events.append((d, tot, fn)),
+    )
+    assert etl_events[0][0] == 0 and etl_events[0][1] == 12
+    assert etl_events[-1][0] == 12 and etl_events[-1][1] == 12
+
+    _, windows = load_windows_from_parquet_cache(cache_dir)
+    pre_seq: List[Tuple[int, int]] = []
+    panels = precompute_window_feature_panels(
+        windows,
+        max_workers=1,
+        progress_callback=lambda d, tot: pre_seq.append((d, tot)),
+    )
+    assert pre_seq[0] == (0, 12)
+    assert pre_seq[-1] == (12, 12)
+    assert [d for d, _ in pre_seq] == list(range(13))
+
+    pre_par: List[Tuple[int, int]] = []
+    panels_par = precompute_window_feature_panels(
+        windows,
+        max_workers=2,
+        warmup_windows=2,
+        progress_callback=lambda d, tot: pre_par.append((d, tot)),
+    )
+    assert len(panels_par) == 12
+    assert pre_par[-1] == (12, 12)
+
+    cfgs = [
+        compose_configuration("M09_088_094", ["R07_TwapLead"], ["C01_Flat1"]),
+        compose_configuration("M10_Z16", ["R07_TwapLead"], ["C01_Flat1"]),
+    ]
+    replay_done: List[str] = []
+    reps = run_configurations_parallel(
+        cfgs,
+        windows,
+        precomputed_panels=panels,
+        max_workers=1,
+        progress_callback=lambda cid, _rep: replay_done.append(cid),
+    )
+    assert len(replay_done) == 2
+
+    mc_events: List[Tuple[int, int]] = []
+    run_monte_carlo_stress(
+        cfgs[0].config_id,
+        reps[cfgs[0].config_id].trades,
+        n_simulations=300,
+        chunk_size=100,
+        backend="cpu",
+        progress_callback=lambda d, tot: mc_events.append((d, tot)),
+    )
+    assert mc_events == [(100, 300), (200, 300), (300, 300)]
+
+
+def test_weekend_incremental_restores_across_midnight_rollover_and_forces_baselines(tmp_path: Path):
+    cache_dir = tmp_path / "readonly_cache"
+    tars_dir = tmp_path / "raw_tars"
+    tars_dir.mkdir()
+    base_ws = 1797300000
+    tars = [_write_synthetic_window_tar(tars_dir, base_ws + i * 300, spot_shift=65.0, winner="Up") for i in range(12)]
+    etl = run_streaming_etl(output_dir=cache_dir, local_tar_paths=tars, batch_size=20, sample_interval_ms=1000, output_format="auto")
+
+    mock_s3 = _MockS3()
+    for tp in tars:
+        mock_s3.put_object("test-bucket", f"raw/20261216/{tp.name}", tp.read_bytes())
+
+    # Prior run uploaded Stage A checkpoints under yesterday's date `kaggle_run_weekly_20261216`
+    seed = ExperimentLedger(
+        tmp_path / "seed_prev",
+        run_id="kaggle_run_weekly_20261216",
+        dataset_manifest_sha256=etl.dataset_manifest_sha256,
+        git_commit_sha="prev_day_sha",
+    )
+    for idx, mcfg in enumerate(generate_stage_a_candidates()["models_solo"]):
+        eid = seed.register_experiment(mcfg, stage="A_MODEL")
+        seed.mark_running(eid)
+        sc = 15.0 if mcfg.model.model_id == "M10_Z16" else (10.0 - idx * 0.1)
+        seed.record_completion(eid, dev_metrics={"score": sc, "net_pnl": 4.0, "val_pnl": 1.5, "max_dd": 0.5, "trades": 20, "wr": 90.0}, force_flush=True)
+    seed.sync_to_s3(mock_s3, "test-bucket", prefix="research/checkpoints")
+    seed.close()
+
+    # Rollover past UTC midnight (`export_run_id = kaggle_run_weekly_20261217`) while keeping `checkpoint_run_id = unified_w2_test`
+    work_dir = tmp_path / "work"
+    cfg = UnifiedPipelineConfig(
+        mode="weekend_incremental",
+        checkpoint_run_id="unified_w2_test",
+        export_run_id="kaggle_run_weekly_20261217",
+        cache_dir=cache_dir,
+        working_dir=work_dir,
+        git_commit_sha="new_day_sha",
+        max_workers=1,
+        warmup_windows=3,
+        top_k_models=1,
+        seeds_per_anchor=1,
+        beam_width=2,
+        max_rule_depth=4,
+        expansion_steps=1,
+        b1_rule_limit=4,
+        b1_pair_limit=2,
+        b3_max_generations=1,
+        b3_mutations=1,
+        n_mc_simulations=100,
+    )
+    res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
+
+    # 1. Restored all 31 A_MODEL checkpoints automatically from `kaggle_run_weekly_20261216` across UTC rollover
+    assert res.restored_cached_count >= 31
+    assert any(k == "research/checkpoints/kaggle_run_weekly_20261216/experiment_ledger.db" for k in mock_s3.get_keys)
+    # 2. Ongoing checkpoints in weekend_incremental sync under `checkpoint_run_id` (`unified_w2_test`)
+    assert "research/checkpoints/unified_w2_test/experiment_ledger.db" in mock_s3.objects
+    assert "research/runs/kaggle_run_weekly_20261217/FINAL_RECOMMENDATION.md" in mock_s3.objects
+    # 3. Forced head-to-head contenders (M08__R46, M09__R22+R46, M09__R07+R46) appear in surviving signal sets
+    sig_ids = {mid for mid, _, _ in res.signal_sets}
+    assert "M08_087_095" in sig_ids
+    assert "M09_088_094" in sig_ids
+    assert "M31_M09_M10_Confluence" not in sig_ids
+
+
+def test_progress_monitor_writes_live_log_and_handles_flush_error(tmp_path: Path, monkeypatch):
+    import sys
+
+    log_path = tmp_path / "live_progress.log"
+
+    class _FlakyStdout:
+        def __init__(self):
+            self.writes: List[str] = []
+
+        def write(self, s: str) -> int:
+            self.writes.append(s)
+            return len(s)
+
+        def flush(self) -> None:
+            raise TimeoutError("IOStream.flush timed out")
+
+    flaky = _FlakyStdout()
+    monkeypatch.setattr(sys, "stdout", flaky)
+
+    tr = PipelineProgressTracker(interval_sec=0.04, console_interval_sec=0.35, log_file=log_path)
+    tr.set_stage("[4/6] Stage A/B Discovery", total=10, unit="configs", substep="B2_BEAM")
+    tr.start()
+    try:
+        time.sleep(0.20)
+    finally:
+        tr.stop()
+
+    assert log_path.exists()
+    log_lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # File log received 40ms cadence beats while throttled stdout received fewer lines and survived flush TimeoutError
+    assert len(log_lines) >= 3
+    assert 1 <= len(flaky.writes) < len(log_lines)

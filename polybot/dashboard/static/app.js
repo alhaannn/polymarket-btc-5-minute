@@ -1021,7 +1021,7 @@ function renderPerformanceTab() {
   if (ordersEl) ordersEl.textContent = metrics.total_trades;
   const isEdge = dashState && dashState.strategy_name === 'edge';
   const sMode = (dashState && (dashState.sizing_mode || (dashState.capital && dashState.capital.sizing_mode))) || 'fixed';
-  const isDyn = ['vault_10', 'smooth_10', 'vol_adapt'].includes(sMode);
+  const isDyn = ['vault_10', 'smooth_10', 'vol_adapt', 'regime_kelly'].includes(sMode);
   const curInitStake = (dashState && dashState.capital && dashState.capital.current_initial_budget !== undefined)
     ? dashState.capital.current_initial_budget
     : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : (isDyn ? 1.0 : 5.0));
@@ -1029,7 +1029,7 @@ function renderPerformanceTab() {
     if (isEdge) {
       const wagered = Number(metrics.total_staked_usd || 0).toFixed(2);
       const roi = Number(metrics.roi_pct || 0);
-      const modeTag = sMode === 'vault_10' ? 'C4 (10%)' : (sMode === 'smooth_10' ? 'C2 (10%)' : (sMode === 'vol_adapt' ? 'C5 (Vol)' : 'Flat'));
+      const modeTag = sMode === 'vault_10' ? 'C4 (10%)' : (sMode === 'smooth_10' ? 'C2 (10%)' : (sMode === 'vol_adapt' ? 'C5 (Vol)' : (sMode === 'regime_kelly' ? 'C11 (Kelly)' : 'Flat')));
       const stakeLabel = isDyn ? `$${Number(curInitStake).toFixed(2)} ${modeTag}` : `$${Number(curInitStake).toFixed(0)} Flat`;
       splitEl.textContent = `${stakeLabel} • Wagered $${wagered} (${roi >= 0 ? '+' : ''}${roi.toFixed(2)}% ROI)`;
     } else {
@@ -1302,15 +1302,25 @@ function renderEdgeTelemetry(state, telem) {
   const srcPill = document.getElementById('pill-edge-signal-src');
   if (srcPill && telem) {
     const parts = [];
-    parts.push(telem.prefer_binance_spot ? 'M13 BN LEAD' : 'M09 CHAINLINK');
+    if (telem.prefer_binance_spot) {
+      parts.push('M13 BN LEAD');
+    } else if (String(variantTag).startsWith('M08') || (Number(telem.price_min) <= 0.875 && Number(telem.price_max) >= 0.945)) {
+      parts.push('M08 CHAINLINK');
+    } else {
+      parts.push('M09 CHAINLINK');
+    }
     if (telem.require_twap_lead) parts.push('R7 TWAP');
+    if (telem.max_vwap_z) parts.push('R22 VWAP');
     if (telem.trailing_prob_stop) parts.push('R46 STOP');
     srcPill.style.display = '';
     srcPill.textContent = parts.join(' + ');
   }
   const feePill = document.getElementById('pill-edge-fee-mode');
   if (feePill && telem) {
-    feePill.textContent = telem.use_5m_crypto_fee ? 'EXACT 5M FEE (0.07·p·(1-p))' : 'TAKER FEE 0.1%';
+    const feeCoeff = (telem.crypto_fee_coeff !== undefined && telem.crypto_fee_coeff !== null)
+      ? Number(telem.crypto_fee_coeff).toFixed(2)
+      : '0.05';
+    feePill.textContent = telem.use_5m_crypto_fee ? `EXACT 5M FEE (${feeCoeff}·p·(1-p))` : 'TAKER FEE 0.1%';
   }
 
   const fmtUsd = v => (v !== null && v !== undefined) ? `$${Number(v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '$--';

@@ -5,14 +5,16 @@ position reconciliation on startup (fail-closed), partial fill tracking, and on-
 """
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_DOWN
 import inspect
 import json
 import logging
+import math
 import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from polybot.config import LiveConfig, PolybotConfig
 from polybot.execution.base import ExecutionEngine, Fill, Order, Position
@@ -155,12 +157,114 @@ class LiveExecutionEngine(ExecutionEngine):
         self.settled_positions: List[Position] = []
         self.all_fills: List[Fill] = []
         self.on_order_rejected: Optional[Callable[[Order, str], None]] = None
+        self.side_books: Dict[str, Any] = {}
+        self._tick_size_cache: Dict[str, str] = {}
 
         self._cached_balance: float = 0.0
         self._last_balance_ts: float = 0.0
 
         # Reconcile on startup
         self.reconcile_on_startup()
+
+    def set_side_books(self, side_books: Dict[str, Any]) -> None:
+        """Attach live CLOB WebSocket side books for zero-latency pre-submit checks."""
+        self.side_books = side_books if side_books is not None else {}
+
+    def _resolve_tick_size(self, order: Order) -> str:
+        """Resolve token tick size ('0.01' or '0.001') with safe caching."""
+        explicit = getattr(order, "tick_size", None)
+        if explicit in ("0.1", "0.01", "0.001", "0.0001"):
+            return str(explicit)
+        tok = order.token_id or ""
+        if tok in self._tick_size_cache:
+            return self._tick_size_cache[tok]
+        if tok and self.clob_client and hasattr(self.clob_client, "get_tick_size"):
+            try:
+                ts_val = str(self.clob_client.get_tick_size(tok)).strip()
+                if ts_val in ("0.1", "0.01", "0.001", "0.0001"):
+                    self._tick_size_cache[tok] = ts_val
+                    return ts_val
+            except Exception:
+                pass
+        return "0.01"
+
+    @staticmethod
+    def _quantize_clob_amounts(
+        side_str: str,
+        price: float,
+        usd_amount: float,
+        shares: float,
+        is_taker: bool,
+        tick_size: str = "0.01",
+    ) -> Tuple[float, float, float, float, float]:
+        """
+        Quantize CLOB amounts with Decimal ROUND_DOWN so Polymarket precision rules hold:
+        - BUY: makerAmount (USDC) <= 2 decimals (>= $1.00 floor), takerAmount (shares) <= 4 decimals.
+          For taker FAK/FOK buys, align price to 0.01 tick so shares * price avoids precision mismatches.
+        - SELL: makerAmount (shares) <= 2 decimals, takerAmount (proceeds) <= 4 decimals.
+        Returns (q_price, q_usd_amount, q_shares, maker_amount, taker_amount).
+        """
+        tick_dec = Decimal("0.01") if (is_taker and side_str == "BUY") else Decimal(tick_size if tick_size in ("0.1", "0.01", "0.001", "0.0001") else "0.01")
+        min_px = tick_dec
+        max_px = Decimal("1") - tick_dec
+        raw_px = Decimal(str(max(0.0001, min(0.9999, float(price or 0.5)))))
+        price_dec = raw_px.quantize(tick_dec, rounding=ROUND_DOWN)
+        if price_dec < min_px:
+            price_dec = min_px
+        elif price_dec > max_px:
+            price_dec = max_px
+
+        if side_str == "BUY":
+            usd_dec = Decimal(str(max(0.0, float(usd_amount or 0.0)))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            if usd_dec < Decimal("1.00"):
+                usd_dec = Decimal("1.00")
+            shares_dec = (usd_dec / price_dec).quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
+            # Ensure positive shares while keeping maker <= 2 dec and taker <= 4 dec
+            maker_amt = float(usd_dec)
+            taker_amt = float(shares_dec)
+            return float(price_dec), float(usd_dec), float(shares_dec), maker_amt, taker_amt
+
+        shares_dec = Decimal(str(max(0.0, float(shares or 0.0)))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        proceeds_dec = (shares_dec * price_dec).quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
+        return float(price_dec), float(proceeds_dec), float(shares_dec), float(shares_dec), float(proceeds_dec)
+
+    def _get_live_best_quote(self, order: Order, quote_kind: str = "ask") -> Optional[float]:
+        """Fetch latest live best ask or bid from local WS side_books or REST fallback."""
+        book = None
+        if self.side_books:
+            book = self.side_books.get(order.side)
+            if book is None:
+                for k, b in self.side_books.items():
+                    if k.lower() == (order.side or "").lower():
+                        book = b
+                        break
+        if book is not None:
+            try:
+                val = book.best_ask() if quote_kind == "ask" else book.best_bid()
+                if val is not None and float(val) > 0:
+                    return float(val)
+            except Exception:
+                pass
+
+        if order.token_id and self.clob_client and hasattr(self.clob_client, "get_order_book"):
+            try:
+                ob = self.clob_client.get_order_book(order.token_id)
+                levels = getattr(ob, "asks" if quote_kind == "ask" else "bids", None)
+                if levels is None and isinstance(ob, dict):
+                    levels = ob.get("asks" if quote_kind == "ask" else "bids")
+                prices: List[float] = []
+                for lvl in levels or []:
+                    px = getattr(lvl, "price", None) if not isinstance(lvl, dict) else lvl.get("price")
+                    sz = getattr(lvl, "size", None) if not isinstance(lvl, dict) else lvl.get("size")
+                    if px is not None and (sz is None or float(sz) > 0):
+                        p = float(px)
+                        if p > 0:
+                            prices.append(p)
+                if prices:
+                    return min(prices) if quote_kind == "ask" else max(prices)
+            except Exception as e:
+                log.debug("REST order book refresh warning for %s: %s", order.token_id, e)
+        return None
 
     def get_wallet_balance(self, force_refresh: bool = False) -> float:
         """Queries Polymarket CLOB for current available collateral balance in USD.
@@ -297,32 +401,100 @@ class LiveExecutionEngine(ExecutionEngine):
 
         import math
         side_str = BUY if order.action == "BUY" else SELL
+        is_taker = getattr(order, "order_type", "taker") == "taker"
+        tick_size = self._resolve_tick_size(order)
 
+        # Pre-submit fresh-book adverse-selection & floor check for BUY orders
         if side_str == BUY:
-            # Polymarket CLOB enforces a strict minimum floor of $1.00 USD on marketable BUY orders.
-            if order.usd_amount < 1.00:
-                order.usd_amount = 1.00
-            order.usd_amount = round(order.usd_amount, 2)
-            if order.price > 0:
-                order.shares = round(order.usd_amount / order.price, 4)
-        else:
-            order.shares = round(order.shares, 2)
-            if order.price > 0 and order.usd_amount <= 0:
-                order.usd_amount = round(order.shares * order.price, 4)
+            live_ask = self._get_live_best_quote(order, "ask")
+            if live_ask is not None and live_ask > 0:
+                strat_cfg = self.config.strategy
+                price_min = float(getattr(strat_cfg, "price_min", 0.0) or 0.0)
+                price_max = float(getattr(strat_cfg, "price_max", 1.0) or 1.0)
+                drop_limit = float(getattr(strat_cfg, "reject_adverse_price_drop", 0.0) or 0.0)
+                max_slip = float(getattr(strat_cfg, "max_slippage", 0.0) or 0.0)
+                ref_px = (
+                    float(order.trigger_prob)
+                    if float(getattr(order, "trigger_prob", 0.0) or 0.0) > 0
+                    else float(order.price)
+                )
+                skip_reason: Optional[str] = None
+                if getattr(strat_cfg, "strategy_name", "") == "edge" and price_min > 0 and live_ask < price_min - 1e-6:
+                    skip_reason = (
+                        f"SKIP_ADVERSE_PRE_SUBMIT: live ask {live_ask:.3f} < price_min {price_min:.3f} "
+                        f"(signal {ref_px:.3f})"
+                    )
+                elif drop_limit > 0 and ref_px > 0 and (ref_px - live_ask) > drop_limit + 1e-6:
+                    skip_reason = (
+                        f"SKIP_ADVERSE_PRE_SUBMIT: live ask {live_ask:.3f} dropped "
+                        f">{drop_limit:.3f} below signal {ref_px:.3f}"
+                    )
+                elif getattr(strat_cfg, "strategy_name", "") == "edge" and price_max < 1.0 and live_ask > price_max + 1e-6:
+                    skip_reason = (
+                        f"SKIP_ADVERSE_PRE_SUBMIT: live ask {live_ask:.3f} > price_max {price_max:.3f}"
+                    )
+                elif max_slip > 0 and ref_px > 0 and ((live_ask - ref_px) / ref_px) > max_slip + 1e-6:
+                    skip_reason = (
+                        f"SKIP_ADVERSE_PRE_SUBMIT: slippage {((live_ask - ref_px) / ref_px) * 100:.2f}% "
+                        f"> max {max_slip * 100:.2f}% (signal {ref_px:.3f} -> ask {live_ask:.3f})"
+                    )
+                if skip_reason is not None:
+                    order.status = "REJECTED"
+                    order.reject_reason = skip_reason
+                    log.warning("[%s] %s %s", "SKIP_ADVERSE_PRE_SUBMIT", order.slug, skip_reason)
+                    if self.on_order_rejected:
+                        self.on_order_rejected(order, skip_reason)
+                    return order
 
-        # Pre-execution wallet balance check (applies to collateral spend on BUY only)
+        # For SELL / EARLY_EXIT orders, align requested shares with exact recorded filled shares
+        if side_str == SELL:
+            open_pos = self.open_positions.get(order.slug)
+            if open_pos and open_pos.shares > 0:
+                if order.signal_type == "EARLY_EXIT" or order.shares <= 0 or order.shares > open_pos.shares + 1e-4:
+                    order.shares = open_pos.shares
+
+        # Pre-execution wallet balance & 1% allowance buffer check (BUY only)
         if side_str == BUY:
             try:
                 avail_bal = self.get_wallet_balance()
-                if avail_bal > 0 and avail_bal < order.usd_amount:
-                    order.status = "REJECTED"
-                    msg = f"Insufficient wallet balance: Available ${avail_bal:.2f} < Required ${order.usd_amount:.2f}"
-                    log.error("[INSUFFICIENT_FUNDS] %s", msg)
-                    if self.on_order_rejected:
-                        self.on_order_rejected(order, msg)
-                    return order
+                if avail_bal > 0:
+                    usable_bal = math.floor(avail_bal * 0.99 * 100.0) / 100.0
+                    if usable_bal < 1.00:
+                        order.status = "REJECTED"
+                        msg = (
+                            f"Insufficient wallet balance after 1% buffer: Available ${avail_bal:.2f} "
+                            f"(usable ${usable_bal:.2f}) < Min $1.00"
+                        )
+                        order.reject_reason = msg
+                        log.error("[INSUFFICIENT_FUNDS] %s", msg)
+                        if self.on_order_rejected:
+                            self.on_order_rejected(order, msg)
+                        return order
+                    if order.usd_amount > usable_bal:
+                        log.info(
+                            "[BALANCE_BUFFER_CLAMP] Adjusting BUY usd_amount $%.2f -> $%.2f (wallet=$%.2f)",
+                            order.usd_amount, usable_bal, avail_bal,
+                        )
+                        order.usd_amount = usable_bal
             except Exception as e:
                 log.warning("Pre-order balance check warning: %s", e)
+
+        # Quantize price / maker_amount / taker_amount with Decimal ROUND_DOWN
+        q_price, q_usd, q_shares, maker_amt, taker_amt = self._quantize_clob_amounts(
+            side_str=side_str,
+            price=order.price,
+            usd_amount=order.usd_amount,
+            shares=order.shares,
+            is_taker=is_taker,
+            tick_size=tick_size,
+        )
+        order.price = q_price
+        order.usd_amount = q_usd
+        order.shares = q_shares
+        log.debug(
+            "[LIVE_PRE_SUBMIT_PAYLOAD] side=%s price=%.4f maker_amount=%.4f taker_amount=%.4f usd_amount=%.2f shares=%.4f tick=%s",
+            side_str, q_price, maker_amt, taker_amt, order.usd_amount, order.shares, tick_size,
+        )
 
         try:
             try:
@@ -335,43 +507,143 @@ class LiveExecutionEngine(ExecutionEngine):
                     MarketOrderArgs = None
 
             resp = None
-            is_taker = getattr(order, "order_type", "taker") == "taker"
 
-            # 1. Preferred path: use native MarketOrderArgs with FAK for taker snipe orders.
-            # In Polymarket CLOB, market BUY orders require makerAmount to have at most 2 decimals (exact cents in USDC),
-            # and takerAmount up to 4 decimals (shares). MarketOrderArgs accepts dollar cash budget for BUY
-            # and correctly formats maker/taker token decimals to satisfy exchange precision validators.
+            # 1. Preferred path: use native MarketOrderArgs with FAK for taker orders.
             if is_taker and MarketOrderArgs is not None and hasattr(self.clob_client, "create_and_post_market_order"):
-                market_amount = round(order.usd_amount, 2) if side_str == BUY else round(order.shares, 2)
-                if side_str == BUY and market_amount < 1.00:
-                    market_amount = 1.00
                 asset_kwargs = _asset_order_kwargs(MarketOrderArgs, order.token_id)
-                market_args = MarketOrderArgs(
-                    **asset_kwargs,
-                    amount=market_amount,
-                    side=side_str,
-                    price=round(order.price, 3),
-                    order_type=OrderType.FAK,
-                )
-                log.info(
-                    "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s asset_mode=%s token=%s price=%.3f amount=%.2f (%s)",
-                    side_str, next(iter(asset_kwargs)), order.token_id, order.price, market_amount, "USD" if side_str == BUY else "shares"
-                )
-                resp = self.clob_client.create_and_post_market_order(market_args, order_type=OrderType.FAK)
+                mkt_post_kwargs: Dict[str, Any] = {"order_type": OrderType.FAK}
+                try:
+                    if "options" in inspect.signature(self.clob_client.create_and_post_market_order).parameters:
+                        from py_clob_client_v2.clob_types import PartialCreateOrderOptions
+                        mkt_post_kwargs["options"] = PartialCreateOrderOptions(tick_size="0.01")
+                except Exception:
+                    pass
+
+                if side_str == BUY:
+                    market_args = MarketOrderArgs(
+                        **asset_kwargs,
+                        amount=maker_amt,
+                        side=side_str,
+                        price=q_price,
+                        order_type=OrderType.FAK,
+                    )
+                    log.info(
+                        "[LIVE_MARKET_ORDER_POSTING] Submitting FAK market order: side=%s asset_mode=%s token=%s price=%.2f amount=%.2f (USD)",
+                        side_str, next(iter(asset_kwargs)), order.token_id, q_price, maker_amt,
+                    )
+                    resp = self.clob_client.create_and_post_market_order(market_args, **mkt_post_kwargs)
+                else:
+                    # 2-step aggressive FAK SELL ladder (Initial -> bid-$0.02 -> bid-$0.05) for EARLY_EXIT
+                    panic_floor = max(0.01, float(os.getenv("EARLY_EXIT_PANIC_FLOOR_USD", "0.01")))
+                    step_offsets = (0.00, 0.02, 0.05)
+                    rem_shares = q_shares
+                    cum_shares = 0.0
+                    cum_proceeds = 0.0
+                    last_order_id: Optional[str] = None
+                    last_err: Optional[Exception] = None
+                    t_ladder_start = time.time()
+
+                    for step_idx, offset in enumerate(step_offsets):
+                        if rem_shares < 0.01:
+                            break
+                        if step_idx == 0:
+                            step_px = q_price
+                        else:
+                            refreshed_bid = self._get_live_best_quote(order, "bid")
+                            base_bid = refreshed_bid if refreshed_bid is not None else q_price
+                            raw_step = Decimal(str(base_bid)) - Decimal(str(offset))
+                            step_px = max(
+                                panic_floor,
+                                float(raw_step.quantize(Decimal("0.01"), rounding=ROUND_DOWN)),
+                            )
+                            step_px = min(0.99, step_px)
+
+                        step_shares = float(Decimal(str(rem_shares)).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
+                        if step_shares < 0.01:
+                            break
+
+                        market_args = MarketOrderArgs(
+                            **asset_kwargs,
+                            amount=step_shares,
+                            side=side_str,
+                            price=step_px,
+                            order_type=OrderType.FAK,
+                        )
+                        log.info(
+                            "[EARLY_EXIT_LADDER] attempt=%d/%d side=%s token=%s target_price=%.2f rem_shares=%.2f",
+                            step_idx, len(step_offsets) - 1, side_str, order.token_id, step_px, step_shares,
+                        )
+                        try:
+                            step_resp = self.clob_client.create_and_post_market_order(market_args, **mkt_post_kwargs)
+                            log.info("[LIVE_ORDER_RESPONSE] %s", step_resp)
+                        except Exception as exc:
+                            err_low = str(exc).lower()
+                            is_fak_miss = ("no orders found to match" in err_low) or ("fak" in err_low)
+                            lat_ms = (time.time() - t_ladder_start) * 1000.0
+                            log.warning(
+                                "[EARLY_EXIT_LADDER] attempt=%d miss/error target_price=%.2f rem_shares=%.2f latency_ms=%.1f err=%s",
+                                step_idx, step_px, step_shares, lat_ms, exc,
+                            )
+                            last_err = exc
+                            if is_fak_miss and step_idx < len(step_offsets) - 1:
+                                continue
+                            if cum_shares > 0:
+                                break
+                            raise
+
+                        step_oid = step_resp.get("orderID") or step_resp.get("order_id") if isinstance(step_resp, dict) else None
+                        step_err = (step_resp.get("errorMsg") or step_resp.get("error")) if isinstance(step_resp, dict) else None
+                        if not step_oid and step_err:
+                            err_low = str(step_err).lower()
+                            is_fak_miss = ("no orders found to match" in err_low) or ("fak" in err_low)
+                            last_err = RuntimeError(f"CLOB order rejected: {step_err}")
+                            if is_fak_miss and step_idx < len(step_offsets) - 1:
+                                continue
+                            if cum_shares > 0:
+                                break
+                            raise last_err
+
+                        if step_oid:
+                            last_order_id = step_oid
+                        t_amt = float(step_resp.get("takingAmount") or step_resp.get("taking_amount") or 0.0) if isinstance(step_resp, dict) else 0.0
+                        m_amt = float(step_resp.get("makingAmount") or step_resp.get("making_amount") or 0.0) if isinstance(step_resp, dict) else 0.0
+                        filled_sh = m_amt if m_amt > 0 else step_shares
+                        filled_usd = t_amt if t_amt > 0 else round(filled_sh * step_px, 4)
+
+                        cum_shares += filled_sh
+                        cum_proceeds += filled_usd
+                        rem_shares = max(0.0, float(Decimal(str(max(0.0, rem_shares - filled_sh))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)))
+                        lat_ms = (time.time() - t_ladder_start) * 1000.0
+                        log.info(
+                            "[EARLY_EXIT_LADDER] attempt=%d FILLED target_price=%.2f filled_shares=%.4f proceeds=$%.4f rem_shares=%.2f latency_ms=%.1f",
+                            step_idx, step_px, filled_sh, filled_usd, rem_shares, lat_ms,
+                        )
+                        if rem_shares < 0.01:
+                            break
+
+                    if cum_shares <= 0:
+                        raise last_err or RuntimeError("CLOB order rejected: EARLY_EXIT FAK sell unfilled across all ladder attempts")
+
+                    resp = {
+                        "orderID": last_order_id or f"live-{int(time.time() * 1000)}",
+                        "makingAmount": str(round(cum_shares, 6)),
+                        "takingAmount": str(round(cum_proceeds, 6)),
+                        "status": "matched",
+                    }
 
             # 2. Limit order path (GTC maker or fallback when client lacks create_and_post_market_order)
             if resp is None:
                 clob_size = round(order.shares, 2) + 1e-6
                 limit_asset_kwargs = _asset_order_kwargs(OrderArgs, order.token_id)
                 order_args = OrderArgs(
-                    price=round(order.price, 3),
+                    price=q_price,
                     size=clob_size,
                     side=side_str,
                     **limit_asset_kwargs,
                 )
                 log.info(
                     "[LIVE_LIMIT_ORDER_POSTING] Submitting order: side=%s asset_mode=%s token=%s price=%.3f size=%.2f ($%.2f)",
-                    side_str, next(iter(limit_asset_kwargs)), order.token_id, order.price, order.shares, order.usd_amount
+                    side_str, next(iter(limit_asset_kwargs)), order.token_id, q_price, order.shares, order.usd_amount
                 )
                 clob_order_type = OrderType.GTC
                 try:
@@ -382,13 +654,14 @@ class LiveExecutionEngine(ExecutionEngine):
                     except TypeError:
                         resp = self.clob_client.create_and_post_order(
                             token_id=order.token_id,
-                            price=round(order.price, 3),
+                            price=q_price,
                             side=side_str,
                             size=order.shares,
                             order_type=order.order_type,
                         )
 
-            log.info("[LIVE_ORDER_RESPONSE] %s", resp)
+            if not (is_taker and side_str == SELL and MarketOrderArgs is not None and hasattr(self.clob_client, "create_and_post_market_order")):
+                log.info("[LIVE_ORDER_RESPONSE] %s", resp)
 
             order_id = resp.get("orderID") or resp.get("order_id") if isinstance(resp, dict) else None
             if not order_id and isinstance(resp, dict):
@@ -399,7 +672,7 @@ class LiveExecutionEngine(ExecutionEngine):
             order.order_id = order_id or f"live-{int(time.time() * 1000)}"
             order.status = "FILLED"
 
-            # Parse exact filled taking/making amounts if provided
+            # Recompute exact fill shares, USD proceeds/cost, and actual execution price before fee calculation
             if isinstance(resp, dict):
                 taking_amt = float(resp.get("takingAmount") or resp.get("taking_amount") or 0.0)
                 making_amt = float(resp.get("makingAmount") or resp.get("making_amount") or 0.0)
@@ -408,11 +681,15 @@ class LiveExecutionEngine(ExecutionEngine):
                         order.shares = taking_amt
                     if making_amt > 0:
                         order.usd_amount = making_amt
+                    if taking_amt > 0 and making_amt > 0:
+                        order.price = round(making_amt / taking_amt, 6)
                 elif side_str == SELL:
                     if making_amt > 0:
                         order.shares = making_amt
                     if taking_amt > 0:
                         order.usd_amount = taking_amt
+                    if making_amt > 0 and taking_amt > 0:
+                        order.price = round(taking_amt / making_amt, 6)
 
             fee_usd = calculate_fee(
                 order.price,

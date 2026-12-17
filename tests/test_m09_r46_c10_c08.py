@@ -161,8 +161,9 @@ def test_m09_band_and_r46_trailing_prob_stop_triggers_and_closes_in_paper(tmp_pa
 
 
 def test_c10_daily_risk_cap_and_c08_equity_ema_overlays(tmp_path: Path):
+    import time
     # C10: $20 starting equity -> daily loss budget = max($2.00, 0.12 * $20) = $2.40
-    day1_ts = datetime.datetime(2026, 12, 15, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp()
+    day1_ts = time.time()
     mgr10 = CapitalManager(
         db_path=tmp_path / "c10.db",
         starting_equity_usd=20.0,

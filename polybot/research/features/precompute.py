@@ -17,14 +17,43 @@ import math
 import multiprocessing
 import os
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from polybot.research.features.pipeline import CausalFeaturePipeline, FeatureSnapshot
 from polybot.research.features.replay_stream import _extract_l2_pairs
 from polybot.research.features.session import SessionContext
-from polybot.research.ingestion.archive_reader import ParsedWindowStream, WindowManifestRecord
+from polybot.research.ingestion.archive_reader import L2_BOOK_COLUMNS, ParsedWindowStream, WindowManifestRecord
+
+_PACKED_L2_COLS: Tuple[str, ...] = L2_BOOK_COLUMNS + (
+    "up_last_trade_price",
+    "down_last_trade_price",
+)
+
+
+def _pack_window_l2_float32(cols: Dict[str, np.ndarray], n_rows: int) -> Optional[np.ndarray]:
+    """Pack Top-5 Up/Down L2 book levels + LTP into a single `(n_rows, 42)` float32 array."""
+    if n_rows <= 0 or "up_bid_p0" not in cols:
+        return None
+    out = np.empty((n_rows, len(_PACKED_L2_COLS)), dtype=np.float32)
+    for idx, col_name in enumerate(_PACKED_L2_COLS):
+        arr = cols.get(col_name)
+        if arr is None:
+            out[:, idx] = np.nan if ("_p" in col_name or "price" in col_name) else 0.0
+        else:
+            out[:, idx] = np.asarray(arr, dtype=np.float32)
+    return out
+
+
+def _packed_pairs_slice(row: np.ndarray, p_off: int, s_off: int) -> List[Tuple[float, float]]:
+    pairs: List[Tuple[float, float]] = []
+    for k in range(5):
+        p = float(row[p_off + k])
+        s = float(row[s_off + k])
+        if math.isfinite(p) and p > 0.0 and math.isfinite(s) and s > 0.0:
+            pairs.append((p, s))
+    return pairs
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,12 +65,44 @@ class PrecomputedWindowPanel:
     avg_spread: float
     last_vol_15s: float
     default_stake_for_depth_usd: float = 2.0
+    l2_packed: Optional[np.ndarray] = None
     up_bids: Tuple[Tuple[Tuple[float, float], ...], ...] = ()
     up_asks: Tuple[Tuple[Tuple[float, float], ...], ...] = ()
     down_bids: Tuple[Tuple[Tuple[float, float], ...], ...] = ()
     down_asks: Tuple[Tuple[Tuple[float, float], ...], ...] = ()
     up_ltp: Tuple[float, ...] = ()
     down_ltp: Tuple[float, ...] = ()
+
+    @property
+    def has_ladders(self) -> bool:
+        return self.l2_packed is not None or bool(self.up_bids)
+
+    def row_l2_ladders(
+        self, row_idx: int
+    ) -> Tuple[
+        Tuple[Tuple[float, float], ...],
+        Tuple[Tuple[float, float], ...],
+        Tuple[Tuple[float, float], ...],
+        Tuple[Tuple[float, float], ...],
+        float,
+        float,
+    ]:
+        """Decode sorted `(up_bids, up_asks, down_bids, down_asks, up_ltp, down_ltp)` for tick `row_idx`."""
+        if self.l2_packed is not None:
+            row = self.l2_packed[row_idx]
+            up_b = _dedup_sort_pairs(_packed_pairs_slice(row, 0, 5), True)
+            up_a = _dedup_sort_pairs(_packed_pairs_slice(row, 10, 15), False)
+            dn_b = _dedup_sort_pairs(_packed_pairs_slice(row, 20, 25), True)
+            dn_a = _dedup_sort_pairs(_packed_pairs_slice(row, 30, 35), False)
+            return up_b, up_a, dn_b, dn_a, float(row[40]), float(row[41])
+        return (
+            self.up_bids[row_idx],
+            self.up_asks[row_idx],
+            self.down_bids[row_idx],
+            self.down_asks[row_idx],
+            self.up_ltp[row_idx],
+            self.down_ltp[row_idx],
+        )
 
 
 def _dedup_sort_pairs(
@@ -76,6 +137,8 @@ def _compute_panels_chunk(
     eligible_windows: Sequence[ParsedWindowStream],
     stake_depth: float,
     skip_first_n: int = 0,
+    progress_cb: Optional[Callable[[int], None]] = None,
+    progress_queue: Optional[Any] = None,
 ) -> Tuple[PrecomputedWindowPanel, ...]:
     """Compute causal feature panels across `eligible_windows`, keeping panels after `skip_first_n` warmup windows."""
     session = SessionContext()
@@ -89,12 +152,6 @@ def _compute_panels_chunk(
 
         pipeline.on_window_start(m.window_start, m.strike_price_k, window_end=m.window_end)
         snaps: List[FeatureSnapshot] = []
-        up_bids_rows: List[Tuple[Tuple[float, float], ...]] = []
-        up_asks_rows: List[Tuple[Tuple[float, float], ...]] = []
-        dn_bids_rows: List[Tuple[Tuple[float, float], ...]] = []
-        dn_asks_rows: List[Tuple[Tuple[float, float], ...]] = []
-        up_ltp_rows: List[float] = []
-        dn_ltp_rows: List[float] = []
         spreads: List[float] = []
         last_vol_15s = 0.0
 
@@ -132,12 +189,6 @@ def _compute_panels_chunk(
             )
             if emit_panel:
                 snaps.append(snap)
-                up_bids_rows.append(up_b)
-                up_asks_rows.append(up_a)
-                dn_bids_rows.append(dn_b)
-                dn_asks_rows.append(dn_a)
-                up_ltp_rows.append(up_ltp_val)
-                dn_ltp_rows.append(dn_ltp_val)
                 sp = snap.up_book.get("spread", math.nan)
                 if math.isfinite(sp) and sp > 0:
                     spreads.append(sp)
@@ -153,36 +204,40 @@ def _compute_panels_chunk(
                     avg_spread=avg_sp,
                     last_vol_15s=last_vol_15s,
                     default_stake_for_depth_usd=stake_depth,
-                    up_bids=tuple(up_bids_rows),
-                    up_asks=tuple(up_asks_rows),
-                    down_bids=tuple(dn_bids_rows),
-                    down_asks=tuple(dn_asks_rows),
-                    up_ltp=tuple(up_ltp_rows),
-                    down_ltp=tuple(dn_ltp_rows),
+                    l2_packed=_pack_window_l2_float32(cols, n_rows),
                 )
             )
+            if progress_cb is not None:
+                progress_cb(1)
+            if progress_queue is not None:
+                try:
+                    progress_queue.put(1)
+                except Exception:
+                    pass
 
     return tuple(panels)
 
 
 _FORK_ELIGIBLE_WINDOWS: Sequence[ParsedWindowStream] = ()
+_FORK_PROGRESS_QUEUE: Optional[Any] = None
 
 
 def _precompute_chunk_worker(
-    task: Tuple[Sequence[ParsedWindowStream], float, int],
-) -> Tuple[PrecomputedWindowPanel, ...]:
-    sub_windows, stake_depth, skip_n = task
-    return _compute_panels_chunk(sub_windows, stake_depth=stake_depth, skip_first_n=skip_n)
+    task: Tuple[int, Sequence[ParsedWindowStream], float, int],
+) -> Tuple[int, Tuple[PrecomputedWindowPanel, ...]]:
+    chunk_idx, sub_windows, stake_depth, skip_n = task
+    return chunk_idx, _compute_panels_chunk(sub_windows, stake_depth=stake_depth, skip_first_n=skip_n)
 
 
 def _precompute_fork_worker(
-    task: Tuple[int, int, float, int],
-) -> Tuple[PrecomputedWindowPanel, ...]:
-    warm_start, end_idx, stake_depth, skip_n = task
-    return _compute_panels_chunk(
+    task: Tuple[int, int, int, float, int],
+) -> Tuple[int, Tuple[PrecomputedWindowPanel, ...]]:
+    chunk_idx, warm_start, end_idx, stake_depth, skip_n = task
+    return chunk_idx, _compute_panels_chunk(
         _FORK_ELIGIBLE_WINDOWS[warm_start:end_idx],
         stake_depth=stake_depth,
         skip_first_n=skip_n,
+        progress_queue=_FORK_PROGRESS_QUEUE,
     )
 
 
@@ -191,6 +246,7 @@ def precompute_window_feature_panels(
     default_stake_usd: float = 2.0,
     max_workers: Optional[int] = 4,
     warmup_windows: int = 20,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[PrecomputedWindowPanel, ...]:
     """
     Compute causal `FeatureSnapshot` sequences across `windows` in chronological order.
@@ -211,15 +267,31 @@ def precompute_window_feature_panels(
     if not eligible:
         return ()
 
+    n = len(eligible)
+    if progress_callback is not None:
+        progress_callback(0, n)
+
     stake_depth = float(default_stake_usd)
     cpu_cap = max(1, os.cpu_count() or 1)
     workers = max(1, min(int(max_workers), cpu_cap)) if max_workers is not None else cpu_cap
     warmup = max(0, int(warmup_windows))
 
-    if workers <= 1 or len(eligible) <= max(warmup, workers * 2):
-        return _compute_panels_chunk(eligible, stake_depth=stake_depth, skip_first_n=0)
+    if workers <= 1 or n <= max(warmup, workers * 2):
+        seq_done = 0
 
-    n = len(eligible)
+        def _on_seq_win(inc: int) -> None:
+            nonlocal seq_done
+            seq_done += inc
+            if progress_callback is not None:
+                progress_callback(seq_done, n)
+
+        return _compute_panels_chunk(
+            eligible,
+            stake_depth=stake_depth,
+            skip_first_n=0,
+            progress_cb=_on_seq_win if progress_callback is not None else None,
+        )
+
     workers = min(workers, n)
     chunk_bounds: List[Tuple[int, int]] = []
     base = n // workers
@@ -231,33 +303,80 @@ def precompute_window_feature_panels(
             chunk_bounds.append((pos, pos + size))
             pos += size
 
-    tasks: List[Tuple[Sequence[ParsedWindowStream], float, int]] = []
-    for start_idx, end_idx in chunk_bounds:
-        warm_start = max(0, start_idx - warmup)
-        skip_n = start_idx - warm_start
-        tasks.append((eligible[warm_start:end_idx], stake_depth, skip_n))
-
-    all_panels: List[PrecomputedWindowPanel] = []
-    global _FORK_ELIGIBLE_WINDOWS
+    chunk_results: List[Optional[Tuple[PrecomputedWindowPanel, ...]]] = [None] * len(chunk_bounds)
+    global _FORK_ELIGIBLE_WINDOWS, _FORK_PROGRESS_QUEUE
     if "fork" in multiprocessing.get_all_start_methods():
-        fork_tasks = [
-            (max(0, start_idx - warmup), end_idx, stake_depth, start_idx - max(0, start_idx - warmup))
-            for start_idx, end_idx in chunk_bounds
-        ]
         mp_ctx = multiprocessing.get_context("fork")
+        progress_q = mp_ctx.SimpleQueue()
+        fork_tasks = [
+            (c_idx, max(0, start_idx - warmup), end_idx, stake_depth, start_idx - max(0, start_idx - warmup))
+            for c_idx, (start_idx, end_idx) in enumerate(chunk_bounds)
+        ]
         _FORK_ELIGIBLE_WINDOWS = eligible
+        _FORK_PROGRESS_QUEUE = progress_q
+        completed_wins = 0
         try:
             with concurrent.futures.ProcessPoolExecutor(max_workers=len(fork_tasks), mp_context=mp_ctx) as pool:
-                for chunk_panels in pool.map(_precompute_fork_worker, fork_tasks):
-                    all_panels.extend(chunk_panels)
+                pending = {pool.submit(_precompute_fork_worker, ft) for ft in fork_tasks}
+                while pending:
+                    done_futs, pending = concurrent.futures.wait(
+                        pending,
+                        timeout=0.25,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    drained = 0
+                    while not progress_q.empty():
+                        try:
+                            drained += int(progress_q.get())
+                        except Exception:
+                            break
+                    if drained > 0:
+                        completed_wins = min(n, completed_wins + drained)
+                        if progress_callback is not None:
+                            progress_callback(completed_wins, n)
+                    for fut in done_futs:
+                        c_idx, chunk_panels = fut.result()
+                        chunk_results[c_idx] = chunk_panels
+                while not progress_q.empty():
+                    try:
+                        completed_wins = min(n, completed_wins + int(progress_q.get()))
+                    except Exception:
+                        break
+                if progress_callback is not None and completed_wins < n:
+                    progress_callback(n, n)
         finally:
             _FORK_ELIGIBLE_WINDOWS = ()
+            _FORK_PROGRESS_QUEUE = None
+            try:
+                progress_q.close()
+            except Exception:
+                pass
+        all_panels: List[PrecomputedWindowPanel] = []
+        for cp in chunk_results:
+            if cp:
+                all_panels.extend(cp)
         return tuple(all_panels)
 
-    with concurrent.futures.ProcessPoolExecutor(max_workers=len(tasks)) as pool:
-        for chunk_panels in pool.map(_precompute_chunk_worker, tasks):
-            all_panels.extend(chunk_panels)
+    tasks: List[Tuple[int, Sequence[ParsedWindowStream], float, int]] = []
+    for c_idx, (start_idx, end_idx) in enumerate(chunk_bounds):
+        warm_start = max(0, start_idx - warmup)
+        skip_n = start_idx - warm_start
+        tasks.append((c_idx, eligible[warm_start:end_idx], stake_depth, skip_n))
 
+    completed_spawn = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=len(tasks)) as pool:
+        futs = [pool.submit(_precompute_chunk_worker, t) for t in tasks]
+        for fut in concurrent.futures.as_completed(futs):
+            c_idx, chunk_panels = fut.result()
+            chunk_results[c_idx] = chunk_panels
+            completed_spawn = min(n, completed_spawn + len(chunk_panels))
+            if progress_callback is not None:
+                progress_callback(completed_spawn, n)
+
+    all_panels = []
+    for cp in chunk_results:
+        if cp:
+            all_panels.extend(cp)
     return tuple(all_panels)
 
 

@@ -29,6 +29,8 @@ class Order:
     token_id: Optional[str] = None
     model_prob: float = 0.0
     min_edge: float = 0.0
+    tick_size: Optional[str] = None
+    reject_reason: Optional[str] = None
 
 
 @dataclass
@@ -51,6 +53,8 @@ class Fill:
     token_id: Optional[str] = None
     model_prob: float = 0.0
     min_edge: float = 0.0
+    tick_size: Optional[str] = None
+    reject_reason: Optional[str] = None
 
 
 @dataclass
@@ -77,6 +81,8 @@ class Position:
     token_id: Optional[str] = None
     model_prob: float = 0.0
     min_edge: float = 0.0
+    tick_size: Optional[str] = None
+    reject_reason: Optional[str] = None
 
 
 class ExecutionEngine(ABC):

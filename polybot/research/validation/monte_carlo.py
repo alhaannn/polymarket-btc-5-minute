@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -287,6 +287,7 @@ def run_monte_carlo_stress(
     chunk_size: int = 1000,
     sub_initial_base_bet: bool = False,
     base_stake_usd: float = 1.00,
+    progress_callback: Optional[Callable[[int, int], None]] = None,
 ) -> MonteCarloReport:
     """
     Execute >= 10,000 dependence-aware block-bootstrap Monte Carlo simulations in streaming
@@ -381,6 +382,8 @@ def run_monte_carlo_stress(
             )
         )
         del haircut_mask, haircut_chunk, base_chunk
+        if progress_callback is not None:
+            progress_callback(done, n_simulations)
 
     def _merge(key: str, seed_usd: float, hz: int) -> SeedMonteCarloStats:
         parts = acc[key]

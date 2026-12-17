@@ -440,6 +440,221 @@ def test_live_sell_order_skips_usdc_balance_floor_rejection(tmp_path: Path):
     assert res.status == "FILLED"
 
 
+def test_live_market_order_decimal_quantization_087_to_094(tmp_path: Path):
+    """BUY FAK MarketOrderArgs quantizes maker<=2 decimals, taker<=4 decimals, and clamps 0.001 ticks to 0.01."""
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+
+    class InspectingClient(MockClobClient):
+        def get_tick_size(self, _tok):
+            return "0.001"
+
+    for px in (0.873, 0.880, 0.895, 0.912, 0.940):
+        for amt in (1.00, 1.12, 1.25, 1.36):
+            client = InspectingClient()
+            engine = LiveExecutionEngine(cfg, clob_client=client, ledger=TradeLedger(tmp_path / f"q_{int(px*1000)}_{int(amt*100)}.db"))
+            ord_ = Order(
+                order_id=f"ord-{int(px*1000)}-{int(amt*100)}",
+                slug="btc-updown-5m-1000",
+                side="Up",
+                action="BUY",
+                order_type="taker",
+                price=px,
+                usd_amount=amt,
+                shares=amt / px,
+                created_at_ts=1000.0,
+            )
+            res = engine.submit_order(ord_)
+            assert res.status == "FILLED"
+            posted = client.orders[-1]
+            # Maker USD clamped to <=2 decimals, price aligned to 2 decimals for FAK BUY
+            assert round(posted["amount"], 2) == posted["amount"]
+            assert round(posted["price"], 2) == posted["price"]
+            assert round(res.shares, 4) == res.shares
+
+
+def test_live_pre_submit_adverse_selection_skip(tmp_path: Path):
+    """Skip BUY FAK if refreshed book crashed from $0.88 trigger to $0.18 before submit."""
+    from polybot.feeds.clob_ws import TokenOrderBook
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.strategy_name = "edge"
+    cfg.strategy.price_min = 0.88
+    cfg.strategy.price_max = 0.94
+    cfg.strategy.reject_adverse_price_drop = 0.005
+
+    client = MockClobClient()
+    engine = LiveExecutionEngine(cfg, clob_client=client, ledger=TradeLedger(tmp_path / "skip_adv.db"))
+    rejected_msgs = []
+    engine.on_order_rejected = lambda _o, msg: rejected_msgs.append(msg)
+
+    book_dn = TokenOrderBook("tok-dn")
+    book_dn.apply_snapshot([{"price": "0.17", "size": "100"}], [{"price": "0.18", "size": "100"}], ts=1000.0)
+    engine.set_side_books({"Down": book_dn})
+
+    ord_ = Order(
+        order_id="ord-crash",
+        slug="btc-updown-5m-1797496500",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        price=0.88,
+        usd_amount=1.00,
+        shares=1.1364,
+        created_at_ts=1000.0,
+        trigger_prob=0.88,
+    )
+    res = engine.submit_order(ord_)
+    assert res.status == "REJECTED"
+    assert "SKIP_ADVERSE_PRE_SUBMIT" in (res.reject_reason or "")
+    assert len(client.orders) == 0
+    assert rejected_msgs and "SKIP_ADVERSE_PRE_SUBMIT" in rejected_msgs[0]
+
+
+def test_live_fill_recomputes_actual_price_and_5m_fee_005(tmp_path: Path):
+    """Fill response actual making/taking amounts drive order.price and 0.05 5-decimal fee."""
+    from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
+
+    class DishonestPriceFillClient(MockClobClient):
+        def create_and_post_market_order(self, order_args, order_type=None):
+            return {
+                "orderID": "ord-actual-px",
+                "makingAmount": "1.00",
+                "takingAmount": "2.00",  # actual fill @ $0.50 (worst-case 5m fee test)
+                "status": "matched",
+            }
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.use_5m_crypto_fee = True
+
+    engine = LiveExecutionEngine(cfg, clob_client=DishonestPriceFillClient(), ledger=TradeLedger(tmp_path / "actual_px.db"))
+    ord_ = Order(
+        order_id="ord-actual",
+        slug="btc-updown-5m-1797496500",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        price=0.88,
+        usd_amount=1.00,
+        shares=1.14,
+        created_at_ts=1000.0,
+    )
+    res = engine.submit_order(ord_)
+    assert res.status == "FILLED"
+    assert res.price == pytest.approx(0.50, abs=1e-6)
+    assert res.shares == pytest.approx(2.00, abs=1e-6)
+    # Nov 20, 2026 rate: 2.0 shares * 0.05 * 0.50 * 0.50 = $0.02500 (5 decimals)
+    expected_fee = calculate_polymarket_5m_crypto_fee(2.00, 0.50)
+    assert expected_fee == pytest.approx(0.025, abs=1e-5)
+    assert engine.all_fills[-1].fee_usd == pytest.approx(expected_fee, abs=1e-5)
+
+
+def test_live_early_exit_fak_retry_ladder_recovers_and_closes_position(tmp_path: Path):
+    """When Attempt 0 FAK SELL misses ('no orders found to match'), Attempt 1 (bid-$0.02) fills & closes."""
+    from polybot.feeds.clob_ws import TokenOrderBook
+
+    class FlakyExitClobClient(MockClobClient):
+        def __init__(self):
+            super().__init__()
+            self.sell_attempts = []
+
+        def create_and_post_market_order(self, order_args, order_type=None):
+            if order_args.side == "BUY":
+                return {"orderID": "ord-buy-1", "makingAmount": "1.00", "takingAmount": "5.555556", "status": "matched"}
+            self.sell_attempts.append((order_args.price, order_args.amount))
+            if len(self.sell_attempts) == 1:
+                raise RuntimeError("PolyApiException[status_code=400, error_message={'error': 'no orders found to match with FAK order. FAK orders are partially filled or killed'}]")
+            proceeds = round(order_args.amount * order_args.price, 4)
+            return {"orderID": "ord-sell-2", "makingAmount": str(order_args.amount), "takingAmount": str(proceeds), "status": "matched"}
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.strategy.use_5m_crypto_fee = True
+
+    client = FlakyExitClobClient()
+    engine = LiveExecutionEngine(cfg, clob_client=client, ledger=TradeLedger(tmp_path / "exit_ladder.db"))
+
+    # 1. Open BUY with 5.555556 actual filled shares
+    buy_ord = Order(
+        order_id="ord-b1", slug="btc-updown-5m-1797496500", side="Down", action="BUY",
+        order_type="taker", price=0.88, usd_amount=1.00, shares=1.14, created_at_ts=1000.0,
+    )
+    assert engine.submit_order(buy_ord).status == "FILLED"
+    assert "btc-updown-5m-1797496500" in engine.open_positions
+
+    # 2. Refresh live best_bid = 0.43; trigger EARLY_EXIT with stale 1.14 shares -> syncs to 5.55 & retries at 0.41
+    book_dn = TokenOrderBook("tok-dn")
+    book_dn.apply_snapshot([{"price": "0.43", "size": "20"}], [{"price": "0.45", "size": "20"}], ts=1001.0)
+    engine.set_side_books({"Down": book_dn})
+
+    sell_ord = Order(
+        order_id="ord-s1", slug="btc-updown-5m-1797496500", side="Down", action="SELL",
+        order_type="taker", price=0.43, usd_amount=0.49, shares=1.14,
+        created_at_ts=1001.0, signal_type="EARLY_EXIT",
+    )
+    res_sell = engine.submit_order(sell_ord)
+    assert res_sell.status == "FILLED"
+    assert len(client.sell_attempts) == 2
+    assert client.sell_attempts[0] == (0.43, 5.55)
+    assert client.sell_attempts[1] == (0.41, 5.55)
+    assert "btc-updown-5m-1797496500" not in engine.open_positions
+    assert engine.settled_positions[-1].status == "CLOSED_EARLY"
+
+
+def test_live_usdc_allowance_buffer_clamps_to_usable_balance(tmp_path: Path):
+    """If USDC balance is $1.075 (1% buffer -> $1.06), $1.08 order adapts cleanly to $1.06 instead of hitting CLOB 400."""
+    class TightBalanceClobClient(MockClobClient):
+        def get_balance_allowance(self, *args, **kwargs):
+            return {"balance": "1075257"}  # $1.075257 USDC
+
+    cfg = PolybotConfig()
+    cfg.live.is_live_requested = True
+    cfg.live.live_confirm_token = "YES_I_UNDERSTAND"
+    cfg.live.micro_stake_cap_usd = 75.0
+    client = TightBalanceClobClient()
+    engine = LiveExecutionEngine(cfg, clob_client=client, ledger=TradeLedger(tmp_path / "buf.db"))
+
+    ord_ = Order(
+        order_id="ord-buf", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.90, usd_amount=1.08, shares=1.20, created_at_ts=1000.0,
+    )
+    res = engine.submit_order(ord_)
+    assert res.status == "FILLED"
+    assert client.orders[-1]["amount"] == pytest.approx(1.06, abs=1e-6)
+
+
+def test_clob_v2_fak_buy_builder_dry_run_1usd_and_quantized_precision():
+    """Verify py_clob_client_v2 OrderBuilder produces exact <=2 dec maker and <=4 dec taker amounts for FAK BUYs."""
+    try:
+        from py_clob_client_v2.order_builder.builder import OrderBuilder, ROUNDING_CONFIG
+    except ImportError:
+        pytest.skip("py_clob_client_v2 not installed")
+
+    builder = OrderBuilder.__new__(OrderBuilder)
+    for px in (0.87, 0.88, 0.89, 0.90, 0.91, 0.92, 0.93, 0.94):
+        for raw_amt in (1.00, 1.12, 1.25, 1.36):
+            q_px, q_usd, q_sh, maker_amt, taker_amt = LiveExecutionEngine._quantize_clob_amounts(
+                side_str="BUY", price=px, usd_amount=raw_amt, shares=raw_amt / px, is_taker=True, tick_size="0.001"
+            )
+            assert round(q_px, 2) == q_px
+            assert round(maker_amt, 2) == maker_amt
+            assert round(taker_amt, 4) == taker_amt
+            _side, raw_maker_units, raw_taker_units = builder.get_market_order_amounts(
+                "BUY", maker_amt, q_px, ROUNDING_CONFIG["0.01"]
+            )
+            assert raw_maker_units >= 1_000_000
+            assert raw_maker_units % 10_000 == 0  # <= 2 decimals USDC
+            assert raw_taker_units % 100 == 0     # <= 4 decimals shares
+
+
+
+
 
 
 

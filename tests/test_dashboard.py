@@ -160,9 +160,20 @@ def test_dashboard_edge_telemetry_and_non_destructive_stats_reset(tmp_path):
     assert st["strategy_variant"] == "B11"
     assert st["edge_telemetry"]["strike_k"] == 60000.0
     assert st["edge_telemetry"]["chainlink_twap"] == 60040.0
-    assert st["edge_telemetry"]["sides"]["Up"]["fee_per_share"] > 0.005
+    from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
+    assert st["edge_telemetry"]["sides"]["Up"]["fee_per_share"] == pytest.approx(
+        calculate_polymarket_5m_crypto_fee(1.0, 0.90), abs=1e-5
+    )
 
     idx = client.get("/")
     assert idx.status_code == 200
     assert "card-edge-oracle" in idx.text
     assert "panel-edge-gates" in idx.text
+    assert "POLYBOT ORACLE" in idx.text
+    assert "POLYBOLT ORACLE" not in idx.text
+    assert st["edge_telemetry"]["crypto_fee_coeff"] == pytest.approx(0.05, abs=1e-6)
+
+    js_resp = client.get("/static/app.js")
+    assert js_resp.status_code == 200
+    assert "0.07" not in js_resp.text
+    assert "crypto_fee_coeff" in js_resp.text

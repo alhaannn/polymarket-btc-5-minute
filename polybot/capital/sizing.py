@@ -167,8 +167,9 @@ class DynamicTradeBudgetCalculator:
 
         # 2. Derive budget based on signal type
         sig_upper = signal_type.upper()
+        preserve_cents = sig_upper in ("REVERSAL_1", "REVERSAL_2") or self.sizing_mode != "canonical"
         if override_budget_usd is not None and override_budget_usd > 0:
-            if sig_upper in ("REVERSAL_1", "REVERSAL_2"):
+            if preserve_cents:
                 calc_budget = round(float(override_budget_usd), 2)
             else:
                 calc_budget = float(round_half_up_to_whole_dollar(override_budget_usd))
@@ -215,7 +216,7 @@ class DynamicTradeBudgetCalculator:
         if total_required > free_active + 1e-4:
             # If adaptive clamping is enabled, attempt to downsize budget to available free funds
             if allow_adaptive_clamping:
-                if sig_upper in ("REVERSAL_1", "REVERSAL_2"):
+                if preserve_cents:
                     max_affordable = math.floor(((free_active + 1e-4) / (1.0 + self.taker_fee_rate)) * 100) / 100.0
                 else:
                     max_affordable = float(math.floor((free_active + 1e-4) / (1.0 + self.taker_fee_rate)))

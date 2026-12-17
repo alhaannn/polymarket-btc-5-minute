@@ -195,6 +195,7 @@ class StrategyConfig:
     trailing_prob_drop: float = 0.28
     trailing_prob_min_rem_sec: float = 20.0
     trailing_prob_min_exit_edge: float = 0.05
+    max_vwap_z: Optional[float] = None
     strategy_variant: str = ""
     bot_label: str = ""
 
@@ -277,6 +278,7 @@ class StrategyConfig:
             trailing_prob_drop=_get_env_val("TRAILING_PROB_DROP", 0.28, float),
             trailing_prob_min_rem_sec=_get_env_val("TRAILING_PROB_MIN_REM_SEC", 20.0, float),
             trailing_prob_min_exit_edge=_get_env_val("TRAILING_PROB_MIN_EXIT_EDGE", 0.05, float),
+            max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
             strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
             bot_label=os.getenv("BOT_LABEL", ""),
         )

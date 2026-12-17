@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from polybot.research.checkpoint import ExperimentLedger, export_run_bundle
+from polybot.research.compatibility import validate_configuration
 from polybot.research.composer import ResearchConfiguration, compose_configuration
 from polybot.research.engine import (
     SimulationReport,
@@ -39,6 +40,7 @@ from polybot.research.ingestion import (
     resolve_s3_config,
     run_streaming_etl,
 )
+from polybot.research.pipeline.progress_monitor import PipelineProgressTracker
 from polybot.research.rules import list_rules
 from polybot.research.search import (
     ExperimentTrialTracker,
@@ -80,9 +82,9 @@ class UnifiedPipelineConfig:
     val_ratio: float = 0.25
 
     top_k_models: int = 3
-    seeds_per_anchor: int = 3
-    beam_width: int = 5
-    max_rule_depth: int = 5
+    seeds_per_anchor: int = 2
+    beam_width: int = 3
+    max_rule_depth: int = 4
     expansion_steps: int = 2
     sub_batch_size: int = 12
     b1_rule_limit: int = 20
@@ -95,6 +97,15 @@ class UnifiedPipelineConfig:
 
     sample_interval_ms: int = 250
     etl_batch_size: int = 100
+    log_interval_sec: float = 5.0
+    console_log_interval_sec: float = 45.0
+    restore_checkpoint_run_ids: Tuple[str, ...] = ()
+    force_include_specs: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+        ("M08_087_095", ("R46_TrailingProbStop",)),
+        ("M09_088_094", ("R22_ZScoreOverextCap", "R46_TrailingProbStop")),
+        ("M09_088_094", ("R07_TwapLead", "R46_TrailingProbStop")),
+    )
+    target_s3_window_count: Optional[int] = None
     initial_equity_usd: float = 20.0
     small_seed_equity_usd: float = 10.0
     base_stake_usd: float = 1.0
@@ -182,9 +193,15 @@ class UnifiedResearchPipeline:
         ts = datetime.datetime.now(tz=datetime.timezone.utc).strftime("%H:%M:%S")
         print(f"[{ts} UTC] {msg}", flush=True)
 
-    def _prepare_dataset(self) -> Tuple[Path, Dict[str, Any], List[Any], int]:
+    def _prepare_dataset(
+        self,
+        progress: Optional[PipelineProgressTracker] = None,
+    ) -> Tuple[Path, Dict[str, Any], List[Any], int]:
         """Prepare writable Parquet cache (for incremental weekend ETL if configured) and load windows."""
         new_etl_windows = 0
+        if progress is not None:
+            progress.set_stage("[1/6] S3 ETL", total=0, unit="windows", reset_best=True)
+
         if self.cfg.mode == "weekend_incremental":
             target_cache = Path(self.cfg.working_cache_dir or (Path(self.cfg.working_dir) / "parquet_cache"))
             if self.cfg.cache_dir is not None and (Path(self.cfg.cache_dir) / "dataset_manifest.json").exists():
@@ -193,7 +210,12 @@ class UnifiedResearchPipeline:
             if self.s3 is not None and self.bucket:
                 self._log(f"[1/6] Checking S3 s3://{self.bucket}/{self.cfg.raw_prefix} for new .tar.gz windows...")
                 archives = list_raw_archives(self.s3, self.bucket, prefix=self.cfg.raw_prefix)
+                if self.cfg.target_s3_window_count is not None and int(self.cfg.target_s3_window_count) > 0:
+                    archives = archives[: int(self.cfg.target_s3_window_count)]
+                    self._log(f"[1/6] Capping S3 archive scan to {len(archives)} windows (target_s3_window_count).")
                 if archives:
+                    if progress is not None:
+                        progress.set_total(len(archives))
                     etl_res = run_streaming_etl(
                         output_dir=target_cache,
                         s3_client=self.s3,
@@ -203,6 +225,11 @@ class UnifiedResearchPipeline:
                         sample_interval_ms=self.cfg.sample_interval_ms,
                         cleanup_downloaded_tars=True,
                         resume=True,
+                        progress_callback=(
+                            (lambda done, tot, fn: progress.update(completed=done, total=tot, substep=fn or "s3"))
+                            if progress is not None
+                            else None
+                        ),
                     )
                     new_etl_windows = etl_res.windows_processed
                     self._log(
@@ -215,17 +242,47 @@ class UnifiedResearchPipeline:
                 raise ValueError("cache_dir is required for mode='resume_and_complete'.")
             active_cache = Path(self.cfg.cache_dir)
             self._log(f"[1/6] Using attached Parquet cache: {active_cache}")
+            if progress is not None:
+                progress.update(completed=1, total=1, substep="parquet_cache")
 
         manifest, all_windows = load_windows_from_parquet_cache(active_cache)
         return active_cache, manifest, all_windows, new_etl_windows
 
+    def _active_checkpoint_run_id(self) -> str:
+        if self.cfg.mode == "weekend_incremental" and self.cfg.checkpoint_run_id:
+            return self.cfg.checkpoint_run_id
+        return self.cfg.export_run_id
+
+    def _restore_candidate_run_ids(self) -> List[str]:
+        candidates: List[str] = [
+            self.cfg.checkpoint_run_id,
+            self.cfg.export_run_id,
+            *list(self.cfg.restore_checkpoint_run_ids),
+        ]
+        # Guard against UTC midnight rollovers of `kaggle_run_weekly_YYYYMMDD`
+        prefix = "kaggle_run_weekly_"
+        if self.cfg.export_run_id.startswith(prefix) and len(self.cfg.export_run_id) == len(prefix) + 8:
+            date_part = self.cfg.export_run_id[len(prefix) :]
+            try:
+                dt = datetime.datetime.strptime(date_part, "%Y%m%d").date()
+                prev_dt = (dt - datetime.timedelta(days=1)).strftime("%Y%m%d")
+                candidates.append(f"{prefix}{prev_dt}")
+            except ValueError:
+                pass
+        deduped: List[str] = []
+        for rid in candidates:
+            if rid and rid not in deduped:
+                deduped.append(rid)
+        return deduped
+
     def _restore_and_open_ledger(self, manifest_sha: str) -> Tuple[ExperimentLedger, Dict[Tuple[str, str], Dict[str, Any]]]:
-        ckpt_dir = Path(self.cfg.checkpoint_dir or (Path(self.cfg.working_dir) / "checkpoints" / self.cfg.export_run_id))
+        active_ckpt_id = self._active_checkpoint_run_id()
+        ckpt_dir = Path(self.cfg.checkpoint_dir or (Path(self.cfg.working_dir) / "checkpoints" / active_ckpt_id))
         ckpt_dir.mkdir(parents=True, exist_ok=True)
 
         ledger = ExperimentLedger(
             ckpt_dir,
-            run_id=self.cfg.export_run_id,
+            run_id=active_ckpt_id,
             dataset_manifest_sha256=manifest_sha,
             git_commit_sha=self.cfg.git_commit_sha,
             flush_every=1,
@@ -233,12 +290,8 @@ class UnifiedResearchPipeline:
         imported = ledger.import_jsonl_fallback()
 
         merged_total = 0
-        if self.cfg.mode == "resume_and_complete" and self.s3 is not None and self.bucket:
-            restore_ids: List[str] = []
-            for rid in (self.cfg.checkpoint_run_id, self.cfg.export_run_id):
-                if rid and rid not in restore_ids:
-                    restore_ids.append(rid)
-
+        if self.s3 is not None and self.bucket:
+            restore_ids = self._restore_candidate_run_ids()
             for rid in restore_ids:
                 tmp_restore = ckpt_dir / f"_tmp_restore_{rid}"
                 try:
@@ -266,26 +319,42 @@ class UnifiedResearchPipeline:
         return ledger, cached
 
     def run(self) -> UnifiedPipelineResult:
-        _, manifest, all_windows, new_etl_windows = self._prepare_dataset()
-        manifest_sha = str(manifest.get("dataset_manifest_sha256", ""))
-        split = split_chronological(all_windows, train_ratio=self.cfg.train_ratio, val_ratio=self.cfg.val_ratio)
-        dev_windows = split.train_windows + split.val_windows
-        val_start_ws = split.val_windows[0].manifest.window_start
-        self._log(
-            f"[1/6] Dataset loaded: total={len(all_windows)}, valid_split={len(dev_windows)+len(split.oos_windows)} "
-            f"(train={len(split.train_windows)}, val={len(split.val_windows)}, oos={len(split.oos_windows)})"
+        progress = PipelineProgressTracker(
+            interval_sec=self.cfg.log_interval_sec,
+            console_interval_sec=self.cfg.console_log_interval_sec,
+            log_file=Path(self.cfg.working_dir) / "live_progress.log",
         )
-
-        ledger, dev_cache = self._restore_and_open_ledger(manifest_sha)
-        restored_cached_count = len(dev_cache)
-        tracker = ExperimentTrialTracker()
-        newly_evaluated_stage_ab = 0
-
+        progress.start()
+        ledger: Optional[ExperimentLedger] = None
         try:
+            _, manifest, all_windows, new_etl_windows = self._prepare_dataset(progress=progress)
+            manifest_sha = str(manifest.get("dataset_manifest_sha256", ""))
+            progress.set_stage("[2/6] Chronological Split", total=2, unit="steps", reset_best=False)
+            split = split_chronological(all_windows, train_ratio=self.cfg.train_ratio, val_ratio=self.cfg.val_ratio)
+            dev_windows = split.train_windows + split.val_windows
+            val_start_ws = split.val_windows[0].manifest.window_start
+            progress.update(completed=1, substep=f"{len(dev_windows)} dev / {len(split.oos_windows)} oos")
+            self._log(
+                f"[1/6] Dataset loaded: total={len(all_windows)}, valid_split={len(dev_windows)+len(split.oos_windows)} "
+                f"(train={len(split.train_windows)}, val={len(split.val_windows)}, oos={len(split.oos_windows)})"
+            )
+
+            ledger, dev_cache = self._restore_and_open_ledger(manifest_sha)
+            progress.update(completed=2, substep=f"cached={len(dev_cache)}")
+            restored_cached_count = len(dev_cache)
+            tracker = ExperimentTrialTracker()
+            newly_evaluated_stage_ab = 0
+
             pre_workers = self.cfg.max_workers if self.cfg.max_workers is not None else self.cfg.precompute_workers
             replay_workers = self.cfg.max_workers if self.cfg.max_workers is not None else self.cfg.replay_workers
 
             # Step 3: Phase-Separated Dev Feature Precomputation ONLY (free head raw arrays before Stage A/B!)
+            dev_eligible_count = sum(
+                1
+                for pw in dev_windows
+                if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+            )
+            progress.set_stage("[3/6] Dev Precompute", total=dev_eligible_count, unit="windows", reset_best=False)
             self._log(
                 f"[3/6] Precomputing Dev feature panels ONLY ({len(dev_windows)} windows, "
                 f"precompute_workers={pre_workers}, replay_workers={replay_workers}, warmup={self.cfg.warmup_windows})..."
@@ -295,6 +364,7 @@ class UnifiedResearchPipeline:
                 default_stake_usd=2.0,
                 max_workers=pre_workers,
                 warmup_windows=self.cfg.warmup_windows,
+                progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
             )
             warmup_tail_n = max(0, min(self.cfg.warmup_windows, len(dev_windows)))
             dev_head_to_strip = dev_windows[: len(dev_windows) - warmup_tail_n] if warmup_tail_n > 0 else dev_windows
@@ -314,10 +384,17 @@ class UnifiedResearchPipeline:
                 )
                 return score, val_pnl
 
+            active_ckpt_id = self._active_checkpoint_run_id()
+
             def _sync_ckpt() -> None:
                 ledger.flush()
                 if self.s3 is not None and self.bucket:
-                    ledger.sync_to_s3(self.s3, self.bucket, prefix=self.cfg.checkpoints_prefix)
+                    ledger.sync_to_s3(
+                        self.s3,
+                        self.bucket,
+                        prefix=self.cfg.checkpoints_prefix,
+                        remote_run_id=active_ckpt_id,
+                    )
 
             def eval_batch(
                 cfgs: Sequence[ResearchConfiguration],
@@ -333,6 +410,7 @@ class UnifiedResearchPipeline:
                 pending_cfgs: List[ResearchConfiguration] = []
                 pending_exp_ids: Dict[str, str] = {}
                 seen_pending: Set[str] = set()
+                progress.set_substep(stage_tag, total=len(cfgs), completed=0)
 
                 for cfg in cfgs:
                     key = (cfg.config_id, stage_tag)
@@ -346,6 +424,7 @@ class UnifiedResearchPipeline:
                         }
                         if record_trials:
                             tracker.record_trial(cfg.config_id, sc_val)
+                        progress.record_candidate(cfg.config_id, sc_val, increment=True)
                         continue
 
                     exp_id = ledger.register_experiment(cfg, stage=stage_tag)
@@ -377,6 +456,9 @@ class UnifiedResearchPipeline:
                             allow_partial_fills=self.cfg.allow_partial_fills,
                             slim_reports=True,
                             val_start_ws=val_start_ws,
+                            progress_callback=lambda cid, rep: progress.record_candidate(
+                                cid, _score_report(rep)[0], increment=True
+                            ),
                         )
                         for cfg in sub_cfgs:
                             rep = reports[cfg.config_id]
@@ -427,6 +509,7 @@ class UnifiedResearchPipeline:
                 ]
 
             # Step 4: Stage A (Models) & Bounded Step-Checkpointed Stage B1/B2/B3
+            progress.set_stage("[4/6] Stage A/B Discovery", total=0, unit="configs", substep="A_MODEL", reset_best=True)
             self._log(f"[4/6] Running Stage A & Bounded Step-Checkpointed Stage B (top_k={self.cfg.top_k_models}, B={self.cfg.beam_width}, max_k={self.cfg.max_rule_depth})...")
             stage_a = generate_stage_a_candidates(anchor_models=("M01_B0", "M13_BnLead", "M23_KalmanBasisLead"))
             model_results = sorted(eval_batch(stage_a["models_solo"], "A_MODEL"), key=lambda x: x.score, reverse=True)
@@ -549,13 +632,53 @@ class UnifiedResearchPipeline:
                             seen_signal_keys.add(sk)
                             survivors_signal_sets.append((mid_i, rids_i, sc_i))
 
+            # Forced baseline benchmarks (always evaluated head-to-head in Stage 5 OOS & Committee Funnel)
+            forced_keys: Set[Tuple[str, Tuple[str, ...]]] = set()
+            if self.cfg.force_include_specs:
+                force_cfgs: List[ResearchConfiguration] = []
+                for f_mid, f_rules in self.cfg.force_include_specs:
+                    if not validate_configuration(f_mid, f_rules, ["C01_Flat1"]).is_valid:
+                        continue
+                    f_cfg = compose_configuration(f_mid, f_rules, ["C01_Flat1"])
+                    f_rids = [r.rule_id for r in f_cfg.rules]
+                    f_key = (f_cfg.model.model_id, tuple(f_rids))
+                    forced_keys.add(f_key)
+                    if f_key not in seen_signal_keys:
+                        force_cfgs.append(f_cfg)
+                if force_cfgs:
+                    self._log(
+                        "[4/6] Evaluating forced head-to-head baseline specs: "
+                        + ", ".join(c.config_id for c in force_cfgs)
+                    )
+                    for fres in eval_batch(force_cfgs, "FORCE_BASE", record_trials=False):
+                        f_rids = [r.rule_id for r in fres.config.rules]
+                        f_key = (fres.config.model.model_id, tuple(f_rids))
+                        if f_key not in seen_signal_keys:
+                            seen_signal_keys.add(f_key)
+                            survivors_signal_sets.append((fres.config.model.model_id, f_rids, fres.score))
+                    _sync_ckpt()
+
             # Step 5: Phase-Separated Stage C/D (Dev pass -> Free dev_panels + malloc_trim -> OOS pass + stitch -> 10k MC)
+            forced_list = [s for s in survivors_signal_sets if (s[0], tuple(s[1])) in forced_keys]
+            discovered_list = [
+                s for s in sorted(survivors_signal_sets, key=lambda x: x[2], reverse=True)
+                if (s[0], tuple(s[1])) not in forced_keys
+            ]
+            selected_sets = (forced_list + discovered_list)[:25]
             top_signal_sets = [
                 (item[0], item[1])
-                for item in sorted(survivors_signal_sets, key=lambda x: x[2], reverse=True)[:25]
+                for item in sorted(selected_sets, key=lambda x: x[2], reverse=True)
             ]
             cd_configs = generate_stage_cd_configs(top_signal_sets)
             flat_cfgs = [compose_configuration(mid, rids, ["C01_Flat1"]) for mid, rids in top_signal_sets]
+            total_5_cfgs = len(flat_cfgs) + 2 * len(cd_configs)
+            progress.set_stage(
+                "[5/6] Stage C/D + OOS Precompute + 10k MC",
+                total=total_5_cfgs,
+                unit="configs",
+                substep="Dev Capture",
+                reset_best=True,
+            )
             self._log(
                 f"[5/6] Phase 5A (Dev state capture): evaluating {len(cd_configs)} Stage C/D configs across Dev ({len(dev_windows)}w)..."
             )
@@ -569,6 +692,7 @@ class UnifiedResearchPipeline:
                 flat_benchmark_stake_usd=self.cfg.flat_benchmark_stake_usd,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 capture_resume_states=True,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             flat_resume = {cid: rep.resume_state for cid, rep in dev_flat.items() if rep.resume_state is not None}
             del dev_flat
@@ -583,6 +707,7 @@ class UnifiedResearchPipeline:
                 sub_initial_base_bet=self.cfg.sub_initial_base_bet,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 capture_resume_states=True,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             resume_20 = {cid: rep.resume_state for cid, rep in dev_20.items() if rep.resume_state is not None}
             del dev_20
@@ -597,6 +722,7 @@ class UnifiedResearchPipeline:
                 sub_initial_base_bet=self.cfg.sub_initial_base_bet,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 capture_resume_states=True,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             resume_10 = {cid: rep.resume_state for cid, rep in dev_10.items() if rep.resume_state is not None}
             del dev_10
@@ -615,11 +741,13 @@ class UnifiedResearchPipeline:
                 if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
             ]
             tail_warm = list(dev_windows[-warmup_tail_n:]) if warmup_tail_n > 0 else []
+            progress.set_substep("OOS Precompute", total=len(tail_warm) + len(oos_eligible), completed=0, unit="windows")
             oos_with_tail = precompute_window_feature_panels(
                 tail_warm + oos_eligible,
                 default_stake_usd=2.0,
                 max_workers=pre_workers,
                 warmup_windows=self.cfg.warmup_windows,
+                progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
             )
             oos_panel_map = {p.manifest.window_start: p for p in oos_with_tail}
             oos_panels = tuple(oos_panel_map[pw.manifest.window_start] for pw in oos_eligible if pw.manifest.window_start in oos_panel_map)
@@ -627,6 +755,7 @@ class UnifiedResearchPipeline:
             cleared_all = strip_raw_ticks(all_windows)
             trim_process_heap()
 
+            progress.set_substep("OOS Replay", total=total_5_cfgs, completed=0, unit="configs")
             self._log(
                 f"[5/6] Phase 5B (OOS stitch + {self.cfg.n_mc_simulations}-path MC): "
                 f"oos_panels={len(oos_panels)}w (stripped remaining raw ticks={cleared_all}, replay_workers={replay_workers})..."
@@ -641,6 +770,7 @@ class UnifiedResearchPipeline:
                 flat_benchmark_stake_usd=self.cfg.flat_benchmark_stake_usd,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 resume_states=flat_resume,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             flat_benchmarks = {
                 cid: {
@@ -664,6 +794,7 @@ class UnifiedResearchPipeline:
                 sub_initial_base_bet=self.cfg.sub_initial_base_bet,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 resume_states=resume_20,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             del resume_20
             trim_process_heap()
@@ -678,6 +809,7 @@ class UnifiedResearchPipeline:
                 sub_initial_base_bet=self.cfg.sub_initial_base_bet,
                 allow_partial_fills=self.cfg.allow_partial_fills,
                 resume_states=resume_10,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             del resume_10, oos_panels
             clear_worker_panels()
@@ -686,6 +818,9 @@ class UnifiedResearchPipeline:
             committee_candidates: List[CommitteeCandidate] = []
             mc_rows: List[Dict[str, Any]] = []
             curve_rows: List[Dict[str, Any]] = []
+
+            total_mc_paths = len(cd_configs) * int(self.cfg.n_mc_simulations)
+            progress.set_substep("10k MC + OOS Gate", total=total_mc_paths, completed=0, unit="paths")
 
             for idx, cfg in enumerate(cd_configs, start=1):
                 rep20 = full_reports_20[cfg.config_id]
@@ -699,6 +834,7 @@ class UnifiedResearchPipeline:
                     min_days_for_final_tier=self.cfg.min_days_for_final_tier,
                     full_report=rep20,
                 )
+                mc_base_done = (idx - 1) * int(self.cfg.n_mc_simulations)
                 mc_rep = run_monte_carlo_stress(
                     cfg.config_id,
                     rep20.trades,
@@ -706,7 +842,9 @@ class UnifiedResearchPipeline:
                     backend=self.cfg.mc_backend,
                     sub_initial_base_bet=self.cfg.sub_initial_base_bet,
                     base_stake_usd=self.cfg.base_stake_usd,
+                    progress_callback=lambda chunk_done, _n_sim, base=mc_base_done: progress.update(completed=base + chunk_done),
                 )
+                progress.record_candidate(cfg.config_id, oos_rep.oos_metrics.net_pnl_usd, increment=False)
 
                 val_status = "VERIFIED" if (oos_rep.passed and mc_rep.mc_gate_passed) else "FAILED_GATE"
                 final_status = "COMPLETED" if val_status == "VERIFIED" else "REJECTED_GATE"
@@ -767,8 +905,14 @@ class UnifiedResearchPipeline:
             trim_process_heap()
 
             # Step 6: Top 10 -> Top 5 -> Top 3 -> Top 1 Committee Funnel & S3 Run Bundle Export
+            progress.set_stage("[6/6] Committee Funnel + S3 Export", total=2, unit="steps", reset_best=False)
             self._log(f"[6/6] Running Top 10 -> 5 -> 3 -> 1 Committee Funnel ({len(committee_candidates)} candidates)...")
             outcome = run_committee_funnel(committee_candidates)
+            progress.update(
+                completed=1,
+                best_config_id=(outcome.winner.config_id if outcome.winner else None),
+                best_score=(outcome.winner.total_score if outcome.winner else None),
+            )
             export_root = Path(self.cfg.export_root or (Path(self.cfg.working_dir) / "exports"))
             experiments_all = ledger.fetch_all_records(all_runs=True)
 
@@ -787,11 +931,13 @@ class UnifiedResearchPipeline:
                     "total_trials": tracker.n_trials,
                     "new_etl_windows": new_etl_windows,
                     "flat_benchmarks": flat_benchmarks,
+                    "log_interval_sec": self.cfg.log_interval_sec,
                 },
                 s3_client=self.s3,
                 bucket=self.bucket if self.s3 is not None else None,
                 research_prefix=self.cfg.runs_prefix,
             )
+            progress.update(completed=2)
             self._log(
                 f"[6/6] Done! Verdict={outcome.decision_status} | "
                 f"Winner={outcome.winner.config_id if outcome.winner else 'NONE'} | "
@@ -815,7 +961,9 @@ class UnifiedResearchPipeline:
                 flat_benchmarks=flat_benchmarks,
             )
         finally:
-            ledger.close()
+            progress.stop()
+            if ledger is not None:
+                ledger.close()
 
 
 def run_unified_pipeline(

@@ -3,6 +3,7 @@ Unit tests for Dynamic Trade-Sizing Engine (Roadmap Phase 3).
 Validates whole-dollar rounding, boundary conditions, free active funds isolation,
 open exposure reservations, fee buffers, and strategy integration.
 """
+from pathlib import Path
 import pytest
 from polybot.capital.sizing import (
     DynamicTradeBudgetCalculator,
@@ -209,4 +210,36 @@ def test_adaptive_clamping_prevents_reversal_block_user_case():
     assert res_adaptive.approved_budget_usd == 17.0
     assert res_adaptive.calculated_budget_usd == 18.0
     assert "clamped to available free active balance" in res_adaptive.reason.lower()
+
+
+def test_dynamic_edge_modes_preserve_fractional_dollar_budgets(tmp_path: Path):
+    """Non-canonical dynamic sizing modes preserve exact cents ($1.15, $1.36) and enforce C11 $1 sub-$10 floor."""
+    from polybot.capital import CapitalManager
+
+    for mode in ("vault_10", "regime_kelly"):
+        calc = DynamicTradeBudgetCalculator(min_order_usd=1.0, sizing_mode=mode)
+        for proposed in (1.12, 1.15, 1.25, 1.36):
+            res = calc.validate_order_budget(
+                signal_type="INITIAL",
+                active_capital_usd=11.50,
+                open_exposure_usd=0.0,
+                override_budget_usd=proposed,
+                allow_adaptive_clamping=True,
+            )
+            assert res.allowed
+            assert res.approved_budget_usd == pytest.approx(proposed, abs=1e-6)
+
+    mgr = CapitalManager(
+        db_path=tmp_path / "c11.db",
+        starting_equity_usd=9.50,
+        sizing_mode="regime_kelly",
+        risk_overlay="c08_equity_ema",
+    )
+    assert mgr.get_dynamic_edge_stake_usd(er_120s=0.80, vol_ratio=1.0) == pytest.approx(1.00, abs=1e-6)
+    mgr_hi = CapitalManager(
+        db_path=tmp_path / "c11_hi.db",
+        starting_equity_usd=15.00,
+        sizing_mode="regime_kelly",
+    )
+    assert mgr_hi.get_dynamic_edge_stake_usd(er_120s=0.90, vol_ratio=0.90, model_prob=0.97, entry_price=0.90) > 1.00
 

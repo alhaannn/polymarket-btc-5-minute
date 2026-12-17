@@ -7,21 +7,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+POLYMARKET_5M_CRYPTO_FEE_COEFF = 0.05  # Effective Nov 20, 2026 (max $1.25 / 100 shares at $0.50; 0% maker / 0% rebates <$200k vol)
+
+
 @dataclass
 class FeeSchedule:
     taker_rate: float = 0.001  # 0.10% (10 bps) of notional by default
-    maker_rate: float = 0.000  # 0.00% maker rebate/fee
+    maker_rate: float = 0.000  # 0.00% maker fee (0% rebates below $200k 30d volume)
     min_fee_usd: float = 0.000
 
 
 def calculate_polymarket_5m_crypto_fee(shares: float, price: float) -> float:
     """
-    Computes exact Polymarket 5-minute crypto taker fee:
-    Fee (USDC) = shares * 0.07 * price * (1.0 - price)
+    Computes exact Polymarket 5-minute crypto taker fee (Nov 20, 2026 schedule):
+    Fee (USDC) = round(shares * 0.05 * price * (1.0 - price), 5)
     """
     if shares <= 0 or price <= 0 or price >= 1.0:
         return 0.0
-    return round(shares * 0.07 * price * (1.0 - price), 6)
+    return round(shares * POLYMARKET_5M_CRYPTO_FEE_COEFF * price * (1.0 - price), 5)
 
 
 def calculate_fee(

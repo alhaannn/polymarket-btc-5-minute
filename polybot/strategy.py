@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from polybot.config import StrategyConfig
-from polybot.execution.fees import calculate_polymarket_5m_crypto_fee
+from polybot.execution.fees import POLYMARKET_5M_CRYPTO_FEE_COEFF, calculate_polymarket_5m_crypto_fee
 from polybot.feeds.clob_ws import TokenOrderBook
 from polybot.feeds.health import FeedHealthTracker
 from polybot.filters import FilterEngine, FilterResult
@@ -292,6 +292,8 @@ class EdgeStrategy(BaseStrategy):
         self._last_cl_price: Optional[float] = None
         self._dynamic_stake_usd: Optional[float] = None
         self._last_telemetry: Dict[str, Any] = {}
+        self._sec_spot_bars: List[Tuple[int, float]] = []
+        self._spot_180s: List[Tuple[float, float]] = []
 
     def set_dynamic_budgets(self, initial_budget_usd: float, _reversal_budget_usd: float = 0.0) -> None:
         """Sets per-tick dynamic stake budget (used by C4_Vault compounding) while keeping config safe."""
@@ -306,6 +308,46 @@ class EdgeStrategy(BaseStrategy):
         """Returns current short EWMA volatility regime ('low', 'medium', 'high')."""
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
         return "low" if vol_per_sec < 0.0001 else ("medium" if vol_per_sec < 0.0003 else "high")
+
+    def get_kaufman_er_120s(self, ts_sec: Optional[float] = None) -> float:
+        """Causal 120s Kaufman Efficiency Ratio over 1s sampled spot bars."""
+        if not self._sec_spot_bars:
+            return 1.0
+        cur_sec = int(ts_sec) if ts_sec is not None else self._sec_spot_bars[-1][0]
+        bars = [p for sec, p in self._sec_spot_bars if sec >= cur_sec - 120]
+        if len(bars) < 5:
+            return 1.0
+        net = abs(bars[-1] - bars[0])
+        path = sum(abs(bars[i] - bars[i - 1]) for i in range(1, len(bars)))
+        return (net / path) if path > 1e-9 else 1.0
+
+    def _record_spot_history(self, spot: float, ts_sec: float) -> None:
+        if spot <= 0:
+            return
+        sec_i = int(ts_sec)
+        if not self._sec_spot_bars or self._sec_spot_bars[-1][0] != sec_i:
+            self._sec_spot_bars.append((sec_i, float(spot)))
+        else:
+            self._sec_spot_bars[-1] = (sec_i, float(spot))
+        bar_cutoff = sec_i - 150
+        while self._sec_spot_bars and self._sec_spot_bars[0][0] < bar_cutoff:
+            self._sec_spot_bars.pop(0)
+
+        self._spot_180s.append((float(ts_sec), float(spot)))
+        cutoff_180 = float(ts_sec) - 180.0
+        while self._spot_180s and self._spot_180s[0][0] < cutoff_180:
+            self._spot_180s.pop(0)
+
+    def _spot_180s_zscore(self, spot: float) -> Optional[float]:
+        if len(self._spot_180s) < 10:
+            return None
+        vals = [p for _, p in self._spot_180s]
+        mean = sum(vals) / len(vals)
+        var = sum((p - mean) ** 2 for p in vals) / len(vals)
+        std = var ** 0.5
+        if std <= 1e-6:
+            return None
+        return abs(float(spot) - mean) / std
 
     @staticmethod
     def _official_twap(health: Optional[FeedHealthTracker]) -> Optional[float]:
@@ -540,6 +582,8 @@ class EdgeStrategy(BaseStrategy):
             "prefer_binance_spot": bool(getattr(self.config, "prefer_binance_spot", False)),
             "require_twap_lead": bool(getattr(self.config, "require_twap_lead", False)),
             "use_5m_crypto_fee": bool(getattr(self.config, "use_5m_crypto_fee", False)),
+            "crypto_fee_coeff": POLYMARKET_5M_CRYPTO_FEE_COEFF,
+            "max_vwap_z": getattr(self.config, "max_vwap_z", None),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
             "platt_a": self.model.platt_a,
@@ -580,8 +624,10 @@ class EdgeStrategy(BaseStrategy):
 
         spot, locked_twap = self._effective_spot_and_twap(current_price, timestamp_sec, health)
 
-        # Update rolling volatility with current spot tick
+        # Update rolling volatility and causal 120s/180s spot buffers
         self.ewma_vol.update(spot, timestamp_sec)
+        self._record_spot_history(spot, timestamp_sec)
+        spot_vwap_z = self._spot_180s_zscore(spot)
 
         elapsed = timestamp_sec - self.window_start
         time_left = max(0.0, 300.0 - elapsed)
@@ -630,6 +676,7 @@ class EdgeStrategy(BaseStrategy):
                 current_ts=timestamp_sec,
                 official_twap=official_twap,
                 strike_k=self.strike_price_K,
+                spot_vwap_z=spot_vwap_z,
             )
 
             if not filter_res.passed or fill is None:
@@ -948,7 +995,7 @@ class ReversalStrategy(BaseStrategy):
         crediting any shares already held on target_side.
         Formula:
           deficit = max(0, total_spent_usd - shares_held[target_side] * 1.0)
-          base_stake = deficit / ( (1 / (entry_price * (1 + 0.07*(1 - entry_price)))) - 1 )
+          base_stake = deficit / ( (1 / (entry_price * (1 + coeff*(1 - entry_price)))) - 1 )
         """
         held_shares = self.shares_held.get(target_side, 0.0)
         expected_payout_held = held_shares * 1.0
@@ -956,7 +1003,7 @@ class ReversalStrategy(BaseStrategy):
         if deficit <= 0.01:
             return 1.0
 
-        fee_rate = 0.07 * (1.0 - entry_price)
+        fee_rate = POLYMARKET_5M_CRYPTO_FEE_COEFF * (1.0 - entry_price)
         effective_cost_per_share = entry_price * (1.0 + fee_rate)
         if effective_cost_per_share >= 1.0:
             return 1.0

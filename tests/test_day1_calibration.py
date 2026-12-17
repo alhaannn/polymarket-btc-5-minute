@@ -313,3 +313,16 @@ def test_exact_5m_crypto_fee_in_edge_strategy_and_paper_execution(tmp_path: Path
     fills = eng.process_pending_orders(1000.0, {"Up": book})
     assert len(fills) == 1
     assert pytest.approx(fills[0].fee_usd, abs=1e-5) == calculate_polymarket_5m_crypto_fee(fills[0].shares, 0.90)
+
+
+def test_r22_vwap_overextension_cap_blocks_extreme_spot_z():
+    """R22 (MAX_VWAP_Z=2.8) blocks extreme rubber-band spot extension when enabled while leaving default off."""
+    from polybot.filters import FilterEngine
+
+    fe_default = FilterEngine(StrategyConfig(max_vwap_z=None))
+    assert fe_default.check_vwap_overextension(4.5) is None
+
+    fe_r22 = FilterEngine(StrategyConfig(max_vwap_z=2.8))
+    assert fe_r22.check_vwap_overextension(2.7) is None
+    err = fe_r22.check_vwap_overextension(3.1)
+    assert err is not None and "R22" in err

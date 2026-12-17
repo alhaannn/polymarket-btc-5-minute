@@ -227,7 +227,7 @@ class CapitalManager:
         tot_before = self.state.total_equity_cents
 
         if auto_rebalance:
-            if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+            if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
                 new_prot_cents = min(new_total_cents, prot_before) if self.sizing_mode == "vault_10" else 0
                 new_active_cents = new_total_cents - new_prot_cents
                 if self.sizing_mode == "vault_10" and new_total_cents > 0 and (
@@ -452,7 +452,7 @@ class CapitalManager:
                 f"Invariant 4 violated: Total equity ({self.state.total_equity_cents}c) != "
                 f"Active ({self.state.active_capital_cents}c) + Protected ({self.state.protected_capital_cents}c)"
             )
-        if self.sizing_mode not in ("vault_10", "smooth_10", "vol_adapt") and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
+        if self.sizing_mode not in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
             violations.append("Protected capital > 0 before $44 milestone activation")
 
         if violations:
@@ -488,6 +488,41 @@ class CapitalManager:
         vr = (vol_regime or "low").lower()
         pct = 0.12 if vr == "low" else (0.09 if vr == "medium" else 0.05)
         raw = round(active * pct, 2)
+        return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
+
+    def get_regime_kelly_stake_usd(
+        self,
+        er_120s: float = 1.0,
+        vol_ratio: float = 1.0,
+        model_prob: float = 0.95,
+        entry_price: float = 0.90,
+        active_capital_usd: Optional[float] = None,
+    ) -> float:
+        """
+        C11_RegimeFilteredKelly Sizing ($10.00 Seed / $1.00 Sub-$10 Floor):
+        - If active < $1.00: $0.00
+        - If active < $10.00: $1.00 base floor
+        - Otherwise: quarter-Kelly capped at 15%, scaled by Kaufman ER_120s and inverse vol_ratio.
+        """
+        active = self.state.active_capital if active_capital_usd is None else float(active_capital_usd)
+        if active + 1e-9 < self.vault_min_stake_usd:
+            return 0.0
+        if active < 10.0:
+            return float(self.vault_min_stake_usd)
+
+        from polybot.execution.fees import POLYMARKET_5M_CRYPTO_FEE_COEFF
+        px = max(0.01, min(0.99, float(entry_price)))
+        fee_rate = POLYMARKET_5M_CRYPTO_FEE_COEFF * (1.0 - px)
+        c_eff = max(0.01, min(0.99, px * (1.0 + fee_rate)))
+        b = (1.0 - c_eff) / c_eff
+        p = max(0.0, min(1.0, float(model_prob)))
+        full_kelly = max(0.0, (p * (b + 1.0) - 1.0) / b) if b > 0 else 0.0
+        kelly_frac = min(0.25 * full_kelly, 0.15)
+        er_val = max(0.0, min(1.0, float(er_120s)))
+        er_scale = max(0.35, min(1.25, 0.35 + 0.90 * er_val))
+        vol_scale = max(0.50, min(1.50, 1.0 / max(float(vol_ratio), 0.50)))
+        eff_frac = min(0.15, kelly_frac * er_scale * vol_scale)
+        raw = round(eff_frac * active, 2)
         return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
 
     def get_c10_daily_remaining_budget_usd(self, current_ts: Optional[float] = None) -> float:
@@ -582,10 +617,22 @@ class CapitalManager:
         vol_regime: str = "low",
         active_capital_usd: Optional[float] = None,
         current_ts: Optional[float] = None,
+        er_120s: float = 1.0,
+        vol_ratio: float = 1.0,
+        model_prob: float = 0.95,
+        entry_price: float = 0.90,
     ) -> float:
-        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), and vol_adapt (C5) + risk overlay."""
+        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), vol_adapt (C5), and regime_kelly (C11) + overlay."""
         if self.sizing_mode == "vol_adapt":
             base_stake = self.get_vol_adapt_stake_usd(vol_regime=vol_regime, active_capital_usd=active_capital_usd)
+        elif self.sizing_mode == "regime_kelly":
+            base_stake = self.get_regime_kelly_stake_usd(
+                er_120s=er_120s,
+                vol_ratio=vol_ratio,
+                model_prob=model_prob,
+                entry_price=entry_price,
+                active_capital_usd=active_capital_usd,
+            )
         else:
             base_stake = self.get_vault_stake_usd(active_capital_usd=active_capital_usd)
         return self.apply_risk_overlay_to_stake(base_stake, current_ts=current_ts)
@@ -724,7 +771,7 @@ class CapitalManager:
             log.warning("Trade budgets set to $0: %s", reason)
             return 0, 0
 
-        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
             return round(self.get_dynamic_edge_stake_usd(), 2), 0
 
         active_usd = self.state.active_capital
@@ -787,7 +834,7 @@ class CapitalManager:
         net_pnl_cents = int(round(net_pnl_usd * 100))
         fee_cents = int(round(fee_usd * 100))
 
-        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt"):
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
             return self._process_vault_settlement(settlement_id, net_pnl_usd, net_pnl_cents, fee_cents, day_key)
 
         active_before = self.state.active_capital_cents

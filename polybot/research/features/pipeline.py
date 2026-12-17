@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from polybot.research.features.extractors import (
+    BookMetrics,
     ChangepointMomentTracker,
     DriftTrendTracker,
     KalmanBasisFilter,
@@ -87,10 +88,10 @@ class FeatureSnapshot:
     up_last_trade_price: float
     down_last_trade_price: float
     max_feed_age_ms: float
-    up_book: Dict[str, float] = field(default_factory=dict)
-    down_book: Dict[str, float] = field(default_factory=dict)
+    up_book: Any = field(default_factory=BookMetrics)
+    down_book: Any = field(default_factory=BookMetrics)
 
-    def side_book(self, side: str) -> Dict[str, float]:
+    def side_book(self, side: str) -> Any:
         return self.up_book if side == "Up" else self.down_book
 
 

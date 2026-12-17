@@ -12,6 +12,7 @@ from polybot.research.pipeline.incumbent_benchmark import (
     discover_incumbent_enhancements,
     load_cached_challengers,
 )
+from polybot.research.pipeline.progress_monitor import PipelineProgressTracker
 from polybot.research.pipeline.unified_runner import (
     UnifiedPipelineConfig,
     UnifiedPipelineResult,
@@ -20,6 +21,7 @@ from polybot.research.pipeline.unified_runner import (
 )
 
 __all__ = [
+    "PipelineProgressTracker",
     "UnifiedPipelineConfig",
     "UnifiedPipelineResult",
     "UnifiedResearchPipeline",
