@@ -730,12 +730,19 @@ async def run_paper(
 
             now = time.time()
 
-            # Dynamic live wallet balance synchronization (sub-second polling & scaling)
-            if is_live and hasattr(engine, "get_wallet_balance") and getattr(engine, "clob_client", None) is not None and (now - last_balance_poll_ts >= 1.0):
+            # Dynamic live wallet balance synchronization (non-blocking thread polling every 3s when flat)
+            if is_live and hasattr(engine, "get_wallet_balance") and getattr(engine, "clob_client", None) is not None and (now - last_balance_poll_ts >= 3.0):
                 last_balance_poll_ts = now
                 open_exp = engine.get_open_exposure()
-                current_bal = engine.get_wallet_balance()
-                if open_exp <= 0.0 and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
+                if open_exp <= 0.0:
+                    try:
+                        current_bal = await asyncio.wait_for(
+                            asyncio.to_thread(engine.get_wallet_balance, True),
+                            timeout=2.0,
+                        )
+                    except Exception:
+                        current_bal = float(getattr(engine, "_cached_balance", 0.0) or 0.0)
+                    if current_bal > 0.0 and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
                     old_tot = capital_mgr.state.total_equity
                     capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
                     if old_tot <= 0.0 and current_bal > 0.0:

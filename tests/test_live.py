@@ -771,9 +771,19 @@ def test_live_entry_retry_on_fak_miss_and_pre_submit_skip(tmp_path: Path):
         created_at_ts=1240.0, signal_type="INITIAL",
     )
     assert engine.is_retryable_live_entry_miss(ord_init, "no orders found to match with FAK order") is True
-    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: live ask 0.87") is True
+    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: live ask 0.950 > price_max 0.940") is True
+    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: slippage 4.44% > max 1.50%") is True
+    # Downward crashes (< price_min or > drop_limit) must latch shut and NEVER retry
+    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: live ask 0.831 < price_min 0.880") is False
+    assert engine.is_retryable_live_entry_miss(ord_init, "SKIP_ADVERSE_PRE_SUBMIT: live ask 0.890 dropped >0.025 below signal 0.934") is False
     assert engine.is_retryable_live_entry_miss(ord_init, "invalid amounts") is False
     assert engine.is_retryable_live_entry_miss(ord_init, "Insufficient wallet balance") is False
+
+    # Warm balance cache avoids blocking REST call within 10s
+    import time as _t
+    engine._cached_balance = 11.04
+    engine._last_balance_ts = _t.time() - 2.0
+    assert engine.get_wallet_balance(max_age_sec=10.0) == pytest.approx(11.04)
 
     # Never retry if position already exists for this slug
     engine.open_positions["btc-updown-5m-1000"] = Position(

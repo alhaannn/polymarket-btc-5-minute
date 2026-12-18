@@ -248,7 +248,7 @@ class LiveExecutionEngine(ExecutionEngine):
         return float(submit_px)
 
     def is_retryable_live_entry_miss(self, order: Order, reason: str) -> bool:
-        """True ONLY for transient zero-fill INITIAL BUY misses (FAK no-match / pre-submit skip)."""
+        """True ONLY for transient zero-fill INITIAL BUY misses (FAK no-match or upward ask spike)."""
         if order.action != "BUY" or order.signal_type != "INITIAL":
             return False
         if getattr(order, "partial_filled", False):
@@ -260,7 +260,14 @@ class LiveExecutionEngine(ExecutionEngine):
         low = (reason or "").lower()
         if any(blk in low for blk in ("insufficient", "invalid amounts", "balance", "allowance", "signature", "already filled")):
             return False
-        return ("skip_adverse_pre_submit" in low) or ("no orders found to match" in low)
+        if "no orders found to match" in low:
+            return True
+        if "skip_adverse_pre_submit" in low:
+            # Never unlatch on downward crashes (< price_min or > drop_limit): latch shut like paper2
+            if ("< price_min" in low) or ("dropped >" in low):
+                return False
+            return ("> price_max" in low) or ("slippage" in low)
+        return False
 
     def _get_live_best_quote(self, order: Order, quote_kind: str = "ask") -> Optional[float]:
         """Fetch latest live best ask or bid from local WS side_books or REST fallback."""
@@ -300,13 +307,12 @@ class LiveExecutionEngine(ExecutionEngine):
                 log.debug("REST order book refresh warning for %s: %s", order.token_id, e)
         return None
 
-    def get_wallet_balance(self, force_refresh: bool = False) -> float:
+    def get_wallet_balance(self, force_refresh: bool = False, max_age_sec: float = 0.5) -> float:
         """Queries Polymarket CLOB for current available collateral balance in USD.
-        Implements a 500ms cache so polling every 200ms is sub-millisecond fast
-        while keeping balance virtually real-time.
+        Uses cached balance when within max_age_sec to avoid pre-submit REST latency.
         """
         now = time.time()
-        if not force_refresh and (now - self._last_balance_ts < 0.5):
+        if not force_refresh and self._last_balance_ts > 0 and (now - self._last_balance_ts < max_age_sec):
             return self._cached_balance
 
         if not self.clob_client:
@@ -491,10 +497,10 @@ class LiveExecutionEngine(ExecutionEngine):
                 if order.signal_type == "EARLY_EXIT" or order.shares <= 0 or order.shares > open_pos.shares + 1e-4:
                     order.shares = open_pos.shares
 
-        # Pre-execution wallet balance & 1% allowance buffer check (BUY only)
+        # Pre-execution wallet balance & 1% allowance buffer check (BUY only; reuse 10s background cache to avoid +150ms pre-submit stall)
         if side_str == BUY:
             try:
-                avail_bal = self.get_wallet_balance()
+                avail_bal = self.get_wallet_balance(max_age_sec=10.0)
                 if avail_bal > 0:
                     usable_bal = math.floor(avail_bal * 0.99 * 100.0) / 100.0
                     if usable_bal < 1.00:
