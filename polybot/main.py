@@ -743,26 +743,26 @@ async def run_paper(
                     except Exception:
                         current_bal = float(getattr(engine, "_cached_balance", 0.0) or 0.0)
                     if current_bal > 0.0 and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
-                    old_tot = capital_mgr.state.total_equity
-                    capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
-                    if old_tot <= 0.0 and current_bal > 0.0:
-                        dash_state.starting_equity_usd = current_bal
-                    dash_cap = _build_capital_dash_payload(
-                        capital_mgr,
-                        engine,
-                        strat,
-                        sizing_mode,
-                        ist_today_str(),
-                        fallback_stake_usd=float(config.strategy.stake_usd),
-                        current_ts=now,
-                    )
-                    init_b = dash_cap["current_initial_budget"]
-                    rev_b = dash_cap["current_reversal_budget"]
-                    if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and float(init_b) >= 1.0:
-                        dash_state.stake_usd = float(init_b)
-                    dash_state.update_capital(dash_cap)
-                    dash_state.add_log("BALANCE", f"Live wallet rebalanced: Total ${old_tot:.2f} -> ${current_bal:.2f} (Active: ${capital_mgr.state.active_capital:.2f}, Prot: ${capital_mgr.state.protected_capital:.2f}, Init: ${init_b}, Rev: ${rev_b})")
-                    log.info("[LIVE_BALANCE_SYNC] Wallet rebalanced: Total $%.2f -> $%.2f (Active: $%.2f, Prot: $%.2f, Init: $%s, Rev: $%s)", old_tot, current_bal, capital_mgr.state.active_capital, capital_mgr.state.protected_capital, init_b, rev_b)
+                        old_tot = capital_mgr.state.total_equity
+                        capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
+                        if old_tot <= 0.0 and current_bal > 0.0:
+                            dash_state.starting_equity_usd = current_bal
+                        dash_cap = _build_capital_dash_payload(
+                            capital_mgr,
+                            engine,
+                            strat,
+                            sizing_mode,
+                            ist_today_str(),
+                            fallback_stake_usd=float(config.strategy.stake_usd),
+                            current_ts=now,
+                        )
+                        init_b = dash_cap["current_initial_budget"]
+                        rev_b = dash_cap["current_reversal_budget"]
+                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and float(init_b) >= 1.0:
+                            dash_state.stake_usd = float(init_b)
+                        dash_state.update_capital(dash_cap)
+                        dash_state.add_log("BALANCE", f"Live wallet rebalanced: Total ${old_tot:.2f} -> ${current_bal:.2f} (Active: ${capital_mgr.state.active_capital:.2f}, Prot: ${capital_mgr.state.protected_capital:.2f}, Init: ${init_b}, Rev: ${rev_b})")
+                        log.info("[LIVE_BALANCE_SYNC] Wallet rebalanced: Total $%.2f -> $%.2f (Active: $%.2f, Prot: $%.2f, Init: $%s, Rev: $%s)", old_tot, current_bal, capital_mgr.state.active_capital, capital_mgr.state.protected_capital, init_b, rev_b)
 
             time_state = session_mgr.sync(now)
             window_start = int(time_state.window_start_ts)
