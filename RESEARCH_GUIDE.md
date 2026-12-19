@@ -1,0 +1,75 @@
+# RESEARCH_GUIDE.md — Quantitative Universe, Kaggle Pipeline & Validation Standard
+
+> Consolidated standalone reference replacing `KAGGLE_RESEARCH_ARCHITECTURE.md`, `RESEARCH_UNIVERSE_EXPANSION.md`, `kaggle/README.md`, `ULTIMATE_SYSTEM_SELECTION.md`, `7_DAY_RESEARCH_RULES.md`, and `3_DAY_PROFITABILITY_PLAN.md`.
+> - For current EC2 fleet state & deployed strategies: [PROJECT_STATE.md](./PROJECT_STATE.md)
+> - For codebase navigation: [AGENTS.md](./AGENTS.md)
+
+---
+
+## 1. Key Historical Findings (Why We Use What We Run Today)
+
+1. **Resolution & Calibration:** Polymarket 5m BTC markets resolve on the `[240s, 300s]` **Chainlink 60s TWAP** vs `priceToBeat (K)`. Using `platt_a = 0.8727, platt_b = 0.0` + `RollingEWMAVol` + `400ms` simulated delay eliminated the earlier blind `0.89–0.91` Martingale bleed.
+2. **Rejection of Legacy `M13` (`CFG_0934`) & Blind Circuit Breakers (`S2`):**
+   - Earlier 7-day `15×15×5` testing picked `CFG_0934` (`M13_BnLead + R7 + C4`) under the old `0.07` fee. When re-tested in the strict `$10`-seed / `$1`-floor tournament (`paper_vs_challengers_w1`, `06_paper_vs_challengers_benchmark.ipynb`), `M13` collapsed to **`71.32%` MC ruin** and failed OOS gates, while **`M09__R07+R46`** swept the Top 5 (`2.043` OOS PF, `0.00%` MC ruin).
+   - Premature daily halts (`S2`) hurt recovery profitability; instead, `C10` (`12%` cap / `$2.05` min budget) or `C08` (`20`-trade Equity EMA throttle) protect downside without blinding early-day variance.
+3. **Week-2 `2,766`-Window Audit (`unified_w2_2766_final`) & Retirements:**
+   - Top contenders: **`M08__R46__C11+C08`** (`54.00`, `+$4.24` OOS PF `1.202`, `0.00%` `$20` MC ruin), **`M09__R22+R46__C11`** (`52.19`), and incumbent **`M09__R07+R46`** (`C4+C08` strongest multi-day paper control).
+   - **`M31_M09_M10_Confluence + R51_SpotCrossHardStop`** underperformed (`-$3.53` OOS, `PF 0.416`) and is retired from deployment.
+4. **Polymarket Nov 20, 2026 Fee Update:** Taker fee formula in `polybot/execution/fees.py` is `shares * 0.05 * p * (1 - p)` (`POLYMARKET_5M_CRYPTO_FEE_COEFF = 0.05`, maker `0%`, rebates `0%`).
+
+---
+
+## 2. Research Universe (`polybot/research/`)
+
+Implemented in `polybot/research/{models.py, rules.py, compounding.py, compatibility.py, composer.py}` with parity predictors/executors in `predictors/`, `features/`, and `engine/`:
+
+### A. Models (`M01–M31`)
+- **M01–M15 (Brownian / Legacy & Core Anchors):**
+  `M01_B0` (`220–285s`, `0.85–0.96`, `edge>=2.5%`, `z>=1.2`), `M02_B9` (`z>=1.5`, `3.0%`), `M03_B11` (`4.0%`), `M04_Wide180` (`180–285s`, `0.82–0.96`), `M05_180_245`, `M06_200_255`, `M07_E35_Z13`, **`M08_087_095`** (`0.87–0.95`, `edge>=2.5%`, `z>=1.3`), **`M09_088_094`** (`0.88–0.94`, `edge>=2.5%`, `z>=1.3`), `M10_Z16` (`z>=1.6`, `3.0%`), `M11_E45_Z11`, `M12_240_280`, `M13_BnLead`, `M14_PlattWF` (causal walk-forward Platt fit), `M15_EarlyExit` (`p_cal <= 0.35`).
+- **M16–M31 (Statistical, Microstructure & ML Models):**
+  `M16_StudentT` (`nu=5`), `M17_ParkinsonRange`, `M18_OUMeanRev` (180s VWAP OU equilibrium), `M19_MomentumDrift`, `M20_OrderbookMicroprice`, `M21_OnlineLogistic` (causal FTRL/SGD updated on settled windows only), `M22_BetaBinomial`, `M23_KalmanBasisLead` (2-state CL/BN filter), `M24_HawkesOrderflow` (`beta=0.35/s`), `M25_RegimeMixture`, `M26_ChangepointVol` (CUSUM reset), `M27_CornishFisher`, `M28_TWAPBridgeVol` (exact partial `[240s, t]` TWAP variance), `M29_NetUtilitySpread`, `M30_StackedMeta`, `M31_M09_M10_Confluence` *(archived/retired)*.
+
+### B. Trading Rules (`R01–R53`, Gated by `compatibility.py`)
+- **Pre-Entry Filters:** `R05_RegimeWF`, `R06_Skip20_22`, `R33_SessionLiqFilter`, `R38_ConsecLossCooldown`, `R39_DailyLossBrake`, `R40_MaxTradesPerHourCap`.
+- **Tick Confirmations (Non-destructive; blocked tick never locks out later ticks in window):**
+  - Window / Price / Execution: `R01_End245`, `R04_Floor087`, `R11_SprdDepth`, `R12_Start225`, `R13_Cap094`, `R14_Maker` *(tagged `MAKER_QUEUE_ESTIMATED`)*, `R15_Retry3s`, `R41_SlippageBufferGate`, `R42_TighterLateWindow`, `R43_MidPriceSpreadCap`.
+  - Trend / Momentum / Mean-Reversion: `R07_TwapLead`, `R09_Drift020`, `R16_EmaSlopeAlign`, `R17_MacdHistFilter`, `R18_KamaEfficiency`, `R19_RocSurgeGuard`, `R20_BinanceTickAccel`, `R21_Last10sNoReversal`, **`R22_ZScoreOverextCap`**, `R23_BollingerBandPullback`, `R24_TwapSpotConvergence`.
+  - Volatility / Flow / Regime / Cross-Feed: `R02_FlowGtNeg5`, `R03_FlowGt0`, `R08_VolNormLead`, `R10_VolSpk20`, `R25_VolFloorDeadband`, `R26_VolRatioBand`, `R27_RealizedJumpFilter`, `R28_ImpliedRealizedGap`, `R29_OrderbookImbalance`, `R30_BinanceVolSurge`, `R31_OFIAlignment`, `R32_TrendChopGate`, `R34_HighVolDowngrade`, `R35_DualFeedAgree`, `R36_PersistentSideHold`, `R37_CrossBookMidCheck`, `R49_AdaptiveEdgeFloor`, `R50_RollingWinRateThrottle`, `R53_TightChopGuard` (`ER_120s >= 0.35`).
+- **Sizing Modifiers (Applied post-compounding, clamped to `[min $1.00, cap]`):** `R47_DepthCappedStake`, `R48_ConfidenceTierMultiplier`.
+- **Post-Entry Exits:** `R44_DynamicProbStop`, `R45_ProfitLockTakeProfit`, **`R46_TrailingProbStop`** (`peak_p - p_cal >= 0.28`, `best_bid - p_cal >= 0.05`, `tau >= 20s`), `R51_SpotCrossHardStop` *(retired)*.
+
+### C. Compounding & Overlays (`C01–C11`)
+- **Primary Policies:** `C01_Flat1`, `C02_Smooth10`, `C03_EdgeKelly`, **`C04_Vault`** (`10%` active, `$1` floor, `8.75%` skim at `+$5` milestones), `C05_VolAdapt`, `C06_CPPDDThrottled`, `C07_InverseRiskBudget`, `C09_FixedRatioDelta`, **`C11_RegimeFilteredKelly`** (`ER_120s` & inverse-vol scaled fractional Kelly).
+- **Non-Multiplicative Overlays (Dual-compatible):** **`C08_EquityEMAOverlay`** (20-trade EMA drawdown throttle, min `0.50x`), **`C10_DailyRiskCapOverlay`** (`12%` daily cap, `$2.05` floor).
+
+---
+
+## 3. Kaggle S3 → Parquet → Research Workflow
+
+### Required Kaggle Secrets (Never Hardcode or Commit)
+Configure under Kaggle **Add-ons → Secrets** with **Internet = On**:
+- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` *(optional `AWS_SESSION_TOKEN`)* — read `raw/*` & `status/*`, read/write `research/*`
+- `S3_ARCHIVE_BUCKET` (default `alphora-polymarket-btc-archive`), `AWS_REGION` (default `eu-west-1`)
+
+### Notebook Workflow (`kaggle/notebooks/`)
+1. **Primary Weekly Run — `05_unified_research_pipeline.ipynb` (`RUN_MODE="weekend_incremental"`):**
+   - Copies prior attached `parquet_cache` (`/kaggle/input/...`) and fetches **only new** `raw/<ws>.tar.gz` archives into flat `float32`/`int64` L2 Parquet shards (`B=100` batches, deletes `.tar.gz` immediately after each batch).
+   - Phase-separated RAM architecture: precomputes slotted `dev_panels` (compact `float32` `l2_packed`) + strips head raw arrays → Stage A/B search + Leave-One-Out pruning (SQLite + S3 checkpoints every 12 configs) → frees `dev_panels` + `malloc_trim(0)` → precomputes `oos_panels` → Stage C/D under `$10`/`$20` seed (`sub_initial_base_bet=True`, `$1` floor) → `10,000`-path chunked block-bootstrap Monte Carlo (`$10` & `$20` + cost/cold-streak/WR-haircut stress) → Committee Funnel (`Top 10 -> 5 -> 3 -> 1`) → exports 10 artifacts to `s3://<bucket>/research/runs/<export_run_id>/`.
+   - `FORCE_INCLUDE_SPECS` always includes deployed/candidate baselines (`M08__R46`, `M09__R22+R46`, `M09__R07+R46`) head-to-head.
+   - Note: Attach refreshed `polymarketbot` repo (or `git clone -b feature/new-5m-strategy` into `/kaggle/working/polymarketbot`) so Kaggle executes latest code.
+2. **Tournament / Custom Benchmark — `06_paper_vs_challengers_benchmark.ipynb`:** Compares EC2 incumbents vs challengers with overfitting diagnostics (`pf_retention_ratio`, `wr_decay_pct`).
+3. **Standalone Modular Notebooks (`00..04`):** `00_s3_etl_to_parquet.ipynb` (ETL only) and `01..04` (individual stage notebooks).
+
+### Validation & Promotion Gates
+- **Two-Tier OOS Sample Standard (`oos_validator.py`):**
+  - *Interim Discovery (`INTERIM_DISCOVERY_PASS`):* `< 14` days archive — exploratory ranking only.
+  - *Final Promotion (`FINAL_PROMOTION_CERTIFIED`):* **`>= 14` days** (`~4,032+` windows) required before certifying daily consistency & live promotion.
+- **Committee Rubric (`committee.py`, 0–100 weighted):** Net Profit `20%` + Risk-Adj (`Sharpe`/`Calmar`) `20%` + Preservation (`p95 DD`/`Ruin`) `20%` + Daily Consistency `15%` + Regime Balance `15%` + Execution/OOS Retention `10%`. Hard non-compensatory gates reject negative OOS PnL, `OOS PF < 1.05`, expectancy retention collapse `< 0.35`, or MC ruin failures; ties emit `INCONCLUSIVE`.
+- **Zero-Leakage & CPU/GPU Rule:** Causal online models (`M14`, `M21`, `M22`, `M30`) and path-dependent rules (`R05`, `R38–R40`, `R49–R50`) always execute on chronological stateful CPU replay; GPU (`auto`) accelerates `10,000`-path Monte Carlo.
+
+### Sync Lightweight Results Back Locally
+```bash
+# Default --light (<5 MB: FINAL_RECOMMENDATION.md, validation_report.md, leaderboard_summary.csv, committee_selection.json, dataset_manifest.json, etc.)
+python scripts/fetch_kaggle_results.py --run-id <export_run_id>
+```
+Pass `--full` only when raw `.parquet`/`.jsonl` dumps are explicitly required.
