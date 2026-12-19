@@ -69,7 +69,7 @@ def _norm_score(val: float, lo: float, hi: float) -> float:
 
 def score_candidate(cand: CommitteeCandidate) -> Tuple[float, Dict[str, float]]:
     """
-    Weighted 0-100 Quantitative Rubric (Section 13.1 of KAGGLE_RESEARCH_ARCHITECTURE.md):
+    Weighted 0-100 Quantitative Rubric (see RESEARCH_GUIDE.md):
       Net Profitability (20%) + Risk-Adjusted (20%) + DD/Preservation (20%) +
       Daily Consistency (15%) + Regime Adaptability (15%) + Execution/OOS (10%)
     """

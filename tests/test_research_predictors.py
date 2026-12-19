@@ -260,7 +260,7 @@ def test_all_30_models_execute_and_produce_valid_probabilities(tmp_path: Path):
 
 def test_strict_zero_future_leakage_invariance_across_online_models(tmp_path: Path):
     """
-    Causal leakage gate (Section 18.2 of KAGGLE_RESEARCH_ARCHITECTURE.md):
+    Causal leakage gate (see RESEARCH_GUIDE.md):
     Corrupting/inverting all windows after index T=19 MUST leave every prediction
     and every online parameter state (M14, M21, M22, M30) for windows <= 19
     bit-for-bit identical.
