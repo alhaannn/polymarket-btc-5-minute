@@ -200,15 +200,21 @@ class PaperExecutionEngine(ExecutionEngine):
                 is_5m_crypto=bool(getattr(self.config, "use_5m_crypto_fee", False)),
             )
 
-            # Enforce price_max and minimum net edge after 400ms latency for Edge strategy
+            # Enforce price_min, price_max, and optional minimum net edge after simulated latency for Edge strategy
             if strat_name == "edge":
+                p_min = float(getattr(self.config, "price_min", 0.0) or 0.0)
+                if p_min > 0 and avg_price < p_min - 1e-5:
+                    order.status = "REJECTED"
+                    order.reject_reason = f"post-latency fill {avg_price:.3f} < price_min {p_min:.3f}"
+                    log.warning("Taker BUY rejected: %s", order.reject_reason)
+                    return None
                 p_max = float(getattr(self.config, "price_max", 1.0) or 1.0)
                 if avg_price > p_max + 1e-5:
                     order.status = "REJECTED"
                     order.reject_reason = f"post-latency fill {avg_price:.3f} > price_max {p_max:.3f}"
                     log.warning("Taker BUY rejected: %s", order.reject_reason)
                     return None
-                if order.model_prob > 0:
+                if bool(getattr(self.config, "enforce_post_latency_edge", True)) and order.model_prob > 0:
                     fee_per_share = (fee / shares) if shares > 0 else 0.0
                     post_edge = order.model_prob - avg_price - fee_per_share
                     req_edge = order.min_edge if order.min_edge > 0 else float(getattr(self.config, "min_edge", 0.0) or 0.0)
@@ -298,6 +304,20 @@ class PaperExecutionEngine(ExecutionEngine):
             return fill
 
         return None
+
+    def is_retryable_entry_miss(self, order: Order, reason: str) -> bool:
+        """True ONLY for transient zero-fill INITIAL BUY misses (matching Live's retry policy)."""
+        if order.action != "BUY" or order.signal_type != "INITIAL":
+            return False
+        if order.slug in self.open_positions:
+            return False
+        if any(f.slug == order.slug and f.action == "BUY" for f in self.all_fills):
+            return False
+        low = (reason or "").lower()
+        # Never unlatch on downward crashes (< price_min or > adverse drop limit)
+        if ("adverse drop" in low) or ("< price_min" in low):
+            return False
+        return any(tok in low for tok in ("slippage", "> price_max", "insufficient depth", "post-latency edge"))
 
     def _evaluate_maker(
         self,

@@ -562,6 +562,23 @@ async def run_paper(
             config.live.live_pre_submit_adverse_drop,
             float(getattr(config.strategy, "max_slippage", 0.015) or 0.0) * 100.0,
         )
+    elif not is_live and int(getattr(config.strategy, "entry_retry_max_attempts", 1) or 1) > 1:
+        paper_max_att = int(config.strategy.entry_retry_max_attempts)
+        paper_cd = float(getattr(config.strategy, "entry_retry_cooldown_sec", 2.0) or 2.0)
+        for s_item in strategies.values():
+            if isinstance(s_item, EdgeStrategy) and hasattr(s_item, "configure_entry_retries"):
+                s_item.configure_entry_retries(
+                    max_attempts=paper_max_att,
+                    retry_cooldown_sec=paper_cd,
+                )
+        log.info(
+            "PAPER LIVE-PARITY CONFIG | max_attempts=%d cooldown=%.1fs latency=%dms adverse_drop=%.3f post_latency_edge=%s",
+            paper_max_att,
+            paper_cd,
+            int(getattr(config.strategy, "latency_ms", 400) or 0),
+            float(getattr(config.strategy, "reject_adverse_price_drop", 0.0) or 0.0),
+            bool(getattr(config.strategy, "enforce_post_latency_edge", True)),
+        )
 
     from polybot.multi_market import MultiMarketOrchestrator
     from polybot.capital.cell import CellStatus, MarketCellManager
@@ -659,6 +676,30 @@ async def run_paper(
                     s._max_entry_attempts,
                     reason,
                     config.live.live_entry_retry_cooldown_sec,
+                )
+        elif (
+            not is_live
+            and isinstance(s, EdgeStrategy)
+            and int(getattr(config.strategy, "entry_retry_max_attempts", 1) or 1) > 1
+            and hasattr(engine, "is_retryable_entry_miss")
+            and hasattr(s, "on_live_entry_retry_eligible")
+            and engine.is_retryable_entry_miss(rej_order, reason)
+        ):
+            paper_cd = float(getattr(config.strategy, "entry_retry_cooldown_sec", 2.0) or 2.0)
+            unlatched = s.on_live_entry_retry_eligible(
+                reason=reason,
+                current_ts=time.time(),
+                cooldown_sec=paper_cd,
+                has_open_or_partial=(rej_order.slug in engine.open_positions),
+            )
+            if unlatched:
+                log.info(
+                    "[PAPER_ENTRY_RETRY_ARMED] %s attempt=%d/%d (%s) -> cooldown=%.1fs",
+                    rej_order.slug,
+                    s._entry_attempts,
+                    s._max_entry_attempts,
+                    reason,
+                    paper_cd,
                 )
         elif hasattr(s, "on_order_rejected"):
             s.on_order_rejected(rej_order.signal_type, cooldown_sec=1.0, current_ts=time.time())

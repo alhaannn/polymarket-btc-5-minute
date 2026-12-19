@@ -196,6 +196,9 @@ class StrategyConfig:
     trailing_prob_min_rem_sec: float = 20.0
     trailing_prob_min_exit_edge: float = 0.05
     max_vwap_z: Optional[float] = None
+    enforce_post_latency_edge: bool = True
+    entry_retry_max_attempts: int = 1
+    entry_retry_cooldown_sec: float = 2.0
     strategy_variant: str = ""
     bot_label: str = ""
 
@@ -279,6 +282,9 @@ class StrategyConfig:
             trailing_prob_min_rem_sec=_get_env_val("TRAILING_PROB_MIN_REM_SEC", 20.0, float),
             trailing_prob_min_exit_edge=_get_env_val("TRAILING_PROB_MIN_EXIT_EDGE", 0.05, float),
             max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
+            enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
+            entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),
+            entry_retry_cooldown_sec=_get_env_val("ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
             strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
             bot_label=os.getenv("BOT_LABEL", ""),
         )

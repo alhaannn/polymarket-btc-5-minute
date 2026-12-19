@@ -295,3 +295,118 @@ def test_paper_execution_blocks_post_latency_edge_erosion_and_price_max():
     fills_ok = eng_std.process_pending_orders(current_ts=1002.41, books={"Up": b3})
     assert len(fills_ok) == 1
     assert fills_ok[0].price == pytest.approx(0.890)
+
+
+def test_paper_live_parity_price_min_floor_and_optional_edge_gate():
+    """Verify paper rejects crash fills < price_min and respects enforce_post_latency_edge=False."""
+    cfg = StrategyConfig(
+        strategy_name="edge",
+        latency_ms=200,
+        price_min=0.88,
+        price_max=0.94,
+        max_slippage=0.015,
+        reject_adverse_price_drop=0.025,
+        min_edge=0.025,
+        enforce_post_latency_edge=False,
+        use_5m_crypto_fee=True,
+    )
+    engine = PaperExecutionEngine(cfg)
+
+    # 1. Crash fill below price_min (0.89 -> 0.83) must reject with '< price_min' or 'adverse drop'
+    ord_crash = Order(
+        order_id="ord-crash", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.89, usd_amount=1.0, shares=1.12,
+        created_at_ts=1000.0, latency_ms=200, trigger_prob=0.89, model_prob=0.94, min_edge=0.025,
+    )
+    engine.submit_order(ord_crash)
+    b_crash = TokenOrderBook("tok-up")
+    b_crash.apply_snapshot([{"price": "0.82", "size": "100"}], [{"price": "0.83", "size": "100"}])
+    assert len(engine.process_pending_orders(current_ts=1000.21, books={"Up": b_crash})) == 0
+    assert ord_crash.status == "REJECTED"
+    assert engine.is_retryable_entry_miss(ord_crash, ord_crash.reject_reason) is False
+
+    # 2. +1c tick (0.93 -> 0.94) inside price_max & max_slippage fills when enforce_post_latency_edge=False
+    ord_tick = Order(
+        order_id="ord-tick", slug="btc-updown-5m-2000", side="Up", action="BUY",
+        order_type="taker", price=0.93, usd_amount=1.0, shares=1.08,
+        created_at_ts=1001.0, latency_ms=200, trigger_prob=0.93, model_prob=0.96, min_edge=0.025,
+    )
+    engine.submit_order(ord_tick)
+    b_tick = TokenOrderBook("tok-up")
+    b_tick.apply_snapshot([{"price": "0.93", "size": "100"}], [{"price": "0.94", "size": "100"}])
+    fills = engine.process_pending_orders(current_ts=1001.21, books={"Up": b_tick})
+    assert len(fills) == 1
+    assert fills[0].price == pytest.approx(0.94)
+
+
+def test_paper_entry_retry_policy_and_strategy_loop():
+    """Verify paper retry helper retries transient misses (3x / 2s cooldown) and latches on downward crashes."""
+    from polybot.execution.base import Position
+    from polybot.feeds.health import FeedHealthTracker
+    from polybot.strategy import EdgeStrategy
+
+    cfg = StrategyConfig(
+        strategy_name="edge",
+        entry_start_sec=220.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.01,
+        z_min=0.5,
+        min_lead_usd=5.0,
+        use_twap_model=False,
+        require_twap_lead=False,
+        latency_ms=200,
+        reject_adverse_price_drop=0.025,
+        enforce_post_latency_edge=False,
+        entry_retry_max_attempts=3,
+        entry_retry_cooldown_sec=2.0,
+        stake_usd=1.0,
+    )
+    engine = PaperExecutionEngine(cfg)
+
+    ord_init = Order(
+        order_id="ord-init", slug="btc-updown-5m-1000", side="Up", action="BUY",
+        order_type="taker", price=0.91, usd_amount=1.0, shares=1.09,
+        created_at_ts=1240.0, signal_type="INITIAL",
+    )
+    assert engine.is_retryable_entry_miss(ord_init, "slippage 2.20% > max 1.50%") is True
+    assert engine.is_retryable_entry_miss(ord_init, "post-latency fill 0.950 > price_max 0.940") is True
+    assert engine.is_retryable_entry_miss(ord_init, "insufficient depth for btc-updown-5m-1000 Up") is True
+    assert engine.is_retryable_entry_miss(ord_init, "adverse drop: fill 0.890 < trigger 0.930 - 0.025") is False
+    assert engine.is_retryable_entry_miss(ord_init, "post-latency fill 0.850 < price_min 0.880") is False
+
+    # Position already open -> never retry
+    engine.open_positions["btc-updown-5m-1000"] = Position(
+        slug="btc-updown-5m-1000", side="Up", shares=1.1, avg_entry_price=0.91,
+        total_cost_usd=1.0, total_fees_usd=0.005, opened_at_ts=1240.0,
+    )
+    assert engine.is_retryable_entry_miss(ord_init, "slippage 2.20% > max 1.50%") is False
+
+    # Strategy 3-attempt retry with 2.0s cooldown
+    strat = EdgeStrategy(cfg)
+    strat.configure_entry_retries(max_attempts=cfg.entry_retry_max_attempts, retry_cooldown_sec=cfg.entry_retry_cooldown_sec)
+    strat.reset_window(window_start=1000, strike_price_K=80000.0)
+    for i in range(15):
+        strat.ewma_vol.update(80000.0 + i * 2, 1000.0 + i)
+
+    health = FeedHealthTracker()
+    health.record_tick("chainlink", 80200.0, 1245000)
+    b_up = TokenOrderBook("tok-up")
+    b_dn = TokenOrderBook("tok-dn")
+    b_up.apply_snapshot([{"price": "0.89", "size": "100"}], [{"price": "0.91", "size": "100"}])
+    b_dn.apply_snapshot([{"price": "0.07", "size": "100"}], [{"price": "0.09", "size": "100"}])
+    books = {"Up": b_up, "Down": b_dn}
+
+    s1 = strat.on_tick(80200.0, 1240.0, books, health)
+    assert s1 is not None and strat.on_live_entry_retry_eligible("slippage 2.2%", current_ts=1240.0) is True
+    assert strat.on_tick(80200.0, 1241.0, books, health) is None  # cooldown active
+    health.record_tick("chainlink", 80200.0, 1242500)
+    s2 = strat.on_tick(80200.0, 1242.5, books, health)
+    assert s2 is not None and strat.on_live_entry_retry_eligible("slippage 2.2%", current_ts=1242.5) is True
+    health.record_tick("chainlink", 80200.0, 1245000)
+    s3 = strat.on_tick(80200.0, 1245.0, books, health)
+    assert s3 is not None
+    assert strat.on_live_entry_retry_eligible("slippage 2.2%", current_ts=1245.0) is False
+    assert strat.has_traded is True
+
