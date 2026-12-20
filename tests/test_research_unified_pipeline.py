@@ -222,7 +222,7 @@ def test_unified_pipeline_resume_and_complete_s3_restore_and_export(tmp_path: Pa
     res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
 
     assert res.mode == "resume_and_complete"
-    assert res.restored_cached_count >= 32  # 31 A_MODEL + 1 B1_PAIR preserved cleanly!
+    assert res.restored_cached_count >= 37  # 36 A_MODEL + 1 B1_PAIR preserved cleanly!
     assert any(k == "research/checkpoints/kaggle_run_phase2/experiment_ledger.db" for k in mock_s3.get_keys)
     # Bounded depth respected
     assert all(len(rids) <= 4 for _, rids, _ in res.signal_sets)
@@ -252,8 +252,10 @@ def test_unified_pipeline_resume_and_complete_s3_restore_and_export(tmp_path: Pa
         git_commit_sha="new_sha_999",
     )
     a_rows = check_ledger.fetch_all_records(stage="A_MODEL", all_runs=True)
+    a_rule_rows = check_ledger.fetch_all_records(stage="A_RULE", all_runs=True)
     check_ledger.close()
-    assert len(a_rows) == 31
+    assert len(a_rows) == 36
+    assert len(a_rule_rows) > 0
     assert all(r["git_commit_sha"] == "old_sha_123" for r in a_rows)
 
 
@@ -330,15 +332,22 @@ def test_notebook_05_unified_valid_nbformat_and_defaults():
     assert "INCLUDE_INCUMBENTS = False" in joined
     assert "SUB_INITIAL_BASE_BET = True" in joined
     assert "BASE_STAKE_USD = 1.0" in joined
-    assert "TOP_K_MODELS = 3" in joined
+    assert "TOP_K_MODELS = 4" in joined
     assert "SEEDS_PER_ANCHOR = 2" in joined
-    assert "BEAM_WIDTH = 3" in joined
-    assert "MAX_RULE_DEPTH = 4" in joined
-    assert "EXPANSION_STEPS = 2" in joined
+    assert "BEAM_WIDTH = 4" in joined
+    assert "MAX_RULE_DEPTH = 6" in joined
+    assert "EXPANSION_STEPS = 4" in joined
     assert "SUB_BATCH_SIZE = 12" in joined
+    assert UnifiedPipelineConfig().top_k_models == 4
+    assert UnifiedPipelineConfig().beam_width == 4
+    assert UnifiedPipelineConfig().max_rule_depth == 6
+    assert UnifiedPipelineConfig().expansion_steps == 4
+    assert UnifiedPipelineConfig().b1_rule_limit == 16
     assert "CONSOLE_LOG_INTERVAL_SEC" in joined
     assert "FORCE_INCLUDE_SPECS" in joined
     assert "R54_PersistedBidStop" in joined
+    assert "M32_KalmanTight235" in joined
+    assert "M33_TWAPBridgeTight240" in joined
     assert any("R54_PersistedBidStop" in r for _, r in UnifiedPipelineConfig().force_include_specs)
     assert "RESTORE_CHECKPOINT_IDS" in joined
     assert "TARGET_S3_WINDOWS" in joined
@@ -412,8 +421,8 @@ def test_unified_pipeline_merges_dual_checkpoints_and_sub_batches(tmp_path: Path
     )
     res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
 
-    # Restored BOTH the 30 A_MODEL rows from kaggle_run_phase2 AND the 1 B1_PAIR row from kaggle_run_phase2_final
-    assert res.restored_cached_count >= 31
+    # Restored BOTH the 36 A_MODEL rows from kaggle_run_phase2 AND the 1 B1_PAIR row from kaggle_run_phase2_final
+    assert res.restored_cached_count >= 36
     assert any(mid == "M10_Z16" for mid, _, _ in res.signal_sets)
     # Small sub_batch_size=3 flushed S3 checkpoints multiple times during Stage B!
     assert len(ckpt_uploads) >= 3
@@ -575,8 +584,8 @@ def test_weekend_incremental_restores_across_midnight_rollover_and_forces_baseli
     )
     res = UnifiedResearchPipeline(cfg, s3_client=mock_s3, bucket="test-bucket").run()
 
-    # 1. Restored all 31 A_MODEL checkpoints automatically from `kaggle_run_weekly_20261216` across UTC rollover
-    assert res.restored_cached_count >= 31
+    # 1. Restored all 36 A_MODEL checkpoints automatically from `kaggle_run_weekly_20261216` across UTC rollover
+    assert res.restored_cached_count >= 36
     assert any(k == "research/checkpoints/kaggle_run_weekly_20261216/experiment_ledger.db" for k in mock_s3.get_keys)
     # 2. Ongoing checkpoints in weekend_incremental sync under `checkpoint_run_id` (`unified_w2_test`)
     assert "research/checkpoints/unified_w2_test/experiment_ledger.db" in mock_s3.objects

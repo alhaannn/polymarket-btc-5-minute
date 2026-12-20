@@ -12,6 +12,7 @@ from polybot.research.predictors.advanced_models import (
     CornishFisherPredictor,
     HawkesOrderflowPredictor,
     KalmanBasisPredictor,
+    KalmanStudentTPredictor,
     M31ConfluencePredictor,
     MomentumDriftPredictor,
     NetUtilitySpreadPredictor,
@@ -59,6 +60,11 @@ PREDICTOR_CLASS_MAP: Dict[str, Type[BasePredictor]] = {
     "M29_NetUtilitySpread": NetUtilitySpreadPredictor,
     "M30_StackedMeta": StackedMetaPredictor,
     "M31_M09_M10_Confluence": M31ConfluencePredictor,
+    "M32_KalmanTight235": KalmanBasisPredictor,
+    "M33_TWAPBridgeTight240": TWAPBridgeVolPredictor,
+    "M34_KalmanStudentT": KalmanStudentTPredictor,
+    "M35_LateZ16TWAP": BrownianPlattPredictor,
+    "M36_HawkesTight230": HawkesOrderflowPredictor,
 }
 
 

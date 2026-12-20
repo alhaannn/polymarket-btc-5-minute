@@ -30,10 +30,16 @@ def test_exact_universe_counts_and_uniqueness():
     all_rules = list_rules()
     all_comp = list_compounding()
 
-    assert len(all_models) == 31
-    assert len(MODEL_REGISTRY) == 31
-    assert len({m.model_id for m in all_models}) == 31
-    assert len({m.short_code for m in all_models}) == 31
+    assert len(all_models) == 36
+    assert len(MODEL_REGISTRY) == 36
+    assert len({m.model_id for m in all_models}) == 36
+    assert len({m.short_code for m in all_models}) == 36
+    active_models = list_models(active_only=True)
+    assert len(active_models) == 15
+    for mid in ("M10_Z16", "M09_088_094", "M32_KalmanTight235", "M33_TWAPBridgeTight240", "M34_KalmanStudentT", "M35_LateZ16TWAP", "M36_HawkesTight230"):
+        assert get_model(mid).active_for_search is True
+    assert get_model("M13_BnLead").active_for_search is False
+    assert get_model("M31_M09_M10_Confluence").active_for_search is False
 
     assert len(all_rules) == 53
     assert len(RULE_REGISTRY) == 53
@@ -50,7 +56,7 @@ def test_existing_components_preserved_and_legacy_aliases_work():
     existing_models = list_models(existing_only=True)
     new_models = list_models(existing_only=False)
     assert len(existing_models) == 15
-    assert len(new_models) == 16
+    assert len(new_models) == 21
 
     legacy_model_ids = [
         "M1_B0", "M2_B9", "M3_B11", "M4_Wide180", "M5_180_245",

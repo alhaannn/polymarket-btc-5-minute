@@ -81,16 +81,16 @@ class UnifiedPipelineConfig:
     train_ratio: float = 0.45
     val_ratio: float = 0.25
 
-    top_k_models: int = 3
+    top_k_models: int = 4
     seeds_per_anchor: int = 2
-    beam_width: int = 3
-    max_rule_depth: int = 4
-    expansion_steps: int = 2
+    beam_width: int = 4
+    max_rule_depth: int = 6
+    expansion_steps: int = 4
     sub_batch_size: int = 12
-    b1_rule_limit: int = 20
-    b1_pair_limit: int = 40
-    b3_max_generations: int = 3
-    b3_mutations: int = 6
+    b1_rule_limit: int = 16
+    b1_pair_limit: int = 30
+    b3_max_generations: int = 1
+    b3_mutations: int = 3
 
     n_mc_simulations: int = 10_000
     mc_backend: str = "auto"
@@ -107,6 +107,9 @@ class UnifiedPipelineConfig:
         ("M08_087_095", ("R54_PersistedBidStop",)),
         ("M09_088_094", ("R22_ZScoreOverextCap", "R54_PersistedBidStop")),
         ("M09_088_094", ("R07_TwapLead", "R54_PersistedBidStop")),
+        ("M10_Z16", ("R54_PersistedBidStop",)),
+        ("M32_KalmanTight235", ("R54_PersistedBidStop",)),
+        ("M33_TWAPBridgeTight240", ("R54_PersistedBidStop",)),
     )
     target_s3_window_count: Optional[int] = None
     initial_equity_usd: float = 20.0
@@ -511,10 +514,10 @@ class UnifiedResearchPipeline:
                     for c in cfgs
                 ]
 
-            # Step 4: Stage A (Models) & Bounded Step-Checkpointed Stage B1/B2/B3
+            # Step 4: Stage A (15 Active Models + Single-Rule Screen) & Curated 6-Rule Stage B1/B2/B3
             progress.set_stage("[4/6] Stage A/B Discovery", total=0, unit="configs", substep="A_MODEL", reset_best=True)
-            self._log(f"[4/6] Running Stage A & Bounded Step-Checkpointed Stage B (top_k={self.cfg.top_k_models}, B={self.cfg.beam_width}, max_k={self.cfg.max_rule_depth})...")
-            stage_a = generate_stage_a_candidates(anchor_models=("M01_B0", "M13_BnLead", "M23_KalmanBasisLead"))
+            self._log(f"[4/6] Running Stage A (15 active models + A_RULE screen) & Deep Stage B (top_k={self.cfg.top_k_models}, B={self.cfg.beam_width}, max_k={self.cfg.max_rule_depth}, steps={self.cfg.expansion_steps})...")
+            stage_a = generate_stage_a_candidates(anchor_models=("M01_B0", "M13_BnLead", "M23_KalmanBasisLead"), active_only=True)
             model_results = sorted(eval_batch(stage_a["models_solo"], "A_MODEL"), key=lambda x: x.score, reverse=True)
             top_anchors = [r.config.model.model_id for r in model_results[: self.cfg.top_k_models]]
             self._log(
@@ -522,18 +525,52 @@ class UnifiedResearchPipeline:
                 + ", ".join(f"{r.config.model.model_id}({r.score:.2f}, {r.trades}t)" for r in model_results[: self.cfg.top_k_models])
             )
 
-            rule_pool = [r.rule_id for r in list_rules()]
+            # Screen all rules individually once atop top anchor to form a curated rule pool (saving >50% B2/B3 beam fan-out)
+            rule_anchor = top_anchors[0] if top_anchors else "M09_088_094"
+            all_rule_ids = [r.rule_id for r in list_rules()]
+            pinned_core_rules = (
+                "R07_TwapLead",
+                "R22_ZScoreOverextCap",
+                "R41_SlippageBufferGate",
+                "R46_TrailingProbStop",
+                "R53_TightChopGuard",
+                "R54_PersistedBidStop",
+            )
+            rule_screen_cfgs = [
+                compose_configuration(rule_anchor, [rid], ["C01_Flat1"])
+                for rid in all_rule_ids
+                if validate_configuration(rule_anchor, [rid], ["C01_Flat1"]).is_valid
+            ]
+            rule_screen_results = sorted(eval_batch(rule_screen_cfgs, "A_RULE"), key=lambda x: x.score, reverse=True)
+            r_limit = max(1, int(self.cfg.b1_rule_limit))
+            curated_pool: List[str] = [rid for rid in pinned_core_rules if rid in all_rule_ids]
+            for res in rule_screen_results:
+                rid = res.config.rules[0].rule_id
+                if rid not in curated_pool:
+                    curated_pool.append(rid)
+                if len(curated_pool) >= r_limit:
+                    break
+            for rid in all_rule_ids:
+                if rid not in curated_pool:
+                    curated_pool.append(rid)
+                if len(curated_pool) >= r_limit:
+                    break
+            rule_pool = curated_pool[:r_limit]
+            self._log(f"      Curated {len(rule_pool)}-rule pool (anchor={rule_anchor}): {rule_pool}")
+
             is_fast_weekend = self.cfg.mode == "weekend_incremental"
-            r_limit = min(self.cfg.b1_rule_limit, 15) if is_fast_weekend else self.cfg.b1_rule_limit
-            p_limit = min(self.cfg.b1_pair_limit, 25) if is_fast_weekend else self.cfg.b1_pair_limit
-            b_steps = min(self.cfg.expansion_steps, 2) if is_fast_weekend else self.cfg.expansion_steps
-            b3_gens = min(self.cfg.b3_max_generations, 2) if is_fast_weekend else self.cfg.b3_max_generations
+            p_limit = max(1, int(self.cfg.b1_pair_limit))
+            b_steps = max(1, int(self.cfg.expansion_steps))
+            b3_gens = max(1, int(self.cfg.b3_max_generations))
+            rank_idx = {rid: idx for idx, rid in enumerate(rule_pool)}
 
             survivors_signal_sets: List[Tuple[str, List[str], float]] = []
             seen_signal_keys: Set[Tuple[str, Tuple[str, ...]]] = set()
 
             for mid in top_anchors:
-                pairs = generate_stage_b1_pairs(mid, rule_pool[:r_limit], ["C01_Flat1"])[:p_limit]
+                all_pairs = generate_stage_b1_pairs(mid, rule_pool, ["C01_Flat1"])
+                all_pairs.sort(key=lambda c: sum(rank_idx.get(r.rule_id, 999) for r in c.rules))
+                pairs = all_pairs[:p_limit]
                 b1_eval = eval_batch(pairs, "B1_PAIR")
 
                 # Include any additional restored B1_PAIR scores for `mid` from S3 checkpoint
@@ -615,7 +652,7 @@ class UnifiedResearchPipeline:
                 self._log("[4/6] Auto-including EC2 incumbents (paper, paper1, paper2 raw & +4 rules) for weekly funnel...")
                 inc_enh = discover_incumbent_enhancements(
                     batch_evaluator_fn=lambda cfgs, stg: eval_batch(cfgs, stg, record_trials=False, use_flat=False),
-                    rule_pool=rule_pool[:r_limit],
+                    rule_pool=rule_pool,
                     incumbents=EC2_INCUMBENT_SPECS,
                     beam_width=min(self.cfg.beam_width, 4),
                     max_rules=4,

@@ -333,7 +333,9 @@ def test_session_cooldowns_daily_brakes_and_dual_overlays(tmp_path: Path):
 
 def test_stage_ad_generators_unbounded_multi_rule_and_dsr():
     stage_a = generate_stage_a_candidates()
-    assert len(stage_a["models_solo"]) == 31
+    assert len(stage_a["models_solo"]) == 36
+    stage_a_active = generate_stage_a_candidates(active_only=True)
+    assert len(stage_a_active["models_solo"]) == 15
     assert len(stage_a["compounding_suite"]) == 25  # 9 base + 16 valid (base + C08/C10)
     assert len(valid_compounding_sets()) == 25
 

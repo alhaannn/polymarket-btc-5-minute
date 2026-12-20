@@ -116,16 +116,17 @@ def valid_compounding_sets() -> List[Tuple[str, ...]]:
 def generate_stage_a_candidates(
     anchor_models: Sequence[str] = ("M01_B0", "M13_BnLead", "M23_KalmanBasisLead"),
     baseline_compounding: str = "C01_Flat1",
+    active_only: bool = False,
 ) -> Dict[str, List[ResearchConfiguration]]:
     """
     Generate Stage A profiling suites:
-    - models_solo: all 30 models with [] rules + baseline compounding
+    - models_solo: registered models (or 15 active curated models when `active_only=True`) with [] rules + baseline compounding
     - rules_single_ablation: all valid (anchor_model + [single_rule] + baseline_compounding)
     - compounding_suite: all valid solo & dual compounding strategies atop anchors[0]
     """
     models_solo = [
         compose_configuration(m.model_id, [], [baseline_compounding])
-        for m in list_models()
+        for m in list_models(active_only=active_only)
     ]
 
     all_rules = list_rules()

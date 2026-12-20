@@ -7,7 +7,7 @@ state-space, machine-learning, and regime-adaptive models (M16-M30).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -42,6 +42,7 @@ class ModelSpec:
     computational_cost: str = "O(1) per tick"
     research_justification: str = ""
     parameters: Dict[str, Any] = field(default_factory=dict)
+    active_for_search: bool = True
 
 
 def _baseline_brownian(
@@ -647,6 +648,166 @@ _MODELS_LIST: List[ModelSpec] = [
         research_justification="Mitigates Day-1 live false breakouts by requiring M09 Chainlink + M10 Binance dual-Z confluence.",
         parameters={"cl_z_min": 1.30, "bn_z_min": 1.60, "require_dual_momentum": True, "fat_tail_multiplier": 1.15},
     ),
+    ModelSpec(
+        model_id="M32_KalmanTight235",
+        short_code="M32",
+        legacy_id=None,
+        name="Kalman State-Space Tight Late-Window [235-285s]",
+        is_existing=False,
+        family="State-Space",
+        entry_start_sec=235.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.025,
+        z_min=1.45,
+        prefer_binance_spot=True,
+        math_foundation=(
+            "2-state Kalman filter extracting latent Chainlink fair price X_hat_t from noisy Chainlink + Binance "
+            "observations inside tight [0.88, 0.94] ask band, 235-285s window, and Z >= 1.45."
+        ),
+        prediction_mechanism="Evaluates TWAP-adjusted Brownian posterior on Kalman-denoised spot with strict late-window gating.",
+        required_inputs=("chainlink_spot", "binance_spot", "ewma_vol_30s", "clob_best_ask", "window_strike_K", "elapsed_sec"),
+        assumptions="Basis dynamics evolve smoothly and late-window >=235s suppresses early mean-reversion whipsaws.",
+        strengths="Eliminates weak M23 early-window [215-235s] false entries while keeping cross-venue Kalman lead.",
+        weaknesses="Lower trade count than wide-window M23 due to 235-285s & Z>=1.45 threshold.",
+        computational_cost="O(1) scalar 2x2 Kalman step per tick",
+        research_justification="Upgrades top-10 keeper M23_KalmanBasisLead to live M09/M10 tight [0.88, 0.94] precision.",
+    ),
+    ModelSpec(
+        model_id="M33_TWAPBridgeTight240",
+        short_code="M33",
+        legacy_id=None,
+        name="Settlement-Exact Conditional TWAP Bridge [240-285s]",
+        is_existing=False,
+        family="Settlement-Exact",
+        entry_start_sec=240.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.025,
+        z_min=1.40,
+        prefer_binance_spot=True,
+        math_foundation=(
+            "Exact conditional settlement integral over [240s, t] + Brownian bridge variance reduction "
+            "(1 - alpha)^3 * 60 / 3 for t >= 240s strictly inside [0.88, 0.94], Z >= 1.40."
+        ),
+        prediction_mechanism="Replaces unconstrained M28 wide band with strict final-minute [240s, 285s] TWAP lock physics.",
+        required_inputs=("binance_spot", "chainlink_spot", "ewma_vol_30s", "clob_best_ask", "window_strike_K", "elapsed_sec"),
+        assumptions="Final 60s TWAP variance shrinks cubically once past t=240s.",
+        strengths="Zero early-window [215-240s] exposure; exact settlement-window variance physics.",
+        weaknesses="Enters only in the final minute [240-285s].",
+        computational_cost="O(1) per tick",
+        research_justification="Fixes M28_TWAPBridgeVol loose [0.85, 0.96] over-trading by constraining strictly to [240, 285s] / [0.88, 0.94].",
+    ),
+    ModelSpec(
+        model_id="M34_KalmanStudentT",
+        short_code="M34",
+        legacy_id=None,
+        name="Kalman State-Space + Student-t Heavy-Tail Fusion",
+        is_existing=False,
+        family="Heavy-Tail State-Space",
+        entry_start_sec=225.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.025,
+        z_min=1.50,
+        prefer_binance_spot=True,
+        platt_a=0.92,
+        platt_b=0.0,
+        math_foundation=(
+            "Feeds 2-state Kalman filtered latent Chainlink price X_hat_t into a Student-t (nu=5) "
+            "heavy-tail CDF inside [0.88, 0.94], 225-285s, Z >= 1.50."
+        ),
+        prediction_mechanism="Unifies M23 cross-venue denoising with M16 heavy-tail probability discounting.",
+        required_inputs=("chainlink_spot", "binance_spot", "ewma_vol_30s", "clob_best_ask", "window_strike_K", "elapsed_sec"),
+        assumptions="Sub-minute jump tails follow nu=5 Student-t decay around Kalman latent spot.",
+        strengths="Guards against late-window thin-sigma overconfidence and sudden 5s reversal spikes.",
+        weaknesses="Slightly conservative probabilities may skip borderline 0.88 ticks.",
+        computational_cost="O(1) per tick",
+        research_justification="Combines proven heavy-tail M16_StudentT and cross-venue M23_KalmanBasisLead into one precision predictor.",
+        parameters={"nu": 5.0, "platt_a": 0.92, "platt_b": 0.0},
+    ),
+    ModelSpec(
+        model_id="M35_LateZ16TWAP",
+        short_code="M35",
+        legacy_id=None,
+        name="Late-Window High-Conviction Z>=1.60 TWAP Sniper",
+        is_existing=False,
+        family="Precision Brownian",
+        entry_start_sec=235.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.95,
+        min_edge=0.028,
+        z_min=1.60,
+        prefer_binance_spot=False,
+        math_foundation=(
+            "Standard 60s TWAP Chainlink Brownian posterior with strict Z >= 1.60, net_edge >= 2.8%, "
+            "ask band [0.88, 0.95], and delayed entry [235s, 285s]."
+        ),
+        prediction_mechanism="Tightens M10_Z16 entry window from 220s to 235s and edge floor to 2.8% to filter borderline traps.",
+        required_inputs=("chainlink_spot", "chainlink_twap_60s", "ewma_vol_30s", "clob_best_ask", "window_strike_K", "elapsed_sec"),
+        assumptions="High-Z late moves past t=235s carry stronger settlement persistence than t=220-235s spikes.",
+        strengths="Combines M10 (#1 solo Dev score) Z-threshold with M09/M08 ask band and late timing.",
+        weaknesses="Higher selectivity reduces trade frequency slightly vs M10_Z16.",
+        computational_cost="O(1) per tick",
+        research_justification="Precision late-entry upgrade to #1 Stage-A solo model M10_Z16.",
+    ),
+    ModelSpec(
+        model_id="M36_HawkesTight230",
+        short_code="M36",
+        legacy_id=None,
+        name="Tight Late Hawkes Order-Flow Tilt [230-285s]",
+        is_existing=False,
+        family="Microstructure",
+        entry_start_sec=230.0,
+        entry_end_sec=285.0,
+        price_min=0.88,
+        price_max=0.94,
+        min_edge=0.025,
+        z_min=1.40,
+        prefer_binance_spot=True,
+        math_foundation=(
+            "Brownian posterior tilted by self-exciting Hawkes buy/sell order-flow intensity "
+            "Delta_z = c_H * tanh(I_signed / I_scale) constrained strictly to [0.88, 0.94], 230-285s, Z >= 1.40."
+        ),
+        prediction_mechanism="Requires both strong Brownian spot displacement and directional Binance tape aggression.",
+        required_inputs=("binance_spot", "binance_buy_sell_volume", "ewma_vol_30s", "clob_best_ask", "window_strike_K", "elapsed_sec"),
+        assumptions="Sustained taker bursts on Binance reflect genuine informed continuation rather than wash noise.",
+        strengths="Fixes M24 wide-band false positives while keeping order-flow confirmation inside the predictor.",
+        weaknesses="Dependent on uninterrupted Binance WebSocket flow ticks.",
+        computational_cost="O(1) per tick",
+        research_justification="Refines M24_HawkesOrderflow into tight [0.88, 0.94] / 230-285s / Z>=1.40 precision bounds.",
+        parameters={"beta_decay": 0.35, "c_hawkes": 0.25, "i_scale_btc": 8.0},
+    ),
+]
+
+
+ACTIVE_MODEL_IDS_15: Tuple[str, ...] = (
+    # 10 proven Stage-A keepers from 9.6-day Dev leaderboard
+    "M01_B0",
+    "M05_180_245",
+    "M07_E35_Z13",
+    "M08_087_095",
+    "M09_088_094",
+    "M10_Z16",
+    "M14_PlattWF",
+    "M15_EarlyExit",
+    "M16_StudentT",
+    "M23_KalmanBasisLead",
+    # 5 precision models (M32-M36)
+    "M32_KalmanTight235",
+    "M33_TWAPBridgeTight240",
+    "M34_KalmanStudentT",
+    "M35_LateZ16TWAP",
+    "M36_HawkesTight230",
+)
+_ACTIVE_MODEL_SET = frozenset(ACTIVE_MODEL_IDS_15)
+_MODELS_LIST = [
+    replace(m, active_for_search=(m.model_id in _ACTIVE_MODEL_SET))
+    for m in _MODELS_LIST
 ]
 
 
@@ -667,8 +828,14 @@ def get_model(identifier: str) -> ModelSpec:
     return MODEL_REGISTRY[key]
 
 
-def list_models(existing_only: Optional[bool] = None) -> List[ModelSpec]:
-    """Return models in canonical order, optionally filtered by existing vs newly introduced."""
-    if existing_only is None:
-        return list(_MODELS_LIST)
-    return [m for m in _MODELS_LIST if m.is_existing is existing_only]
+def list_models(
+    existing_only: Optional[bool] = None,
+    active_only: bool = False,
+) -> List[ModelSpec]:
+    """Return models in canonical order, optionally filtered by existing/new or active Stage-A search."""
+    res = list(_MODELS_LIST)
+    if existing_only is not None:
+        res = [m for m in res if m.is_existing is existing_only]
+    if active_only:
+        res = [m for m in res if m.active_for_search]
+    return res

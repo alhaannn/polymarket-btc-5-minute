@@ -496,3 +496,31 @@ class M31ConfluencePredictor(BasePredictor):
         if not confluence_ok and pred.passes_model_band:
             return dataclasses.replace(pred, passes_model_band=False)
         return pred
+
+
+class KalmanStudentTPredictor(BasePredictor):
+    """M34_KalmanStudentT: Fuses 2-state Kalman latent Chainlink spot with Student-t (nu=5) heavy-tail CDF."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        nu = float(self.spec.parameters.get("nu", 5.0))
+        a = float(self.spec.parameters.get("platt_a", 0.92))
+        b = float(self.spec.parameters.get("platt_b", 0.0))
+        latent_spot = (
+            snapshot.kalman_cl_latent
+            if snapshot.kalman_cl_latent > 0
+            else pick_spot_for_model(snapshot, self.spec.prefer_binance_spot)
+        )
+        tau_eff = effective_twap_tau(snapshot.tau_sec)
+        vol = max(snapshot.vol_30s, 1e-6)
+        z_std = _signed_log_dist(latent_spot, snapshot.strike_price_k, side) / max(vol * math.sqrt(tau_eff), 1e-9)
+        z_t = math.sqrt(nu / (nu - 2.0)) * z_std
+        p_raw = clamp_prob(_fast_student_t_cdf(z_t, nu))
+        p_cal = platt_calibrate(p_raw, a, b)
+        return self._build_prediction(
+            snapshot,
+            side,
+            p_raw,
+            p_cal,
+            z_std,
+            details={"kalman_x": latent_spot, "kalman_b": snapshot.kalman_basis, "nu": nu, "z_t": z_t},
+        )

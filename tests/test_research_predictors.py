@@ -234,15 +234,15 @@ def test_individual_feature_extractors_sanity():
 
 def test_all_30_models_execute_and_produce_valid_probabilities(tmp_path: Path):
     all_models = list_models()
-    assert len(all_models) == 31
-    assert len(PREDICTOR_CLASS_MAP) == 31
+    assert len(all_models) == 36
+    assert len(PREDICTOR_CLASS_MAP) == 36
 
     p = _make_synthetic_tar(tmp_path, 1797017400, spot_shift=65.0, winner="Up", ask_up=0.89, ask_sz=50.0)
     parsed = parse_tar_gz_stream(p, sample_interval_ms=1000)
     session = SessionContext()
     pipeline = CausalFeaturePipeline(session)
     snaps = list(stream_window_features(parsed, pipeline))
-    probe = snaps[250]  # t+250s (inside [240..255] overlap for M01..M30)
+    probe = snaps[250]  # t+250s (inside [240..255] overlap for M01..M36)
 
     for m in all_models:
         pred_cls = create_predictor(m.model_id)

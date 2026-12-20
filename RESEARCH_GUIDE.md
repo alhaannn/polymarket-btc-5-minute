@@ -23,11 +23,14 @@
 
 Implemented in `polybot/research/{models.py, rules.py, compounding.py, compatibility.py, composer.py}` with parity predictors/executors in `predictors/`, `features/`, and `engine/`:
 
-### A. Models (`M01–M31`)
+### A. Models (`M01–M36`, Curated 15-Model Active Search)
 - **M01–M15 (Brownian / Legacy & Core Anchors):**
   `M01_B0` (`220–285s`, `0.85–0.96`, `edge>=2.5%`, `z>=1.2`), `M02_B9` (`z>=1.5`, `3.0%`), `M03_B11` (`4.0%`), `M04_Wide180` (`180–285s`, `0.82–0.96`), `M05_180_245`, `M06_200_255`, `M07_E35_Z13`, **`M08_087_095`** (`0.87–0.95`, `edge>=2.5%`, `z>=1.3`), **`M09_088_094`** (`0.88–0.94`, `edge>=2.5%`, `z>=1.3`), `M10_Z16` (`z>=1.6`, `3.0%`), `M11_E45_Z11`, `M12_240_280`, `M13_BnLead`, `M14_PlattWF` (causal walk-forward Platt fit), `M15_EarlyExit` (`p_cal <= 0.35`).
 - **M16–M31 (Statistical, Microstructure & ML Models):**
   `M16_StudentT` (`nu=5`), `M17_ParkinsonRange`, `M18_OUMeanRev` (180s VWAP OU equilibrium), `M19_MomentumDrift`, `M20_OrderbookMicroprice`, `M21_OnlineLogistic` (causal FTRL/SGD updated on settled windows only), `M22_BetaBinomial`, `M23_KalmanBasisLead` (2-state CL/BN filter), `M24_HawkesOrderflow` (`beta=0.35/s`), `M25_RegimeMixture`, `M26_ChangepointVol` (CUSUM reset), `M27_CornishFisher`, `M28_TWAPBridgeVol` (exact partial `[240s, t]` TWAP variance), `M29_NetUtilitySpread`, `M30_StackedMeta`, `M31_M09_M10_Confluence` *(archived/retired)*.
+- **M32–M36 (Tight Late-Window Precision Upgrades):**
+  `M32_KalmanTight235` (`KalmanBasisPredictor`, `235–285s`, `0.88–0.94`, `z>=1.45`), `M33_TWAPBridgeTight240` (`TWAPBridgeVolPredictor`, `240–285s`, `0.88–0.94`, `z>=1.40`), `M34_KalmanStudentT` (2-state Kalman latent spot + `nu=5` Student-t CDF, `225–285s`, `0.88–0.94`, `z>=1.50`), `M35_LateZ16TWAP` (`BrownianPlattPredictor`, `235–285s`, `0.88–0.95`, `edge>=2.8%`, `z>=1.60`), `M36_HawkesTight230` (`HawkesOrderflowPredictor`, `230–285s`, `0.88–0.94`, `z>=1.40`).
+- **Curated 15-Model Active Search (`ACTIVE_MODEL_IDS_15`):** Stage A screens the 10 top historical keepers (`M01, M05, M07, M08, M09, M10, M14, M15, M16, M23`) + `M32–M36` (`15` total), retiring the bottom/redundant `21` models from active Stage A sweeps while keeping full `MODEL_REGISTRY` resolution (`M01–M36`).
 
 ### B. Trading Rules (`R01–R54`, Gated by `compatibility.py`)
 - **Pre-Entry Filters:** `R05_RegimeWF`, `R06_Skip20_22`, `R33_SessionLiqFilter`, `R38_ConsecLossCooldown`, `R39_DailyLossBrake`, `R40_MaxTradesPerHourCap`.
@@ -54,8 +57,8 @@ Configure under Kaggle **Add-ons → Secrets** with **Internet = On**:
 ### Notebook Workflow (`kaggle/notebooks/`)
 1. **Primary Weekly Run — `05_unified_research_pipeline.ipynb` (`RUN_MODE="weekend_incremental"`):**
    - Copies prior attached `parquet_cache` (`/kaggle/input/...`) and fetches **only new** `raw/<ws>.tar.gz` archives into flat `float32`/`int64` L2 Parquet shards (`B=100` batches, deletes `.tar.gz` immediately after each batch).
-   - Phase-separated RAM architecture: precomputes slotted `dev_panels` (compact `float32` `l2_packed`) + strips head raw arrays → Stage A/B search + Leave-One-Out pruning (SQLite + S3 checkpoints every 12 configs) → frees `dev_panels` + `malloc_trim(0)` → precomputes `oos_panels` → Stage C/D under `$10`/`$20` seed (`sub_initial_base_bet=True`, `$1` floor) → `10,000`-path chunked block-bootstrap Monte Carlo (`$10` & `$20` + cost/cold-streak/WR-haircut stress) → Committee Funnel (`Top 10 -> 5 -> 3 -> 1`) → exports 10 artifacts to `s3://<bucket>/research/runs/<export_run_id>/`.
-   - `FORCE_INCLUDE_SPECS` always includes both legacy `R46` baselines (`M08__R46`, `M09__R22+R46`, `M09__R07+R46`) and production **`R54_PersistedBidStop`** (`M08__R54`, `M09__R22+R54`, `M09__R07+R54`) head-to-head.
+   - Phase-separated RAM architecture: precomputes slotted `dev_panels` (compact `float32` `l2_packed`) + strips head raw arrays → `A_MODEL` (15 active models) + single-anchor `A_RULE` screen (all 53 rules once) -> Curated Top-16 Rule Pool (`6` pinned core rules + top `A_RULE` winners) -> Stage B (`TOP_K_MODELS=4`, `BEAM_WIDTH=4`, `MAX_RULE_DEPTH=6`, `EXPANSION_STEPS=4`) + Leave-One-Out pruning (SQLite + S3 checkpoints every 12 configs) → frees `dev_panels` + `malloc_trim(0)` → precomputes `oos_panels` → Stage C/D (all 25 compounding policies under `$10`/`$20` seed, `sub_initial_base_bet=True`, `$1` floor) → `10,000`-path chunked block-bootstrap Monte Carlo (`$10` & `$20` + cost/cold-streak/WR-haircut stress) → Committee Funnel (`Top 10 -> 5 -> 3 -> 1`) → exports 10 artifacts to `s3://<bucket>/research/runs/<export_run_id>/`.
+   - `FORCE_INCLUDE_SPECS` always includes legacy `R46` baselines (`M08__R46`, `M09__R22+R46`, `M09__R07+R46`) plus **`R54_PersistedBidStop`** contenders (`M08__R54`, `M09__R22+R54`, `M09__R07+R54`, `M10__R54`, `M32__R54`, `M33__R54`) head-to-head.
    - Note: Attach refreshed `polymarketbot` repo (or `git clone -b feature/new-5m-strategy` into `/kaggle/working/polymarketbot`) so Kaggle executes latest code.
 2. **Tournament / Custom Benchmark — `06_paper_vs_challengers_benchmark.ipynb`:** Compares EC2 incumbents vs challengers with overfitting diagnostics (`pf_retention_ratio`, `wr_decay_pct`).
 3. **Standalone Modular Notebooks (`00..04`):** `00_s3_etl_to_parquet.ipynb` (ETL only) and `01..04` (individual stage notebooks).
