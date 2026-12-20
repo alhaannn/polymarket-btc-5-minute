@@ -615,6 +615,7 @@ class EdgeStrategy(BaseStrategy):
             "max_vwap_z": getattr(self.config, "max_vwap_z", None),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
+            "trailing_prob_max_exit_prob": getattr(self.config, "trailing_prob_max_exit_prob", None),
             "platt_a": self.model.platt_a,
             "platt_b": self.model.platt_b,
             "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
@@ -805,10 +806,12 @@ class EdgeStrategy(BaseStrategy):
             tau_min = float(getattr(self.config, "trailing_prob_min_rem_sec", 20.0))
             drop = float(getattr(self.config, "trailing_prob_drop", 0.28))
             min_edge_exit = float(getattr(self.config, "trailing_prob_min_exit_edge", 0.05))
+            max_exit_p = getattr(self.config, "trailing_prob_max_exit_prob", None)
             if (
                 time_left_sec >= tau_min
                 and (self._peak_post_entry_prob - m_output.p_calibrated) >= drop
                 and (best_bid - m_output.p_calibrated) >= min_edge_exit
+                and (max_exit_p is None or float(max_exit_p) <= 0.0 or m_output.p_calibrated <= float(max_exit_p))
             ):
                 exit_reason = (
                     f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "

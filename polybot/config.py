@@ -195,6 +195,7 @@ class StrategyConfig:
     trailing_prob_drop: float = 0.28
     trailing_prob_min_rem_sec: float = 20.0
     trailing_prob_min_exit_edge: float = 0.05
+    trailing_prob_max_exit_prob: Optional[float] = None
     max_vwap_z: Optional[float] = None
     enforce_post_latency_edge: bool = True
     entry_retry_max_attempts: int = 1
@@ -281,6 +282,7 @@ class StrategyConfig:
             trailing_prob_drop=_get_env_val("TRAILING_PROB_DROP", 0.28, float),
             trailing_prob_min_rem_sec=_get_env_val("TRAILING_PROB_MIN_REM_SEC", 20.0, float),
             trailing_prob_min_exit_edge=_get_env_val("TRAILING_PROB_MIN_EXIT_EDGE", 0.05, float),
+            trailing_prob_max_exit_prob=_get_opt_float("TRAILING_PROB_MAX_EXIT_PROB"),
             max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
             enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
             entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),

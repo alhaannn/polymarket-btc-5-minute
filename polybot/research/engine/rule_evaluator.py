@@ -530,7 +530,13 @@ def evaluate_post_entry_exits(
             tau_min = float(r.parameters.get("min_remaining_sec", 20.0))
             drop = float(r.parameters.get("trailing_drop", 0.28))
             min_edge_exit = float(r.parameters.get("min_exit_edge", 0.05))
-            if snapshot.tau_sec >= tau_min and (peak_post_entry_prob - current_model_prob) >= drop and (best_bid - current_model_prob) >= min_edge_exit:
+            max_exit_p = r.parameters.get("max_exit_prob")
+            if (
+                snapshot.tau_sec >= tau_min
+                and (peak_post_entry_prob - current_model_prob) >= drop
+                and (best_bid - current_model_prob) >= min_edge_exit
+                and (max_exit_p is None or float(max_exit_p) <= 0.0 or current_model_prob <= float(max_exit_p))
+            ):
                 return ExitDecision(
                     True,
                     reason=f"R46 trailing prob {current_model_prob:.3f} dropped from peak {peak_post_entry_prob:.3f}",

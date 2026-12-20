@@ -311,3 +311,49 @@ def test_c10_small_account_floor_keeps_paper_trading_below_10_only(tmp_path: Pat
     mgr2.process_settlement("c10-a1", net_pnl_usd=-1.20, fee_usd=0.01, signal_type="EDGE")
     assert mgr2.state.total_equity == pytest.approx(10.80, abs=1e-2)
     assert mgr2.get_dynamic_edge_stake_usd(current_ts=day1_ts) == pytest.approx(0.00)
+
+
+def test_r46_max_exit_prob_blocks_favored_pullback_and_allows_flipped_reversal():
+    """Verify TRAILING_PROB_MAX_EXIT_PROB=0.50 stops R46 from selling >50% favorites while catching <=0.50 reversals."""
+    cfg, strat, ws, k, health, books = _warm_chainlink_strategy(trailing_stop=True)
+    cfg.trailing_prob_max_exit_prob = 0.50
+
+    # Enter Up @ 0.90
+    t_enter = ws + 225.0
+    health.record_tick("chainlink", k + 75.0, int(t_enter * 1000), now_ts=t_enter)
+    health.record_twap_tick(k + 25.0, int(t_enter * 1000), now_ts=t_enter)
+    books["Up"].apply_snapshot([{"price": 0.89, "size": 50.0}], [{"price": 0.90, "size": 50.0}], ts=t_enter)
+    sig_buy = strat.on_tick(k + 75.0, t_enter, books, health)
+    assert sig_buy is not None and sig_buy.action == "BUY"
+
+    # Push peak_post_entry_prob up to ~0.998
+    t_peak = ws + 235.0
+    health.record_tick("chainlink", k + 180.0, int(t_peak * 1000), now_ts=t_peak)
+    books["Up"].apply_snapshot([{"price": 0.93, "size": 50.0}], [{"price": 0.94, "size": 50.0}], ts=t_peak)
+    assert strat.on_tick(k + 180.0, t_peak, books, health) is None
+    assert strat._peak_post_entry_prob >= 0.98
+
+    # Mild pullback: still above K (P_cal in ~0.55-0.72), peak - P_cal >= 0.28 and bid - P_cal >= 0.05
+    # With max_exit_prob=0.50, MUST NOT panic-sell!
+    t_pull = ws + 245.0
+    spot_pull = k + 10.0
+    health.record_tick("chainlink", spot_pull, int(t_pull * 1000), now_ts=t_pull)
+    books["Up"].apply_snapshot([{"price": 0.85, "size": 50.0}], [{"price": 0.87, "size": 50.0}], ts=t_pull)
+    m_pull = strat._compute_side_model(spot_pull, 55.0, strat.ewma_vol.get_short_vol_per_sec(), "Up", None)
+    assert 0.50 < m_pull.p_calibrated <= 0.72
+    assert strat._peak_post_entry_prob - m_pull.p_calibrated >= 0.28
+    assert strat.on_tick(spot_pull, t_pull, books, health) is None
+    assert strat.active_position is not None
+
+    # Actual adverse flip: spot drops below K so P_cal <= 0.50 with bid >= P_cal + 0.05 -> MUST trigger R46!
+    t_rev = ws + 255.0
+    spot_rev = k - 15.0
+    health.record_tick("chainlink", spot_rev, int(t_rev * 1000), now_ts=t_rev)
+    books["Up"].apply_snapshot([{"price": 0.60, "size": 50.0}], [{"price": 0.62, "size": 50.0}], ts=t_rev)
+    m_rev = strat._compute_side_model(spot_rev, 45.0, strat.ewma_vol.get_short_vol_per_sec(), "Up", None)
+    assert m_rev.p_calibrated <= 0.50
+    sig_sell = strat.on_tick(spot_rev, t_rev, books, health)
+    assert sig_sell is not None
+    assert sig_sell.action == "SELL"
+    assert sig_sell.signal_type == "EARLY_EXIT"
+
