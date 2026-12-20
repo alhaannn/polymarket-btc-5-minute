@@ -2,7 +2,7 @@
 
 > **Read this file first** after any session reset or context compaction.
 > - Live/Paper fleet state & recent changes: [PROJECT_STATE.md](./PROJECT_STATE.md)
-> - Kaggle research engine, `M01–M31 × R01–R53 × C01–C11` specs & Notebook 05/06 guide: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
+> - Kaggle research engine, `M01–M31 × R01–R54 × C01–C11` specs & Notebook 05/06 guide: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - EC2 SSH, PM2, NGINX, cron & S3 ops: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, gitignored — do not modify unless asked)*
 
 ---
@@ -46,7 +46,7 @@
 
 ### Backtest, Ops Scripts & Kaggle Research
 - `polybot/backtest/` (`backtest.py` CLI) — Legacy single-strategy replay (`engine.py`, `loader.py`, `calibrate.py`, `report.py`, `sweep.py`).
-- `polybot/research/` — Kaggle research architecture: `models.py` (`M01–M31`), `rules.py` (`R01–R53`), `compounding.py` (`C01–C11`), `compatibility.py`, `composer.py`, `ingestion/` (S3 streaming & flat `float32` Parquet ETL), `features/` (`CausalFeaturePipeline` & slotted `PrecomputedWindowPanel`), `predictors/` (`M01–M31` adapters), `engine/` (`rule_evaluator.py`, `sim_broker.py`, `session_runner.py`), `search/` (`generators.py`), `validation/` (`oos_validator.py`, `monte_carlo.py`, `committee.py`), `checkpoint/` (`ledger.py`, `exporter.py`), `pipeline/` (`unified_runner.py`, `incumbent_benchmark.py`, `progress_monitor.py`).
+- `polybot/research/` — Kaggle research architecture: `models.py` (`M01–M31`), `rules.py` (`R01–R54`), `compounding.py` (`C01–C11`), `compatibility.py`, `composer.py`, `ingestion/` (S3 streaming & flat `float32` Parquet ETL), `features/` (`CausalFeaturePipeline` & slotted `PrecomputedWindowPanel`), `predictors/` (`M01–M31` adapters), `engine/` (`rule_evaluator.py`, `sim_broker.py`, `session_runner.py`), `search/` (`generators.py`), `validation/` (`oos_validator.py`, `monte_carlo.py`, `committee.py`), `checkpoint/` (`ledger.py`, `exporter.py`), `pipeline/` (`unified_runner.py`, `incumbent_benchmark.py`, `progress_monitor.py`).
 - `kaggle/notebooks/` — Primary zero-edit weekly discovery: `05_unified_research_pipeline.ipynb`; head-to-head tournament: `06_paper_vs_challengers_benchmark.ipynb`; modular ETL/stages: `00..04`.
 - `scripts/` — `s3_nightly_sync.py` (00:00 IST backup + prune + digest), `telegram_commander.py` (`/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`), `live_daily_digest.py`, `fetch_kaggle_results.py` (`--light` default).
 - `tests/` — Pytest suite (`pytest.ini` configured; run targeted modules e.g. `python -m pytest tests/test_live.py tests/test_execution.py -q`).

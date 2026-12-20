@@ -338,6 +338,8 @@ def test_notebook_05_unified_valid_nbformat_and_defaults():
     assert "SUB_BATCH_SIZE = 12" in joined
     assert "CONSOLE_LOG_INTERVAL_SEC" in joined
     assert "FORCE_INCLUDE_SPECS" in joined
+    assert "R54_PersistedBidStop" in joined
+    assert any("R54_PersistedBidStop" in r for _, r in UnifiedPipelineConfig().force_include_specs)
     assert "RESTORE_CHECKPOINT_IDS" in joined
     assert "TARGET_S3_WINDOWS" in joined
     assert "REPLAY_WORKERS" in joined

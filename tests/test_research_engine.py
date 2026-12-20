@@ -216,7 +216,7 @@ def test_50_window_exact_parity_vs_backtest_engine(tmp_path: Path):
 
 def test_all_50_rules_implemented_and_execute_cleanly(tmp_path: Path):
     all_rules = list_rules()
-    assert len(all_rules) == 52
+    assert len(all_rules) == 53
     assert MultiRuleEvaluator.IMPLEMENTED_RULE_IDS == {r.rule_id for r in all_rules}
 
     p = _write_synthetic_window_tar(tmp_path, 1797050000, spot_shift=65.0, winner="Up", ask_up=0.89, bid_up=0.87)
@@ -270,6 +270,38 @@ def test_post_entry_exits_r44_r45_r46_and_maker_r14(tmp_path: Path):
     assert rep_mk.trades[0].order_type == "maker"
     assert rep_mk.trades[0].entry_fee_usd == 0.0
     assert rep_mk.trades[0].fill_caveat == "MAKER_QUEUE_ESTIMATED"
+
+    # 4. R54_PersistedBidStop exits sustained bid <= 0.30 (2s, tau >= 20s) on both direct & precomputed replay,
+    #    while ignoring 0.25 < min_bid (e.g. 0.02 dust) and rejecting mutual conflict with R46_TrailingProbStop.
+    from polybot.research.features.precompute import precompute_window_feature_panels
+    from polybot.research import validate_configuration
+
+    assert not validate_configuration("M09_088_094", ["R46_TrailingProbStop", "R54_PersistedBidStop"], ["C01_Flat1"]).is_valid
+
+    p_r54 = _write_synthetic_window_tar(
+        tmp_path, ws + 900, spot_shift=65.0, winner="Down", ask_up=0.88, bid_up=0.86, late_flip_shift=-95.0, late_bid_up=0.22
+    )
+    pw_r54 = parse_tar_gz_stream(p_r54, sample_interval_ms=1000)
+    cfg_r54 = compose_configuration("M13_BnLead", ["R54_PersistedBidStop"], ["C01_Flat1"])
+    rep_direct = SessionRunner(cfg_r54, initial_equity_usd=20.0, flat_benchmark_stake_usd=5.0).run([pw_r54])
+    assert rep_direct.total_trades == 1
+    assert rep_direct.trades[0].status == "CLOSED_EARLY"
+    assert rep_direct.trades[0].exit_rule_id == "R54_PersistedBidStop"
+
+    panels_r54 = precompute_window_feature_panels([pw_r54], max_workers=1)
+    rep_pre = SessionRunner(cfg_r54, initial_equity_usd=20.0, flat_benchmark_stake_usd=5.0).run([pw_r54], precomputed_panels=panels_r54)
+    assert rep_pre.total_trades == 1
+    assert rep_pre.trades[0].status == "CLOSED_EARLY"
+    assert rep_pre.trades[0].exit_rule_id == "R54_PersistedBidStop"
+    assert rep_pre.net_pnl_usd == pytest.approx(rep_direct.net_pnl_usd, abs=1e-9)
+
+    p_dust = _write_synthetic_window_tar(
+        tmp_path, ws + 1200, spot_shift=65.0, winner="Down", ask_up=0.88, bid_up=0.86, late_flip_shift=-95.0, late_bid_up=0.02
+    )
+    pw_dust = parse_tar_gz_stream(p_dust, sample_interval_ms=1000)
+    rep_dust = SessionRunner(cfg_r54, initial_equity_usd=20.0, flat_benchmark_stake_usd=5.0).run([pw_dust])
+    assert rep_dust.total_trades == 1
+    assert rep_dust.trades[0].status == "SETTLED"
 
 
 def test_session_cooldowns_daily_brakes_and_dual_overlays(tmp_path: Path):

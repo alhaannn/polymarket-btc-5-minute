@@ -104,6 +104,9 @@ class UnifiedPipelineConfig:
         ("M08_087_095", ("R46_TrailingProbStop",)),
         ("M09_088_094", ("R22_ZScoreOverextCap", "R46_TrailingProbStop")),
         ("M09_088_094", ("R07_TwapLead", "R46_TrailingProbStop")),
+        ("M08_087_095", ("R54_PersistedBidStop",)),
+        ("M09_088_094", ("R22_ZScoreOverextCap", "R54_PersistedBidStop")),
+        ("M09_088_094", ("R07_TwapLead", "R54_PersistedBidStop")),
     )
     target_s3_window_count: Optional[int] = None
     initial_equity_usd: float = 20.0

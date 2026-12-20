@@ -35,10 +35,10 @@ def test_exact_universe_counts_and_uniqueness():
     assert len({m.model_id for m in all_models}) == 31
     assert len({m.short_code for m in all_models}) == 31
 
-    assert len(all_rules) == 52
-    assert len(RULE_REGISTRY) == 52
-    assert len({r.rule_id for r in all_rules}) == 52
-    assert len({r.short_code for r in all_rules}) == 52
+    assert len(all_rules) == 53
+    assert len(RULE_REGISTRY) == 53
+    assert len({r.rule_id for r in all_rules}) == 53
+    assert len({r.short_code for r in all_rules}) == 53
 
     assert len(all_comp) == 11
     assert len(COMPOUNDING_REGISTRY) == 11
@@ -73,7 +73,7 @@ def test_existing_components_preserved_and_legacy_aliases_work():
     existing_rules = list_rules(existing_only=True)
     new_rules = list_rules(existing_only=False)
     assert len(existing_rules) == 15
-    assert len(new_rules) == 37
+    assert len(new_rules) == 38
 
     legacy_rule_ids = [
         "R1_End245", "R2_FlowGtNeg5", "R3_FlowGt0", "R4_Floor087", "R5_RegimeWF",

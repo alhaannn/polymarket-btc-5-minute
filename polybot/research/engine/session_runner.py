@@ -212,7 +212,7 @@ class SessionRunner:
                 # Order timed out or rejected -> allow clean retry on future ticks
                 has_committed_trade = False
 
-        # 2. Monitor active OPEN position for early exits (M15 / R44 / R45 / R46 / R51)
+        # 2. Monitor active OPEN position for early exits (M15 / R44 / R45 / R46 / R51 / R54)
         pos = self.broker.open_position
         if pos is not None and pos.status == "OPEN" and not exit_submitted:
             if not has_post_entry_exits:
@@ -228,6 +228,16 @@ class SessionRunner:
                     pos.adverse_cross_ticks = 0
                     pos.adverse_cross_start_ts = None
             adv_sec = (ts_sec - pos.adverse_cross_start_ts) if pos.adverse_cross_start_ts is not None else 0.0
+            bid_stop_sec = 0.0
+            if getattr(rule_eval, "r54_params", None) is not None:
+                min_b, max_b, tau_min_b = rule_eval.r54_params
+                cur_bid = snap.side_book(pos.side).get("best_bid", math.nan)
+                if math.isfinite(cur_bid) and min_b <= cur_bid <= max_b and snap.tau_sec >= tau_min_b:
+                    if pos.bid_stop_start_ts is None:
+                        pos.bid_stop_start_ts = ts_sec
+                    bid_stop_sec = ts_sec - pos.bid_stop_start_ts
+                else:
+                    pos.bid_stop_start_ts = None
             cur_pred = predictor.predict_side(snap, session, pos.side)
             pos.peak_post_entry_prob = max(pos.peak_post_entry_prob, cur_pred.p_cal)
             ex = evaluate_post_entry_exits(
@@ -239,6 +249,7 @@ class SessionRunner:
                 config=self.config,
                 adverse_cross_ticks=pos.adverse_cross_ticks,
                 adverse_cross_sec=adv_sec,
+                bid_stop_sec=bid_stop_sec,
             )
             if ex.should_exit:
                 pos.exit_rule_id = ex.rule_id
@@ -474,7 +485,7 @@ class SessionRunner:
         has_post_entry_exits = bool(
             self.config.model.early_exit
             or any(
-                r.rule_id in ("R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop")
+                r.rule_id in ("R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop")
                 for r in self.config.rules
             )
         )

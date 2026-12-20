@@ -1169,6 +1169,32 @@ _RULES_LIST: List[RuleSpec] = [
         stage="tick_confirmation",
         parameters={"min_er_120s": 0.35, "max_spread": 0.035, "max_half_spread": 0.020},
     ),
+    RuleSpec(
+        rule_id="R54_PersistedBidStop",
+        short_code="R54",
+        legacy_id=None,
+        name="Persisted Orderbook Bid Stop (bid <= $0.30 for >= 2.0s & tau >= 20s)",
+        category="Exit",
+        math_logic=(
+            "Trigger early L2 bid SELL exit iff best_bid stays within [0.05, 0.30] "
+            "continuously for >= 2.0s with tau >= 20.0s; any tick outside [0.05, 0.30] resets timer."
+        ),
+        required_inputs=("clob_best_bid", "elapsed_sec", "timestamp_sec"),
+        entry_conditions="N/A (post-entry persisted market bid stop-loss).",
+        exit_conditions="Active position exits via 400ms L2 bid walk iff 0.05 <= best_bid <= 0.30 holds continuously for >= 2.0s with tau >= 20s.",
+        expected_contribution="Eliminates 1-tick probability false alarms while cutting sustained late-window collapses across true losses.",
+        potential_weaknesses="Slow-bleeding losses staying above $0.30 until tau < 20s expire unexited.",
+        model_compatibility="Compatible with all models M01-M31 except redundant overlap with M15_EarlyExit.",
+        rule_compatibility="Pairs with R45_ProfitLockTakeProfit; supersedes R46_TrailingProbStop.",
+        potential_conflicts="Mutually exclusive with R44_DynamicProbStop and R46_TrailingProbStop; overlaps M15_EarlyExit.",
+        computational_complexity="O(1) per tick while position open",
+        is_existing=False,
+        stage="post_entry_exit",
+        exclusive_group="prob_stop_exit",
+        conflicts_with=("R44_DynamicProbStop", "R46_TrailingProbStop"),
+        incompatible_model_ids=("M15_EarlyExit",),
+        parameters={"max_bid": 0.30, "min_bid": 0.05, "persist_sec": 2.0, "min_remaining_sec": 20.0},
+    ),
 ]
 
 

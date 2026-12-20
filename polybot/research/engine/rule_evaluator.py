@@ -499,8 +499,9 @@ def evaluate_post_entry_exits(
     config: ResearchConfiguration,
     adverse_cross_ticks: int = 0,
     adverse_cross_sec: float = 0.0,
+    bid_stop_sec: float = 0.0,
 ) -> ExitDecision:
-    """Check M15 built-in stop + R44/R45/R46/R51 post-fill early exit triggers."""
+    """Check M15 built-in stop + R44/R45/R46/R51/R54 post-fill early exit triggers."""
     best_bid = snapshot.side_book(side).get("best_bid", math.nan)
     if not (math.isfinite(best_bid) and best_bid > 0):
         return ExitDecision(False)
@@ -568,6 +569,21 @@ def evaluate_post_entry_exits(
                     rule_id="R51_SpotCrossHardStop",
                 )
 
+        elif r.rule_id == "R54_PersistedBidStop":
+            tau_min = float(r.parameters.get("min_remaining_sec", 20.0))
+            max_bid = float(r.parameters.get("max_bid", 0.30))
+            min_bid = float(r.parameters.get("min_bid", 0.05))
+            persist_sec = max(0.0, float(r.parameters.get("persist_sec", 2.0)))
+            if snapshot.tau_sec >= tau_min and min_bid <= best_bid <= max_bid and bid_stop_sec >= persist_sec:
+                return ExitDecision(
+                    True,
+                    reason=(
+                        f"R54 persisted bid stop bid={best_bid:.3f} <= {max_bid:.2f} "
+                        f"for {bid_stop_sec:.1f}s (tau={snapshot.tau_sec:.1f}s)"
+                    ),
+                    rule_id="R54_PersistedBidStop",
+                )
+
     return ExitDecision(False)
 
 
@@ -578,13 +594,22 @@ class MultiRuleEvaluator:
         set(_PRE_ENTRY_HANDLERS.keys())
         | set(_TICK_HANDLERS.keys())
         | {"R47_DepthCappedStake", "R48_ConfidenceTierMultiplier"}
-        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop"}
+        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop"}
     )
 
     def __init__(self, config: ResearchConfiguration):
         self.config = config
         self._pre_rules = [r for r in config.rules if r.rule_id in _PRE_ENTRY_HANDLERS]
         self._tick_rules = [r for r in config.rules if r.rule_id in _TICK_HANDLERS]
+        self.r54_params: Optional[Tuple[float, float, float]] = None
+        for r in config.rules:
+            if r.rule_id == "R54_PersistedBidStop":
+                self.r54_params = (
+                    float(r.parameters.get("min_bid", 0.05)),
+                    float(r.parameters.get("max_bid", 0.30)),
+                    float(r.parameters.get("min_remaining_sec", 20.0)),
+                )
+                break
 
     def evaluate_pre_entry(self, window_start: int, session: SessionContext) -> Tuple[bool, str]:
         for r in self._pre_rules:
