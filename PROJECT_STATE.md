@@ -11,10 +11,10 @@
 
 | PM2 Process | Route / Port | Ledger DB | Active Configuration (`2026-12-20 IST`) |
 |---|---|---|---|
-| **`polybot-live`** | `/` (`8080`) | `data/live_ledger.db` | **Online (`paused=False`)** — **`M09_R7_R46_C4_C08`** (`M09` `[0.88, 0.94]`, Chainlink Spot + 60s TWAP, `220–285s`, `edge>=2.5%`, `z>=1.3`, `R7_TwapLead`, `R46_TrailingProbStop`, `C4_Vault` + `C08_EquityEMAOverlay`, **`MICRO_STAKE_CAP_USD=1.00`**, Nov 20 `0.05` taker fee). |
-| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **Online** — **`M08_R46_C11_C08`** (`0.87–0.95`, `C11` Regime-Kelly + `C08`, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
-| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **Online** — **`M09_R22_R46_C11`** (`0.88–0.94`, `MAX_VWAP_Z=2.8`, `C11`, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
-| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **Online** — **`M09_R7_R46_C4_C08`** (identical strategy to Live, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
+| **`polybot-live`** | `/` (`8080`) | `data/live_ledger.db` | **Online (`paused=False`)** — **`M09_R7_R46_C4_C08`** (`M09` `[0.88, 0.94]`, Chainlink Spot + 60s TWAP, `220–285s`, `edge>=2.5%`, `z>=1.3`, `R7_TwapLead`, `R46_TrailingProbStop` (`max_exit_p=0.50`), `C4_Vault` + `C08_EquityEMAOverlay`, **`MICRO_STAKE_CAP_USD=1.00`**, Nov 20 `0.05` taker fee). |
+| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **Online** — **`M08_R46_C11_C08`** (`0.87–0.95`, `C11` Regime-Kelly + `C08`, `R46 max_exit_p=0.50`, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
+| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **Online** — **`M09_R22_R46_C11`** (`0.88–0.94`, `MAX_VWAP_Z=2.8`, `C11`, `R46 max_exit_p=0.50`, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
+| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **Online** — **`M09_R7_R46_C4_C08`** (identical strategy to Live, `R46 max_exit_p=0.50`, `$10` seed, `$75` cap) + **Live-Parity Execution**. |
 | **`polybot-recorder`** | `/recorder/` (`8084`) | `data/raw/*.tar.gz` | **Online (`--max-hours 0`)** — 24/7 compact capture + live full-bucket S3 usage & monthly cost UI (`polybot/s3_billing.py`). **Do not interrupt.** |
 | **`polybot-telegram`** | Bot API | `.env.s3` | **Online** — Apple-styled `/status`, `/pnl`, `/losses`, `/compare`, `/recorder`, `/s3`, `/sync_now`, `/logs`, `/help`. |
 
@@ -30,6 +30,7 @@
 4. **Paper Fleet Live-Parity Alignment (`4b05c03`, Dec 19):**
    - Added opt-in live-parity execution (`LATENCY_MS=200`, `REJECT_ADVERSE_PRICE_DROP=0.025`, `ENFORCE_POST_LATENCY_EDGE=false`, `ENTRY_RETRY_MAX_ATTEMPTS=3`, `ENTRY_RETRY_COOLDOWN_SEC=2.0`, plus `price_min` crash floor) across `polybot-paper`, `polybot-paper1`, and `polybot-paper2` so paper testing matches Live fill rates.
 5. **Repo Cleanup & AI Context Indexing (`Dec 20`):** Removed ~6.34 GB of old local raw snapshots/DBs and consolidated conflicting `.md` files into `AGENTS.md`, `PROJECT_STATE.md`, `RESEARCH_GUIDE.md`, and `README.md` (preserving `AWS_IRELAND_SETUP.md`).
+6. **`R46` `<= 0.50` Favorite-Hold Guard (`4487098`, Dec 20):** Live & paper counterfactual audit showed `14/17` live `R46` exits (`82.4%`) cut eventual winners (`-$2.50` net cost) because `peak - P_cal >= 0.28` triggered on pullbacks while still favored (`P_cal = 0.55–0.72`). Added `TRAILING_PROB_MAX_EXIT_PROB=0.50` (`polybot/config.py`, `strategy.py`, `rule_evaluator.py`) and deployed across `.env` + `.env.paper*` (`polybot-live`, `paper`, `paper1`, `paper2`) so `R46` never exits a `>50%` favorite.
 
 ---
 
