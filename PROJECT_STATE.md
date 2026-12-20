@@ -36,5 +36,5 @@
 
 ## 3. Next Priorities
 1. **Run Weekly Kaggle Notebook 05 (`>= 14` Days Certification):** S3 `raw/` reached `3,723` windows (`~12.9` days) on `2026-12-19 UTC`. Once `>= 4,032` windows (`14+` days) accumulate, run `kaggle/notebooks/05_unified_research_pipeline.ipynb` (`weekend_incremental`) with latest repo code + `0.05` fee and pull results via `scripts/fetch_kaggle_results.py`.
-2. **Evaluate `M09_R7_R46` vs `M08_R46_C11_C08` Under Parity & Scale Live Cap:** Compare Live vs live-parity `paper`/`paper1`/`paper2` over multi-day windows and raise `MICRO_STAKE_CAP_USD` on `.env` only after sustained `R46` + entry stability.
+2. **REMINDER — Enable Live Compounding After 14-Day Notebook 05 Run:** Once the 14-day `05_unified_research_pipeline.ipynb` results are reviewed (and `R46 <= 0.50` execution is verified), remind the user and raise `MICRO_STAKE_CAP_USD` on EC2 Live `.env` from `$1.00` (e.g., to `$5.00` or `$25.00`) so `C4+C08` compounding activates on Live (comparing `M09_R7_R46_C4_C08` vs `M08_R46_C11_C08` as well).
 3. **AWS Account Migration (Before March Expiry):** Sync `s3://alphora-polymarket-btc-archive` (`eu-west-1`) and migrate EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs (see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)).
