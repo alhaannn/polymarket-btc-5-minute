@@ -376,7 +376,10 @@ function renderState(state) {
     const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
     const zStr = `${Number(telem.z_min).toFixed(1)}`;
     const sigSrc = telem.prefer_binance_spot ? 'M13 Binance-Led + R7 TWAP' : 'M09 Chainlink + R7 TWAP';
-    const r46Str = telem.trailing_prob_stop ? ' + R46 Trailing Stop' : '';
+    const r46Label = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
+      ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+      : 'R46 Trailing Stop';
+    const r46Str = telem.trailing_prob_stop ? ` + ${r46Label}` : '';
     const ovStr = isC10 ? ' + C10 DailyCap 12%' : (isC08 ? ' + C08 EMA20' : '');
     if (isVault10) {
       subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10%${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
@@ -653,7 +656,10 @@ function renderState(state) {
     if (stratRuleInfo && telem) {
       const mText = telem.prefer_binance_spot ? '<span class="rule-highlight">M13 BN Lead</span>' : '<span class="rule-highlight">M09 Chainlink</span>';
       const r7Text = telem.require_twap_lead ? ' | <span class="rule-highlight">R7 TWAP Lead</span>' : '';
-      const r46Text = telem.trailing_prob_stop ? ' | <span class="rule-highlight">R46 Trailing Stop</span>' : '';
+      const r46LabelRule = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
+        ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+        : 'R46 Trailing Stop';
+      const r46Text = telem.trailing_prob_stop ? ` | <span class="rule-highlight">${r46LabelRule}</span>` : '';
       stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${r7Text}${r46Text}`;
     }
   } else {
@@ -1311,7 +1317,11 @@ function renderEdgeTelemetry(state, telem) {
     }
     if (telem.require_twap_lead) parts.push('R7 TWAP');
     if (telem.max_vwap_z) parts.push('R22 VWAP');
-    if (telem.trailing_prob_stop) parts.push('R46 STOP');
+    if (telem.trailing_prob_stop) {
+      parts.push((telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
+        ? `R46 BID<=$${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+        : 'R46 STOP');
+    }
     srcPill.style.display = '';
     srcPill.textContent = parts.join(' + ');
   }

@@ -285,6 +285,7 @@ class EdgeStrategy(BaseStrategy):
         self.has_traded: bool = False
         self.active_position: Optional[TradeSignal] = None
         self._peak_post_entry_prob: float = 0.0
+        self._bid_stop_since_ts: Optional[float] = None
         self._twap_sum: float = 0.0
         self._twap_count: int = 0
         self._twap_last_ts: float = 0.0
@@ -370,6 +371,7 @@ class EdgeStrategy(BaseStrategy):
         self.has_traded = False
         self.active_position = None
         self._peak_post_entry_prob = 0.0
+        self._bid_stop_since_ts = None
         self.filter_engine = FilterEngine(self.config)
         self._twap_sum = 0.0
         self._twap_count = 0
@@ -388,6 +390,7 @@ class EdgeStrategy(BaseStrategy):
         """Clears unfilled active_position when BUY is rejected/blocked while staying latched."""
         self.active_position = None
         self._peak_post_entry_prob = 0.0
+        self._bid_stop_since_ts = None
 
     def on_live_entry_retry_eligible(
         self,
@@ -404,6 +407,7 @@ class EdgeStrategy(BaseStrategy):
         self.has_traded = False
         self.active_position = None
         self._peak_post_entry_prob = 0.0
+        self._bid_stop_since_ts = None
         self._entry_retry_until_ts = ts_now + cd
         return True
 
@@ -616,6 +620,8 @@ class EdgeStrategy(BaseStrategy):
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
             "trailing_prob_max_exit_prob": getattr(self.config, "trailing_prob_max_exit_prob", None),
+            "stop_loss_bid_max": getattr(self.config, "stop_loss_bid_max", None),
+            "stop_loss_bid_persist_sec": float(getattr(self.config, "stop_loss_bid_persist_sec", 2.0) or 0.0),
             "platt_a": self.model.platt_a,
             "platt_b": self.model.platt_b,
             "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
@@ -771,6 +777,7 @@ class EdgeStrategy(BaseStrategy):
             self._entry_attempts += 1
             self.active_position = sig
             self._peak_post_entry_prob = float(m_output.p_calibrated)
+            self._bid_stop_since_ts = None
             log.info(
                 "EDGE %s BUY %s @ %.3f x %.2f shares ($%.2f) | P_cal=%.3f Edge=%.3f z=%.2f (t+%.1fs)",
                 self.config.order_style.upper(), side, entry_price, shares, spent, m_output.p_calibrated, edge, m_output.z_score, elapsed
@@ -802,21 +809,41 @@ class EdgeStrategy(BaseStrategy):
         exit_reason = ""
         if self.config.early_exit and (m_output.p_calibrated < self.config.exit_p or m_output.lead_usd < 0):
             exit_reason = f"P={m_output.p_calibrated:.3f} < {self.config.exit_p:.2f}"
-        elif getattr(self.config, "trailing_prob_stop", False) and best_bid is not None and best_bid > 0:
+        elif getattr(self.config, "trailing_prob_stop", False):
             tau_min = float(getattr(self.config, "trailing_prob_min_rem_sec", 20.0))
-            drop = float(getattr(self.config, "trailing_prob_drop", 0.28))
-            min_edge_exit = float(getattr(self.config, "trailing_prob_min_exit_edge", 0.05))
-            max_exit_p = getattr(self.config, "trailing_prob_max_exit_prob", None)
-            if (
-                time_left_sec >= tau_min
-                and (self._peak_post_entry_prob - m_output.p_calibrated) >= drop
-                and (best_bid - m_output.p_calibrated) >= min_edge_exit
-                and (max_exit_p is None or float(max_exit_p) <= 0.0 or m_output.p_calibrated <= float(max_exit_p))
-            ):
-                exit_reason = (
-                    f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
-                    f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f})"
-                )
+            bid_stop_max = getattr(self.config, "stop_loss_bid_max", None)
+            if bid_stop_max is not None and float(bid_stop_max) > 0.0:
+                bid_stop_min = float(getattr(self.config, "stop_loss_bid_min", 0.05) or 0.0)
+                persist_sec = max(0.0, float(getattr(self.config, "stop_loss_bid_persist_sec", 2.0) or 0.0))
+                if (
+                    best_bid is not None
+                    and bid_stop_min <= best_bid <= float(bid_stop_max)
+                    and time_left_sec >= tau_min
+                ):
+                    if self._bid_stop_since_ts is None:
+                        self._bid_stop_since_ts = float(timestamp_sec)
+                    held_sec = float(timestamp_sec) - self._bid_stop_since_ts
+                    if held_sec >= persist_sec:
+                        exit_reason = (
+                            f"R46 persisted bid stop bid={best_bid:.3f} <= {float(bid_stop_max):.2f} "
+                            f"for {held_sec:.1f}s (P={m_output.p_calibrated:.3f}, tau={time_left_sec:.1f}s)"
+                        )
+                else:
+                    self._bid_stop_since_ts = None
+            elif best_bid is not None and best_bid > 0:
+                drop = float(getattr(self.config, "trailing_prob_drop", 0.28))
+                min_edge_exit = float(getattr(self.config, "trailing_prob_min_exit_edge", 0.05))
+                max_exit_p = getattr(self.config, "trailing_prob_max_exit_prob", None)
+                if (
+                    time_left_sec >= tau_min
+                    and (self._peak_post_entry_prob - m_output.p_calibrated) >= drop
+                    and (best_bid - m_output.p_calibrated) >= min_edge_exit
+                    and (max_exit_p is None or float(max_exit_p) <= 0.0 or m_output.p_calibrated <= float(max_exit_p))
+                ):
+                    exit_reason = (
+                        f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
+                        f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f})"
+                    )
 
         if exit_reason:
             if not book:
@@ -837,6 +864,7 @@ class EdgeStrategy(BaseStrategy):
             )
             # Clear position
             self.active_position = None
+            self._bid_stop_since_ts = None
             return TradeSignal(
                 slug=pos.slug,
                 side=pos.side,

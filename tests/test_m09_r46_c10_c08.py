@@ -357,3 +357,68 @@ def test_r46_max_exit_prob_blocks_favored_pullback_and_allows_flipped_reversal()
     assert sig_sell.action == "SELL"
     assert sig_sell.signal_type == "EARLY_EXIT"
 
+
+def test_r46_persisted_bid_stop_blocks_transient_dip_and_triggers_on_sustained_collapse(monkeypatch):
+    """Verify STOP_LOSS_BID_MAX=0.30 + 2s persistence ignores brief flashes and exits real collapses."""
+    monkeypatch.setenv("STOP_LOSS_BID_MAX", "0.30")
+    monkeypatch.setenv("STOP_LOSS_BID_MIN", "0.05")
+    monkeypatch.setenv("STOP_LOSS_BID_PERSIST_SEC", "2.0")
+    env_cfg = StrategyConfig.from_env()
+    assert env_cfg.stop_loss_bid_max == pytest.approx(0.30)
+    assert env_cfg.stop_loss_bid_min == pytest.approx(0.05)
+    assert env_cfg.stop_loss_bid_persist_sec == pytest.approx(2.0)
+
+    cfg, strat, ws, k, health, books = _warm_chainlink_strategy(trailing_stop=True)
+    cfg.stop_loss_bid_max = 0.30
+    cfg.stop_loss_bid_min = 0.05
+    cfg.stop_loss_bid_persist_sec = 2.0
+
+    # Enter Up @ 0.90
+    t_enter = ws + 225.0
+    health.record_tick("chainlink", k + 75.0, int(t_enter * 1000), now_ts=t_enter)
+    health.record_twap_tick(k + 25.0, int(t_enter * 1000), now_ts=t_enter)
+    books["Up"].apply_snapshot([{"price": 0.89, "size": 50.0}], [{"price": 0.90, "size": 50.0}], ts=t_enter)
+    sig_buy = strat.on_tick(k + 75.0, t_enter, books, health)
+    assert sig_buy is not None and sig_buy.action == "BUY"
+
+    telem = strat.snapshot_telemetry(k + 75.0, t_enter, books, health)
+    assert telem["stop_loss_bid_max"] == pytest.approx(0.30)
+    assert telem["stop_loss_bid_persist_sec"] == pytest.approx(2.0)
+
+    # 1. Brief 1.0s dip to bid=0.23 then bounce to 0.34 (1797762600 pattern) -> timer resets, NO exit
+    books["Up"].apply_snapshot([{"price": 0.23, "size": 50.0}], [{"price": 0.25, "size": 50.0}], ts=ws + 260.0)
+    assert strat.on_tick(k - 10.0, ws + 260.0, books, health) is None
+    assert strat.on_tick(k - 10.0, ws + 261.0, books, health) is None
+    books["Up"].apply_snapshot([{"price": 0.34, "size": 50.0}], [{"price": 0.36, "size": 50.0}], ts=ws + 261.5)
+    assert strat.on_tick(k - 5.0, ws + 261.5, books, health) is None
+    assert strat._bid_stop_since_ts is None
+
+    # 2. Empty/dust book (bid=0.02 < 0.05 floor) -> must NOT sell into $0.02 dust
+    books["Up"].apply_snapshot([{"price": 0.02, "size": 50.0}], [{"price": 0.05, "size": 50.0}], ts=ws + 262.0)
+    assert strat.on_tick(k - 25.0, ws + 262.0, books, health) is None
+    assert strat.on_tick(k - 25.0, ws + 264.5, books, health) is None
+
+    # 3. Real collapse: bid <= 0.30 held for 2.0s with tau >= 20s -> triggers EARLY_EXIT
+    books["Up"].apply_snapshot([{"price": 0.24, "size": 50.0}], [{"price": 0.26, "size": 50.0}], ts=ws + 270.0)
+    assert strat.on_tick(k - 15.0, ws + 270.0, books, health) is None
+    assert strat.on_tick(k - 15.0, ws + 271.5, books, health) is None
+    sig_sell = strat.on_tick(k - 15.0, ws + 272.0, books, health)
+    assert sig_sell is not None
+    assert sig_sell.action == "SELL"
+    assert sig_sell.signal_type == "EARLY_EXIT"
+    assert sig_sell.price == pytest.approx(0.24)
+    assert strat.active_position is None
+
+    # 4. Tau < 20s guard: even sustained bid=0.20 with 15s left must NOT trigger
+    cfg2, strat2, ws2, k2, health2, books2 = _warm_chainlink_strategy(trailing_stop=True)
+    cfg2.stop_loss_bid_max = 0.30
+    cfg2.stop_loss_bid_min = 0.05
+    cfg2.stop_loss_bid_persist_sec = 2.0
+    health2.record_tick("chainlink", k2 + 75.0, int((ws2 + 225.0) * 1000), now_ts=ws2 + 225.0)
+    health2.record_twap_tick(k2 + 25.0, int((ws2 + 225.0) * 1000), now_ts=ws2 + 225.0)
+    books2["Up"].apply_snapshot([{"price": 0.89, "size": 50.0}], [{"price": 0.90, "size": 50.0}], ts=ws2 + 225.0)
+    assert strat2.on_tick(k2 + 75.0, ws2 + 225.0, books2, health2) is not None
+    books2["Up"].apply_snapshot([{"price": 0.20, "size": 50.0}], [{"price": 0.22, "size": 50.0}], ts=ws2 + 281.0)
+    assert strat2.on_tick(k2 - 10.0, ws2 + 281.0, books2, health2) is None
+    assert strat2.on_tick(k2 - 10.0, ws2 + 284.0, books2, health2) is None
+
