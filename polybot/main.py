@@ -398,6 +398,7 @@ async def run_paper(
     dash_state.prime_hours_only = getattr(config.strategy, "prime_hours_only", True)
 
     tg_alerter = None
+    live_tg_label = (getattr(config.strategy, "strategy_variant", "") or "").strip() or "M09·C4+10"
     if is_live:
         from polybot.monitor import TelegramAlerter
         tg_alerter = TelegramAlerter(env_fallback_file=Path(".env.s3"))
@@ -1046,7 +1047,7 @@ async def run_paper(
                                 won=closed_pos.realized_pnl_usd > 0.0,
                                 avg_entry_price=closed_pos.avg_entry_price,
                                 fee_usd=closed_pos.total_fees_usd,
-                                shares=closed_pos.total_shares,
+                                shares=closed_pos.shares,
                             )
                         settle_id = f"settle-early-{f.slug}-{closed_pos.order_id}"
                         try:
@@ -1325,7 +1326,7 @@ async def run_paper(
                                             won=closed_pos.realized_pnl_usd > 0.0,
                                             avg_entry_price=closed_pos.avg_entry_price,
                                             fee_usd=closed_pos.total_fees_usd,
-                                            shares=closed_pos.total_shares,
+                                            shares=closed_pos.shares,
                                         )
                                     prot_before = capital_mgr.state.protected_capital
                                     was_c10_paused = capital_mgr.get_c10_status(current_ts=now).get("daily_paused", False)
@@ -1372,6 +1373,7 @@ async def run_paper(
                                             active_usd=capital_mgr.state.active_capital,
                                             vault_usd=capital_mgr.state.protected_capital,
                                             next_sweep_usd=capital_mgr.state.vault_next_milestone_usd,
+                                            label=live_tg_label,
                                         )
                                         if capital_mgr.state.protected_capital > prot_before + 1e-9:
                                             tg_alerter.send_live_vault_sweep_alert(
@@ -1379,6 +1381,7 @@ async def run_paper(
                                                 total_vault_usd=capital_mgr.state.protected_capital,
                                                 active_usd=capital_mgr.state.active_capital,
                                                 next_sweep_usd=capital_mgr.state.vault_next_milestone_usd,
+                                                label=live_tg_label,
                                             )
                                         if c10_st.get("daily_paused") and not was_c10_paused:
                                             tg_alerter.send_live_c10_pause_alert(
@@ -1387,6 +1390,7 @@ async def run_paper(
                                                 remaining_budget_usd=float(c10_st.get("remaining_budget_usd", 0.0)),
                                                 active_usd=capital_mgr.state.active_capital,
                                                 vault_usd=capital_mgr.state.protected_capital,
+                                                label=live_tg_label,
                                             )
                             continue
 
@@ -1509,6 +1513,7 @@ async def run_paper(
                                         active_usd=capital_mgr.state.active_capital,
                                         vault_usd=capital_mgr.state.protected_capital,
                                         next_sweep_usd=capital_mgr.state.vault_next_milestone_usd,
+                                        label=live_tg_label,
                                     )
                         else:
                             if hasattr(strat, "on_order_rejected"):
@@ -1718,7 +1723,7 @@ async def run_paper(
                                 won=settled_pos.realized_pnl_usd > 0.0,
                                 avg_entry_price=settled_pos.avg_entry_price,
                                 fee_usd=settled_pos.total_fees_usd,
-                                shares=settled_pos.total_shares,
+                                shares=settled_pos.shares,
                             )
                         dash_state.session_shutdown_active = risk.session_shutdown_active
                         dash_state.session_shutdown_reason = risk.session_shutdown_reason
@@ -1781,6 +1786,7 @@ async def run_paper(
                                     vault_usd=capital_mgr.state.protected_capital,
                                     next_sweep_usd=capital_mgr.state.vault_next_milestone_usd,
                                     c10_status=c10_st,
+                                    label=live_tg_label,
                                 )
                                 if capital_mgr.state.protected_capital > prot_before + 1e-9:
                                     tg_alerter.send_live_vault_sweep_alert(
@@ -1788,6 +1794,7 @@ async def run_paper(
                                         total_vault_usd=capital_mgr.state.protected_capital,
                                         active_usd=capital_mgr.state.active_capital,
                                         next_sweep_usd=capital_mgr.state.vault_next_milestone_usd,
+                                        label=live_tg_label,
                                     )
                                 if c10_st.get("daily_paused") and not was_c10_paused:
                                     tg_alerter.send_live_c10_pause_alert(
@@ -1796,6 +1803,7 @@ async def run_paper(
                                         remaining_budget_usd=float(c10_st.get("remaining_budget_usd", 0.0)),
                                         active_usd=capital_mgr.state.active_capital,
                                         vault_usd=capital_mgr.state.protected_capital,
+                                        label=live_tg_label,
                                     )
                         else:
                             # PAPER MODE: Route to compartmentalized MarketCell and check $100 harvest

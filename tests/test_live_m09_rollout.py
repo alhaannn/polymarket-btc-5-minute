@@ -201,3 +201,56 @@ def test_risk_config_reads_c10_floor_small_account(monkeypatch):
     monkeypatch.setenv("C10_FLOOR_SMALL_ACCOUNT_USD", "10.0")
     rc = RiskConfig.from_env()
     assert rc.c10_floor_small_account_usd == pytest.approx(10.0)
+
+
+@patch("polybot.monitor.requests.post")
+def test_main_settlement_uses_position_shares_not_total_shares(mock_post):
+    from polybot.execution.base import Position
+    from polybot.strategy import EdgeStrategy
+    from polybot.config import StrategyConfig
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_post.return_value = mock_resp
+
+    src = Path("polybot/main.py").read_text(encoding="utf-8")
+    assert ".total_shares" not in src
+
+    pos = Position(
+        slug="btc-updown-5m-1797836100",
+        side="Up",
+        shares=1.344085,
+        avg_entry_price=0.93,
+        total_cost_usd=1.25,
+        total_fees_usd=0.004,
+        opened_at_ts=1797836320.0,
+        status="SETTLED",
+        settle_winner="Up",
+        payout_usd=1.344085,
+        realized_pnl_usd=0.09,
+    )
+    strat = EdgeStrategy(StrategyConfig())
+    strat.record_settled_trade(
+        won=pos.realized_pnl_usd > 0.0,
+        avg_entry_price=pos.avg_entry_price,
+        fee_usd=pos.total_fees_usd,
+        shares=pos.shares,
+    )
+    alerter = TelegramAlerter(bot_token="tok", chat_id="12345")
+    assert alerter.send_live_settlement_alert(
+        slug=pos.slug,
+        side=pos.side,
+        winner=pos.settle_winner or "Up",
+        payout_usd=pos.payout_usd,
+        pnl_usd=pos.realized_pnl_usd,
+        seed_equity_usd=10.0,
+        total_equity_usd=13.08,
+        active_usd=13.08,
+        vault_usd=0.0,
+        next_sweep_usd=15.0,
+        label="M08_R46_C11_C08",
+    )
+    payload = mock_post.call_args.kwargs["json"]
+    assert "M08_R46_C11_C08" in payload["text"]
+    assert "Position Settled" in payload["text"]
+
