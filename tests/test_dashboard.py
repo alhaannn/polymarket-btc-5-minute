@@ -184,7 +184,6 @@ def test_dashboard_edge_telemetry_and_non_destructive_stats_reset(tmp_path):
 
 def test_dashboard_capital_regime_kelly_and_inverse_risk_open_exposure(tmp_path: Path):
     """/api/capital computes dynamic stake and open_exposure for C11/C07 instead of falling back to flat stake."""
-    from fastapi.testclient import TestClient
     from polybot.capital import CapitalManager
     from polybot.dashboard.server import create_dashboard_app
     from polybot.dashboard.state import DashboardState
