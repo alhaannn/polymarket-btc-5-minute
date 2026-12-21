@@ -374,7 +374,7 @@ class ExitERBenchmarkConfig:
     git_commit_sha: str = "unknown"
 
     precompute_workers: int = 4
-    replay_workers: int = 2
+    replay_workers: int = 1
     warmup_windows: int = 20
     sub_batch_size: int = 12
     train_ratio: float = 0.45
@@ -391,7 +391,7 @@ class ExitERBenchmarkConfig:
     n_mc_simulations: int = 10_000
     mc_backend: str = "auto"
     n_stability_blocks: int = 4
-    top_oos_shortlist: int = 36
+    top_oos_shortlist: int = 16
 
     sample_interval_ms: int = 250
     etl_batch_size: int = 100
@@ -546,6 +546,7 @@ class ExitERBenchmarkRunner:
         try:
             active_cache, manifest, all_windows, new_etl_windows = self._prepare_dataset(progress)
             sha256 = str(manifest.get("dataset_manifest_sha256", ""))
+            has_disk_cache = (active_cache / "dataset_manifest.json").exists()
 
             progress.set_stage("[2/6] Chronological Split", total=1, unit="split", reset_best=True)
             split = split_chronological(all_windows, train_ratio=self.cfg.train_ratio, val_ratio=self.cfg.val_ratio)
@@ -553,6 +554,10 @@ class ExitERBenchmarkRunner:
             oos_windows = list(split.oos_windows)
             ordered_all_ws = [w.manifest.window_start for w in (dev_windows + oos_windows) if w.manifest.winner in ("Up", "Down")]
             winner_map = {w.manifest.window_start: str(w.manifest.winner) for w in (dev_windows + oos_windows) if w.manifest.winner in ("Up", "Down")}
+            if has_disk_cache:
+                # Free OOS raw arrays during Stage 3-4 so Dev Precompute + Replay stay low-RAM (~10 GB)
+                strip_raw_ticks(oos_windows)
+                trim_process_heap()
             progress.update(completed=1, total=1, substep="done")
             self._log(f"[2/6] Dataset Split: total={len(all_windows)}w -> Dev={len(dev_windows)}w, OOS={len(oos_windows)}w")
 
@@ -568,7 +573,7 @@ class ExitERBenchmarkRunner:
             strip_raw_ticks(dev_windows)
             trim_process_heap()
 
-            # Stage 4: Evaluate ALL Track 1 + Track 2 configurations on Dev ($10 seed & $1 flat)
+            # Stage 4: Evaluate ALL Track 1 + Track 2 configurations on Dev ($10 seed, capturing resume_10)
             progress.set_stage("[4/6] Dev Fleet Exit + ER Sweep", total=len(suite), unit="configs", reset_best=True)
             all_cfgs = [e.config for e in suite]
             dev_comp_reports = self._run_chunked_dev(
@@ -580,7 +585,7 @@ class ExitERBenchmarkRunner:
                 initial_equity_usd=self.cfg.small_seed_equity_usd,
                 base_stake_usd=self.cfg.base_stake_usd,
                 sub_initial_base_bet=self.cfg.sub_initial_base_bet,
-                capture_resume_states=False,
+                capture_resume_states=True,
             )
 
             # Shortlist top exit candidates + ALL ER audit configs for full OOS stitch + 10k MC
@@ -599,13 +604,21 @@ class ExitERBenchmarkRunner:
             shortlist_entries = [e for e in suite if e.config.config_id in shortlist_ids]
             shortlist_cfgs = [e.config for e in shortlist_entries]
 
+            resume_10 = {
+                cid: rep.resume_state
+                for cid, rep in dev_comp_reports.items()
+                if cid in shortlist_ids and rep.resume_state is not None
+            }
+            for rep in dev_comp_reports.values():
+                rep.resume_state = None
+
             self._log(
                 f"[4/6] Shortlisted {len(shortlist_cfgs)}/{len(suite)} configs for full OOS stitch, "
                 f"$1 flat benchmark, 4-block ER stability & {self.cfg.n_mc_simulations}-path MC."
             )
 
-            # Stage 5A: Capture resume states at end of Dev for $1 flat, $10 seed, $20 seed
-            progress.set_stage("[5/6] OOS + 10k MC + ER Stability", total=len(shortlist_cfgs) * 3, unit="configs", reset_best=True)
+            # Stage 5A: Capture resume states at end of Dev for $1 flat & $20 seed ($10 already captured in Stage 4)
+            progress.set_stage("[5/6] OOS + 10k MC + ER Stability", total=len(shortlist_cfgs) * 2, unit="configs", reset_best=True)
             flat_dev = self._run_chunked_dev(
                 shortlist_cfgs,
                 dev_windows,
@@ -633,31 +646,31 @@ class ExitERBenchmarkRunner:
                 capture_resume_states=True,
             )
             resume_20 = {cid: rep.resume_state for cid, rep in dev_20.items() if rep.resume_state is not None}
-            del dev_20
-
-            dev_10 = self._run_chunked_dev(
-                shortlist_cfgs,
-                dev_windows,
-                dev_panels,
-                progress,
-                substep="Dev $10 Resume",
-                initial_equity_usd=self.cfg.small_seed_equity_usd,
-                base_stake_usd=self.cfg.base_stake_usd,
-                sub_initial_base_bet=self.cfg.sub_initial_base_bet,
-                capture_resume_states=True,
-            )
-            resume_10 = {cid: rep.resume_state for cid, rep in dev_10.items() if rep.resume_state is not None}
-            del dev_10, dev_panels
+            del dev_20, dev_panels
             clear_worker_panels()
             trim_process_heap()
 
-            # Stage 5B: Precompute OOS panels cleanly
-            oos_eligible = [
-                pw for pw in oos_windows
-                if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
-            ]
+            # Stage 5B: Precompute OOS panels cleanly (reloading fresh OOS columns from disk if stripped earlier)
             tail_n = min(len(dev_windows), int(self.cfg.warmup_windows))
-            tail_warm = list(dev_windows[-tail_n:]) if tail_n > 0 else []
+            tail_ws = [pw.manifest.window_start for pw in dev_windows[-tail_n:]] if tail_n > 0 else []
+            oos_elig_ws = [
+                pw.manifest.window_start
+                for pw in oos_windows
+                if pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+            ]
+            if has_disk_cache:
+                _, disk_windows = load_windows_from_parquet_cache(active_cache)
+                by_ws = {pw.manifest.window_start: pw for pw in disk_windows}
+                tail_warm = [by_ws[ws] for ws in tail_ws if ws in by_ws and by_ws[ws].columns]
+                oos_eligible = [by_ws[ws] for ws in oos_elig_ws if ws in by_ws and by_ws[ws].columns]
+                del disk_windows, by_ws
+            else:
+                tail_warm = [pw for pw in dev_windows[-tail_n:] if pw.columns] if tail_n > 0 else []
+                oos_eligible = [
+                    pw for pw in oos_windows
+                    if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+                ]
+
             progress.set_substep("OOS Precompute", total=len(tail_warm) + len(oos_eligible), completed=0, unit="windows")
             oos_with_tail = precompute_window_feature_panels(
                 tail_warm + oos_eligible,
@@ -668,7 +681,8 @@ class ExitERBenchmarkRunner:
             )
             oos_panel_map = {p.manifest.window_start: p for p in oos_with_tail}
             oos_panels = tuple(oos_panel_map[pw.manifest.window_start] for pw in oos_eligible if pw.manifest.window_start in oos_panel_map)
-            del oos_with_tail, oos_panel_map, tail_warm
+            strip_raw_ticks(tail_warm + oos_eligible)
+            del oos_with_tail, oos_panel_map, tail_warm, oos_eligible
             strip_raw_ticks(all_windows)
             trim_process_heap()
 
@@ -685,6 +699,7 @@ class ExitERBenchmarkRunner:
                 progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             del flat_resume
+            trim_process_heap()
 
             full_20 = run_configurations_parallel(
                 shortlist_cfgs,
@@ -699,6 +714,7 @@ class ExitERBenchmarkRunner:
                 progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
             )
             del resume_20
+            trim_process_heap()
 
             full_10 = run_configurations_parallel(
                 shortlist_cfgs,

@@ -231,10 +231,13 @@ def test_suite_builder_and_smoke_runner(tmp_path: Path):
 
 
 def test_notebook_07_valid_json_and_45s_heartbeat():
+    assert ExitERBenchmarkConfig().replay_workers == 1
+    assert ExitERBenchmarkConfig().top_oos_shortlist == 16
     nb_path = Path("kaggle/notebooks/07_live_paper_exit_and_er_ablation.ipynb")
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4
     full_src = "\n".join("".join(c["source"]) for c in nb["cells"])
     assert 'CONSOLE_LOG_INTERVAL_SEC = float(os.getenv("POLYBOT_CONSOLE_LOG_INTERVAL_SEC", "45.0"))' in full_src
+    assert 'REPLAY_WORKERS = int(os.getenv("POLYBOT_REPLAY_WORKERS", "1"))' in full_src
     assert 'ExitERBenchmarkRunner' in full_src
     assert 'dataset_manifest.json' in full_src
