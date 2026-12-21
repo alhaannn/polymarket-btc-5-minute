@@ -43,11 +43,17 @@ class FilterEngine:
         while hist and hist[0][0] < cutoff:
             hist.pop(0)
 
-    def check_lead_size(self, z_score: float, lead_usd: float) -> Optional[str]:
+    def check_lead_size(
+        self,
+        z_score: float,
+        lead_usd: float,
+        z_min_override: Optional[float] = None,
+    ) -> Optional[str]:
         if abs(lead_usd) < self.config.min_lead_usd:
             return f"Lead too small in dollars: ${abs(lead_usd):.2f} < ${self.config.min_lead_usd:.2f}"
-        if z_score < self.config.z_min:
-            return f"Z-score too low: {z_score:.2f} < {self.config.z_min:.2f}"
+        z_req = float(self.config.z_min) if z_min_override is None else float(z_min_override)
+        if z_score < z_req:
+            return f"Z-score too low: {z_score:.2f} < {z_req:.2f}"
         return None
 
     def check_adverse_drift(self, side: str, window_sec: float = 30.0) -> Optional[str]:
@@ -109,6 +115,27 @@ class FilterEngine:
             return f"R22 overextension z={spot_vwap_z:.2f} > {float(max_z):.2f}"
         return None
 
+    def check_ofi_alignment(
+        self,
+        side: str,
+        health: Optional[FeedHealthTracker],
+        current_ts: Optional[float] = None,
+    ) -> Optional[str]:
+        """R31_OFIAlignment: requires signed 5s OFI > 0 and 30s OFI > -2.0 BTC on trade side."""
+        if not bool(getattr(self.config, "require_ofi_align", False)):
+            return None
+        if health is None or not hasattr(health, "get_binance_ofi"):
+            return "R31 OFI awaiting Binance flow"
+        ofi_5s, ofi_30s, n_flow = health.get_binance_ofi(now_ts=current_ts)
+        if n_flow <= 0:
+            return "R31 OFI awaiting Binance flow"
+        sgn = 1.0 if side == "Up" else -1.0
+        s5 = sgn * ofi_5s
+        s30 = sgn * ofi_30s
+        if s5 > 0.0 and s30 > -2.0:
+            return None
+        return f"R31 OFI blocked ({side} 5s={s5:+.2f}, 30s={s30:+.2f})"
+
     def check_order_book(
         self,
         book: Optional[TokenOrderBook],
@@ -168,12 +195,13 @@ class FilterEngine:
         official_twap: Optional[float] = None,
         strike_k: Optional[float] = None,
         spot_vwap_z: Optional[float] = None,
+        z_min_override: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
 
         # 1. Lead size
-        f_lead = self.check_lead_size(z_score, lead_usd)
+        f_lead = self.check_lead_size(z_score, lead_usd, z_min_override=z_min_override)
         if f_lead:
             res.add_failure(f_lead)
 
@@ -189,6 +217,11 @@ class FilterEngine:
         f_vwap = self.check_vwap_overextension(spot_vwap_z)
         if f_vwap:
             res.add_failure(f_vwap)
+
+        # 2c. R31 Signed Binance OFI Alignment (when REQUIRE_OFI_ALIGN is set)
+        f_ofi = self.check_ofi_alignment(side, health, current_ts=current_ts)
+        if f_ofi:
+            res.add_failure(f_ofi)
 
         # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)

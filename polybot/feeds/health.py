@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Tuple
 
 log = logging.getLogger("polybot.feeds.health")
 
@@ -44,6 +45,43 @@ class FeedHealthTracker:
         self.chainlink = FeedState()
         self.chainlink_twap = FeedState()
         self.binance = FeedState()
+        self._bn_flow: Deque[Tuple[float, float]] = deque()
+
+    def record_binance_flow(
+        self,
+        timestamp_ms: int,
+        qty: float,
+        is_buyer_maker: bool,
+    ) -> None:
+        """Record signed Binance taker trade flow (+qty buyer-initiated, -qty seller-initiated) for R31 OFI."""
+        if qty <= 0.0:
+            return
+        ts_sec = float(timestamp_ms) / 1000.0
+        signed_qty = -float(qty) if is_buyer_maker else float(qty)
+        self._bn_flow.append((ts_sec, signed_qty))
+        cutoff = ts_sec - 30.0
+        while self._bn_flow and self._bn_flow[0][0] < cutoff:
+            self._bn_flow.popleft()
+
+    def get_binance_ofi(self, now_ts: Optional[float] = None) -> Tuple[float, float, int]:
+        """Return (ofi_5s_btc, ofi_30s_btc, sample_count) over the trailing 5s and 30s windows."""
+        if not self._bn_flow:
+            return 0.0, 0.0, 0
+        ref_ts = float(now_ts) if now_ts is not None else self._bn_flow[-1][0]
+        cutoff_30 = ref_ts - 30.0
+        while self._bn_flow and self._bn_flow[0][0] < cutoff_30:
+            self._bn_flow.popleft()
+        cutoff_5 = ref_ts - 5.0
+        ofi_5 = 0.0
+        ofi_30 = 0.0
+        cnt = 0
+        for ts_s, sq in self._bn_flow:
+            if ts_s <= ref_ts + 1.0:
+                ofi_30 += sq
+                cnt += 1
+                if ts_s >= cutoff_5:
+                    ofi_5 += sq
+        return ofi_5, ofi_30, cnt
 
     def record_twap_tick(
         self,

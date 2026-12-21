@@ -227,7 +227,7 @@ class CapitalManager:
         tot_before = self.state.total_equity_cents
 
         if auto_rebalance:
-            if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+            if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                 new_prot_cents = min(new_total_cents, prot_before) if self.sizing_mode == "vault_10" else 0
                 new_active_cents = new_total_cents - new_prot_cents
                 if self.sizing_mode == "vault_10" and new_total_cents > 0 and (
@@ -452,7 +452,7 @@ class CapitalManager:
                 f"Invariant 4 violated: Total equity ({self.state.total_equity_cents}c) != "
                 f"Active ({self.state.active_capital_cents}c) + Protected ({self.state.protected_capital_cents}c)"
             )
-        if self.sizing_mode not in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
+        if self.sizing_mode not in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and not self.state.milestone_44_activated and self.state.protected_capital_cents > 0:
             violations.append("Protected capital > 0 before $44 milestone activation")
 
         if violations:
@@ -524,6 +524,25 @@ class CapitalManager:
         eff_frac = min(0.15, kelly_frac * er_scale * vol_scale)
         raw = round(eff_frac * active, 2)
         return round(min(active, self.vault_max_stake_usd, max(self.vault_min_stake_usd, raw)), 2)
+
+    def get_inverse_risk_stake_usd(
+        self,
+        model_prob: float = 0.95,
+        active_capital_usd: Optional[float] = None,
+    ) -> float:
+        """
+        C07_InverseRiskBudget Sizing:
+        Sizes stake inversely to tail loss probability: raw = (0.01 * active) / max(0.04, 1 - p),
+        capped at min(vault_max_stake_usd ($25), max($1, 0.15 * active)) with $1.00 floor.
+        """
+        active = self.state.active_capital if active_capital_usd is None else float(active_capital_usd)
+        if active + 1e-9 < self.vault_min_stake_usd:
+            return 0.0
+        p = max(0.0, min(0.99, float(model_prob)))
+        loss_prob = max(0.04, 1.0 - p)
+        raw = round((0.01 * active) / loss_prob, 2)
+        cap = min(self.vault_max_stake_usd, max(self.vault_min_stake_usd, 0.15 * active))
+        return round(min(active, cap, max(self.vault_min_stake_usd, raw)), 2)
 
     def get_c10_daily_remaining_budget_usd(self, current_ts: Optional[float] = None) -> float:
         """Compute remaining UTC daily loss budget for C10_DailyRiskCapOverlay."""
@@ -631,6 +650,11 @@ class CapitalManager:
                 vol_ratio=vol_ratio,
                 model_prob=model_prob,
                 entry_price=entry_price,
+                active_capital_usd=active_capital_usd,
+            )
+        elif self.sizing_mode == "inverse_risk":
+            base_stake = self.get_inverse_risk_stake_usd(
+                model_prob=model_prob,
                 active_capital_usd=active_capital_usd,
             )
         else:
@@ -771,7 +795,7 @@ class CapitalManager:
             log.warning("Trade budgets set to $0: %s", reason)
             return 0, 0
 
-        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
             return round(self.get_dynamic_edge_stake_usd(), 2), 0
 
         active_usd = self.state.active_capital
@@ -834,7 +858,7 @@ class CapitalManager:
         net_pnl_cents = int(round(net_pnl_usd * 100))
         fee_cents = int(round(fee_usd * 100))
 
-        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+        if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
             return self._process_vault_settlement(settlement_id, net_pnl_usd, net_pnl_cents, fee_cents, day_key)
 
         active_before = self.state.active_capital_cents

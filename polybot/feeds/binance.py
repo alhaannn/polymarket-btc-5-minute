@@ -115,6 +115,8 @@ class BinanceFeed:
                 trade_data = data
 
             price = float(trade_data.get("p", 0.0))
+            qty = float(trade_data.get("q", 0.0) or 0.0)
+            is_buyer_maker = bool(trade_data.get("m", False))
             symbol = str(trade_data.get("s", "BTCUSDT")).upper()
             asset = symbol.replace("USDT", "").lower()
             event_ts = int(trade_data.get("T", recv_ms))
@@ -126,6 +128,8 @@ class BinanceFeed:
                 "asset": asset,
                 "symbol": symbol,
                 "price": price,
+                "qty": qty,
+                "is_buyer_maker": is_buyer_maker,
                 "raw": data,
             }
             self.last_tick = tick

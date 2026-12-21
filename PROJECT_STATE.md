@@ -1,6 +1,6 @@
 # Project State & Context Handoff
 
-> **Current Snapshot (`2026-12-20 IST`)** — Keep this file short and synced after deployments.
+> **Current Snapshot (`2026-12-21 IST`)** — Keep this file short and synced after deployments.
 > - Codebase map & agent rules: [AGENTS.md](./AGENTS.md)
 > - Research specs & Kaggle runbook: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - Hosting/SSH/S3 ops details: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, untouched)*
@@ -37,7 +37,13 @@
 
 ---
 
-## 3. Next Priorities
-1. **Run Weekly Kaggle Notebook 05 (`>= 14` Days Certification):** S3 `raw/` reached `3,723` windows (`~12.9` days) on `2026-12-19 UTC`. Once `>= 4,032` windows (`14+` days) accumulate, run `kaggle/notebooks/05_unified_research_pipeline.ipynb` (`weekend_incremental`) with latest repo code + `0.05` fee and pull results via `scripts/fetch_kaggle_results.py`.
-2. **REMINDER — Enable Live Compounding After 14-Day Notebook 05 Run:** Once the 14-day `05_unified_research_pipeline.ipynb` results are reviewed (and `R46` Persisted `BidStop <= $0.30` execution is verified), remind the user and raise `MICRO_STAKE_CAP_USD` on EC2 Live `.env` from `$1.00` (e.g., to `$5.00` or `$25.00`) so `C4+C08` compounding activates on Live (comparing `M09_R7_R46_C4_C08` vs `M08_R46_C11_C08` as well).
+## 3. Next Priorities & 14-Day Certification (`kaggle_run_weekly_20261220`, `2026-12-21 IST`)
+1. **14-Day Research Certification Completed (`WINNER_SELECTED` / `FINAL_PROMOTION_CERTIFIED`):**
+   - Ran `05_unified_research_pipeline.ipynb` across **`4,011` windows (`15.87` days, `4,009` valid: `Dev=2,806`, uninterrupted `OOS=1,203`)** with `0.05` fees (`29,593.6s` runtime). Results & deep audit saved in [ANTIGRAVITY_POST_RUN_AUDIT.md](./data/research_results/kaggle_run_weekly_20261220/ANTIGRAVITY_POST_RUN_AUDIT.md).
+   - **Committee #1 Winner (`83.92`, `FINAL_PROMOTION_CERTIFIED`):** **`M10__R5x_e57c49__C07+C10`** (`M10_Z16 + R01_End245 + R04_Floor087 + R46 + R48 + R50` + `C07_InverseRiskBudget + C10`), `OOS +$22.83` (`54t`, `85.2%` WR, `4G:0R`, `PF 3.16`, `MaxDD 3.44%`), `$20` MC Median `$68.52` (`19.46%` DD, `0%` ruin), `$10` MC Median `$34.67` (`19.96%` DD, `0%` ruin).
+   - **Top Non-M10 Green-Day / Profit Engine (`81.51`):** **`M05__R31+R46__C11+C08`** (`M05_180_245 + R31_OFIAlignment + R46` + `C11 + C08`), **`16G:1R (94.1%)`** (`11G:1R` Dev + `5G:0R` OOS), `OOS +$57.69` (`187t`, `PF 2.45`), `$10` MC Median **`$175.13`** (`p05 $95.57`, `18.67%` DD, `0%` ruin).
+   - **Critical Finding on `R54_PersistedBidStop <= $0.30` vs `R46`:** All `R54` strategies failed the MC `<= 35%` DD gate (`39.8%–48.5%` DD due to `-$0.70` to `-$0.88` late exits), while `M08__R46__C11+C08` (`75.18`, `16G:1R`, `paper` live-shadow at **`$15.40`**) is the strongest 100%-ready live runtime candidate today.
+2. **Next Deployment & Paper Verification Priorities:**
+   - Decide & promote **`M08_R46_C11_C08`** (`100%` runtime-ready, uncap `MICRO_STAKE_CAP_USD` on Live) OR wire `R31`, `R48`, `R50`, `C07` into `polybot/` and shadow-test the 3-model weekly paper matrix (`M05__R31+R46__C11+C08`, `M10__R5x_e57c49__C07+C10`, `M10__R01+R04+R46__C11+C10`).
+   - Add `R55_CappedTrailingProb` (`max_exit_prob=0.50–0.60` + persist) and per-signal-set Top-10 diversification in `committee.py` before Week-3 Kaggle run.
 3. **AWS Account Migration (Before March Expiry):** Sync `s3://alphora-polymarket-btc-archive` (`eu-west-1`) and migrate EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs (see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)).

@@ -7,11 +7,12 @@
 
 ---
 
-## 1. Current Production Truth Table (`2026-12-20 IST`)
+## 1. Current Production Truth Table (`2026-12-21 IST`)
 
 | Item | Current Verified Reality |
 |---|---|
 | **Active Branch** | `feature/new-5m-strategy` |
+| **14-Day Research Certification (`kaggle_run_weekly_20261220`)** | **`WINNER_SELECTED` (`FINAL_PROMOTION_CERTIFIED`, `4,011`w / `15.87`d):** #1 **`M10__R5x_e57c49__C07+C10`** (`83.92`, `PF 3.16`, `19.46%` DD) · Top Green-Day Engine **`M05__R31+R46__C11+C08`** (`81.51`, `16G:1R`, `$175` `$10`-MC, `18.67%` DD) · Runtime-Ready Incumbent **`M08__R46__C11+C08`** (`75.18`, `16G:1R`, `paper` live-shadow `$15.40`). Full audit: [ANTIGRAVITY_POST_RUN_AUDIT.md](./data/research_results/kaggle_run_weekly_20261220/ANTIGRAVITY_POST_RUN_AUDIT.md). |
 | **EC2 Live (`polybot-live`, `/` `:8080`)** | Active (`paused=False`), **`M09_R7_R46_C4_C08`**: Chainlink spot + 60s TWAP, band `[0.88, 0.94]`, window `220–285s`, `MIN_EDGE=0.025`, `Z_MIN=1.3`, `R7_TwapLead`, `R46 Persisted BidStop` (`STOP_LOSS_BID_MAX=0.30`, `STOP_LOSS_BID_MIN=0.05`, `2.0s` persist, `tau>=20s`), `C4_Vault` + `C08_EquityEMAOverlay`, **`MICRO_STAKE_CAP_USD=1.00`**. |
 | **EC2 Paper Fleet (`:8081–8083`)** | `paper`: **`M08_R46_C11_C08`** (`0.87–0.95`) · `paper1`: **`M09_R22_R46_C11`** (`MAX_VWAP_Z=2.8`) · `paper2`: **`M09_R7_R46_C4_C08`** (`$75` cap control). All 3 run `$10` seed / `$1` floor, **`R46 Persisted BidStop <= $0.30 (2s, min $0.05, tau>=20s)`**, and **Live-Parity Execution** (`LATENCY_MS=200`, `REJECT_ADVERSE_PRICE_DROP=0.025`, `ENFORCE_POST_LATENCY_EDGE=false`, `ENTRY_RETRY_MAX_ATTEMPTS=3`, `2.0s` cooldown). |
 | **Polymarket Fee Policy (Nov 20, 2026)** | Dynamic 5m crypto taker fee: `shares * 0.05 * p * (1 - p)` (`POLYMARKET_5M_CRYPTO_FEE_COEFF=0.05`), maker `0%`, rebates `0%` (`< $200k` 30d vol). |

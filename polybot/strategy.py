@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from polybot.config import StrategyConfig
 from polybot.execution.fees import POLYMARKET_5M_CRYPTO_FEE_COEFF, calculate_polymarket_5m_crypto_fee
@@ -292,6 +293,9 @@ class EdgeStrategy(BaseStrategy):
         self._cl_bn_basis: float = 0.0
         self._last_cl_price: Optional[float] = None
         self._dynamic_stake_usd: Optional[float] = None
+        self._dynamic_stake_cap_usd: Optional[float] = None
+        self.last_model_prob: float = 0.94
+        self._r50_outcomes: Deque[Tuple[bool, float]] = deque(maxlen=20)
         self._last_telemetry: Dict[str, Any] = {}
         self._sec_spot_bars: List[Tuple[int, float]] = []
         self._spot_180s: List[Tuple[float, float]] = []
@@ -300,9 +304,40 @@ class EdgeStrategy(BaseStrategy):
         self._max_entry_attempts: int = 1
         self._default_retry_cooldown_sec: float = 2.0
 
-    def set_dynamic_budgets(self, initial_budget_usd: float, _reversal_budget_usd: float = 0.0) -> None:
-        """Sets per-tick dynamic stake budget (used by C4_Vault compounding) while keeping config safe."""
+    def set_dynamic_budgets(
+        self,
+        initial_budget_usd: float,
+        _reversal_budget_usd: float = 0.0,
+        max_cap_usd: Optional[float] = None,
+    ) -> None:
+        """Sets per-tick dynamic stake budget while keeping config safe."""
         self._dynamic_stake_usd = float(initial_budget_usd) if initial_budget_usd and initial_budget_usd > 0 else None
+        self._dynamic_stake_cap_usd = float(max_cap_usd) if max_cap_usd and max_cap_usd > 0 else None
+
+    def record_settled_trade(
+        self,
+        won: bool,
+        avg_entry_price: float,
+        fee_usd: float = 0.0,
+        shares: float = 0.0,
+    ) -> None:
+        """Record settled trade outcome & break-even win rate for R50_RollingWinRateThrottle."""
+        px = max(0.01, min(0.99, float(avg_entry_price or 0.90)))
+        fee_per_share = (float(fee_usd) / float(shares)) if shares and shares > 0 else 0.0
+        be_wr = max(0.50, min(0.99, px + fee_per_share))
+        self._r50_outcomes.append((bool(won), be_wr))
+
+    def _effective_z_min(self) -> float:
+        """R50_RollingWinRateThrottle: elevate Z threshold smoothly if trailing 20-trade WR lags break-even."""
+        base_z = float(self.config.z_min)
+        if not bool(getattr(self.config, "enable_r50_wr_throttle", False)) or len(self._r50_outcomes) < 5:
+            return base_z
+        n = len(self._r50_outcomes)
+        wr = sum(1 for w, _ in self._r50_outcomes if w) / n
+        be = sum(b for _, b in self._r50_outcomes) / n
+        deficit = max(0.0, (be - 0.02) - wr)
+        bump = min(0.40, 2.0 * deficit)
+        return base_z + bump
 
     def _active_stake_usd(self) -> float:
         if self._dynamic_stake_usd is not None and self._dynamic_stake_usd > 0:
@@ -511,6 +546,7 @@ class EdgeStrategy(BaseStrategy):
         vol_spike_ratio = self.ewma_vol.get_vol_spike_ratio()
         vol_regime = "low" if vol_per_sec < 0.0001 else ("medium" if vol_per_sec < 0.0003 else "high")
         required_edge = self.get_dynamic_min_edge(time_left)
+        eff_z_min = self._effective_z_min()
         in_window = self.config.entry_start_sec <= elapsed <= self.config.entry_end_sec
         feed_err = self.filter_engine.check_feed_health(health, current_ts=timestamp_sec)
         vol_err = self.filter_engine.check_vol_spike(vol_spike_ratio)
@@ -550,18 +586,21 @@ class EdgeStrategy(BaseStrategy):
                 net_edge = m_out.p_calibrated - entry_price - fee_per_share
 
             twap_err = self.filter_engine.check_twap_lead(side, eff_official_twap, self.strike_price_K)
+            ofi_err = self.filter_engine.check_ofi_alignment(side, health, current_ts=timestamp_sec)
             twap_lead_side = (
                 ((1.0 if side == "Up" else -1.0) * (eff_official_twap - self.strike_price_K))
                 if (eff_official_twap and self.strike_price_K) else None
             )
 
             if blocker is None and m_out is not None:
-                lead_err = self.filter_engine.check_lead_size(m_out.z_score, m_out.lead_usd)
+                lead_err = self.filter_engine.check_lead_size(m_out.z_score, m_output_lead := m_out.lead_usd, z_min_override=eff_z_min)
                 drift_err = self.filter_engine.check_adverse_drift(side, window_sec=30.0)
                 if lead_err:
                     blocker = lead_err
                 elif twap_err:
                     blocker = twap_err
+                elif ofi_err:
+                    blocker = ofi_err
                 elif vol_err:
                     blocker = vol_err
                 elif drift_err:
@@ -574,6 +613,8 @@ class EdgeStrategy(BaseStrategy):
                     blocker = f"Ask {entry_price:.3f} outside [{self.config.price_min:.2f}, {self.config.price_max:.2f}]"
                 elif net_edge is None or net_edge < required_edge:
                     blocker = f"Edge {((net_edge or 0) * 100):+.2f}% < {(required_edge * 100):.2f}%"
+                if m_output_lead >= 0:
+                    self.last_model_prob = max(0.50, min(0.99, float(m_out.p_calibrated)))
 
             sides_data[side] = {
                 "p_raw": round(m_out.p_raw, 4) if m_out else None,
@@ -609,8 +650,11 @@ class EdgeStrategy(BaseStrategy):
             "price_min": self.config.price_min,
             "price_max": self.config.price_max,
             "min_edge": required_edge,
-            "z_min": self.config.z_min,
+            "z_min": round(eff_z_min, 3),
             "stake_usd": active_stake,
+            "require_ofi_align": bool(getattr(self.config, "require_ofi_align", False)),
+            "enable_r48_conf_tier": bool(getattr(self.config, "enable_r48_conf_tier", False)),
+            "enable_r50_wr_throttle": bool(getattr(self.config, "enable_r50_wr_throttle", False)),
             "use_twap_model": bool(getattr(self.config, "use_twap_model", False)),
             "prefer_binance_spot": bool(getattr(self.config, "prefer_binance_spot", False)),
             "require_twap_lead": bool(getattr(self.config, "require_twap_lead", False)),
@@ -687,6 +731,7 @@ class EdgeStrategy(BaseStrategy):
         vol_per_sec = self.ewma_vol.get_short_vol_per_sec()
         vol_spike_ratio = self.ewma_vol.get_vol_spike_ratio()
         required_edge = self.get_dynamic_min_edge(time_left)
+        eff_z_min = self._effective_z_min()
         active_stake = self._active_stake_usd()
         official_twap = self._official_twap(health)
 
@@ -715,6 +760,7 @@ class EdgeStrategy(BaseStrategy):
                 official_twap=official_twap,
                 strike_k=self.strike_price_K,
                 spot_vwap_z=spot_vwap_z,
+                z_min_override=eff_z_min,
             )
 
             if not filter_res.passed or fill is None:
@@ -752,6 +798,34 @@ class EdgeStrategy(BaseStrategy):
             # Primary gate: edge >= MIN_EDGE
             if edge < required_edge:
                 continue
+
+            # R48_ConfidenceTierMultiplier: post-compounding bounded [0.75x, 1.25x] edge/z tilt
+            if bool(getattr(self.config, "enable_r48_conf_tier", False)) and self.config.order_style != "maker":
+                mult = 0.75 if edge < 0.030 else (1.25 if (edge >= 0.055 and m_output.z_score >= 1.6) else 1.00)
+                cap_limit = float(getattr(self.config, "r48_max_stake_usd", 25.0) or 25.0)
+                if self._dynamic_stake_cap_usd is not None:
+                    cap_limit = min(cap_limit, self._dynamic_stake_cap_usd)
+                eff_stake = round(max(1.0, min(cap_limit, active_stake * mult)), 2)
+                if abs(eff_stake - active_stake) >= 0.01:
+                    fill_r48 = book.simulate_buy(eff_stake)
+                    if fill_r48 is None:
+                        continue
+                    avg_p2, sh2, sp2 = fill_r48
+                    slip2 = ((avg_p2 - best_ask) / best_ask) if best_ask > 0 else 0.0
+                    if slip2 > self.config.max_slippage or not (self.config.price_min <= avg_p2 <= self.config.price_max):
+                        continue
+                    entry_price, shares, spent = avg_p2, sh2, sp2
+                    if getattr(self.config, "use_5m_crypto_fee", False):
+                        total_fee = calculate_polymarket_5m_crypto_fee(shares, entry_price)
+                        fee_per_share = (total_fee / shares) if shares > 0 else 0.0
+                    else:
+                        fee_per_share = entry_price * fee_rate
+                        total_fee = spent * fee_rate
+                    edge = m_output.p_calibrated - entry_price - fee_per_share
+                    if edge < required_edge:
+                        continue
+
+            self.last_model_prob = max(0.50, min(0.99, float(m_output.p_calibrated)))
 
             opp_book = books.get(opp_side)
             cp_prob = (opp_book.best_ask() or 0.0) if opp_book else 0.0

@@ -203,6 +203,10 @@ class StrategyConfig:
     enforce_post_latency_edge: bool = True
     entry_retry_max_attempts: int = 1
     entry_retry_cooldown_sec: float = 2.0
+    require_ofi_align: bool = False
+    enable_r48_conf_tier: bool = False
+    enable_r50_wr_throttle: bool = False
+    r48_max_stake_usd: float = 25.0
     strategy_variant: str = ""
     bot_label: str = ""
 
@@ -293,6 +297,10 @@ class StrategyConfig:
             enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
             entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),
             entry_retry_cooldown_sec=_get_env_val("ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
+            require_ofi_align=_get_env_val("REQUIRE_OFI_ALIGN", False, bool),
+            enable_r48_conf_tier=_get_env_val("ENABLE_R48_CONF_TIER", False, bool),
+            enable_r50_wr_throttle=_get_env_val("ENABLE_R50_WR_THROTTLE", False, bool),
+            r48_max_stake_usd=_get_env_val("R48_MAX_STAKE_USD", 25.0, float),
             strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
             bot_label=os.getenv("BOT_LABEL", ""),
         )

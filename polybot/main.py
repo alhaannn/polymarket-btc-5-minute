@@ -214,17 +214,19 @@ def _build_capital_dash_payload(
     current_ts: Optional[float] = None,
 ) -> Dict[str, Any]:
     open_exp = float(engine.get_open_exposure())
-    if getattr(strat, "get_vol_regime", None) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+    if getattr(strat, "get_vol_regime", None) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
         er_val = strat.get_kaufman_er_120s(current_ts) if hasattr(strat, "get_kaufman_er_120s") else 1.0
         vol_ratio = strat.ewma_vol.get_vol_spike_ratio() if hasattr(strat, "ewma_vol") else 1.0
+        m_prob = getattr(strat, "last_model_prob", 0.94)
         init_b = capital_mgr.get_dynamic_edge_stake_usd(
             vol_regime=strat.get_vol_regime(),
             current_ts=current_ts,
             er_120s=er_val,
             vol_ratio=vol_ratio,
+            model_prob=m_prob,
         )
         rev_b = 0.0
-    elif sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+    elif sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
         init_b = capital_mgr.get_dynamic_edge_stake_usd(current_ts=current_ts)
         rev_b = 0.0
     elif hasattr(strat, "initial_stake_usd") is False and hasattr(strat, "ewma_vol"):
@@ -485,7 +487,7 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    if config.strategy.strategy_name == "edge" and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+    if config.strategy.strategy_name == "edge" and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
         init_b = capital_mgr.get_dynamic_edge_stake_usd()
         rev_b = 0.0
         dash_state.stake_usd = init_b
@@ -627,6 +629,9 @@ async def run_paper(
             asset = t.get("asset", "btc")
             if asset == "btc":
                 health.record_tick("binance", t["price"], t["timestamp_ms"])
+                qty = float(t.get("qty", 0.0) or 0.0)
+                if qty > 0.0:
+                    health.record_binance_flow(t["timestamp_ms"], qty, bool(t.get("is_buyer_maker", False)))
             multi_orch.on_tick(t)
 
         bin_symbols = [f"{a.lower()}usdt" for a in monitored_assets]
@@ -799,7 +804,7 @@ async def run_paper(
                         )
                         init_b = dash_cap["current_initial_budget"]
                         rev_b = dash_cap["current_reversal_budget"]
-                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and float(init_b) >= 1.0:
+                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and float(init_b) >= 1.0:
                             dash_state.stake_usd = float(init_b)
                         dash_state.update_capital(dash_cap)
                         dash_state.add_log("BALANCE", f"Live wallet rebalanced: Total ${old_tot:.2f} -> ${current_bal:.2f} (Active: ${capital_mgr.state.active_capital:.2f}, Prot: ${capital_mgr.state.protected_capital:.2f}, Init: ${init_b}, Rev: ${rev_b})")
@@ -1036,6 +1041,13 @@ async def run_paper(
                             )
                             multi_orch.arbiter.release(sell_asset)
                         risk.record_trade_settled(closed_pos.realized_pnl_usd, closed_pos.total_cost_usd, current_window_idx, current_ts=now)
+                        if isinstance(strat, EdgeStrategy):
+                            strat.record_settled_trade(
+                                won=closed_pos.realized_pnl_usd > 0.0,
+                                avg_entry_price=closed_pos.avg_entry_price,
+                                fee_usd=closed_pos.total_fees_usd,
+                                shares=closed_pos.total_shares,
+                            )
                         settle_id = f"settle-early-{f.slug}-{closed_pos.order_id}"
                         try:
                             capital_mgr.process_settlement(
@@ -1051,12 +1063,13 @@ async def run_paper(
                             log.error("Failed to process early exit settlement for %s: %s", settle_id, e)
 
                         open_exp = engine.get_open_exposure()
-                        if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                        if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                             init_b = capital_mgr.get_dynamic_edge_stake_usd(
                                 vol_regime=strat.get_vol_regime(),
                                 current_ts=now,
                                 er_120s=strat.get_kaufman_er_120s(now),
                                 vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
+                                model_prob=getattr(strat, "last_model_prob", 0.94),
                             )
                             rev_b = 0.0
                             dash_state.stake_usd = init_b
@@ -1182,14 +1195,16 @@ async def run_paper(
                     strat.strike_price_K = health.chainlink.last_price
                 edge_spot = health.chainlink.last_price or multi_orch.trackers["btc"].spot_p or 0.0
                 btc_books = clob.get_asset_side_books("btc") or clob.side_books
-                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                     cur_edge_b = capital_mgr.get_dynamic_edge_stake_usd(
                         vol_regime=strat.get_vol_regime(),
                         current_ts=now,
                         er_120s=strat.get_kaufman_er_120s(now),
                         vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
+                        model_prob=getattr(strat, "last_model_prob", 0.94),
                     )
-                    strat.set_dynamic_budgets(cur_edge_b, 0.0)
+                    max_cap = float(config.live.micro_stake_cap_usd or 25.0) if is_live else float(capital_mgr.vault_max_stake_usd)
+                    strat.set_dynamic_budgets(cur_edge_b, 0.0, max_cap_usd=max_cap)
                     if cur_edge_b >= 1.0:
                         dash_state.stake_usd = cur_edge_b
                 telem = strat.snapshot_telemetry(
@@ -1229,17 +1244,18 @@ async def run_paper(
                     cur_price = health.chainlink.last_price or 0.0
                     skip_live_tick = False
                     if isinstance(strat, EdgeStrategy):
-                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                        if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                             live_edge_b = capital_mgr.get_dynamic_edge_stake_usd(
                                 vol_regime=strat.get_vol_regime(),
                                 current_ts=now,
                                 er_120s=strat.get_kaufman_er_120s(now),
                                 vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
+                                model_prob=getattr(strat, "last_model_prob", 0.94),
                             )
                             if live_edge_b < 1.0 or capital_mgr.state.active_capital < 1.0:
                                 skip_live_tick = not bool(strat.has_traded and strat.active_position)
                             else:
-                                strat.set_dynamic_budgets(live_edge_b, 0.0)
+                                strat.set_dynamic_budgets(live_edge_b, 0.0, max_cap_usd=float(config.live.micro_stake_cap_usd or 25.0))
                                 dash_state.stake_usd = live_edge_b
                         else:
                             strat.set_dynamic_budgets(float(config.strategy.stake_usd), 0.0)
@@ -1259,12 +1275,13 @@ async def run_paper(
                             strat.set_dynamic_budgets(init_b, rev_b)
 
                     sig = None if skip_live_tick else strat.on_tick(cur_price, now, clob.side_books, health)
-                    if sig and sig.action == "BUY" and isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                    if sig and sig.action == "BUY" and isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                         if capital_mgr.get_dynamic_edge_stake_usd(
                             vol_regime=strat.get_vol_regime(),
                             current_ts=now,
                             er_120s=strat.get_kaufman_er_120s(now),
                             vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
+                            model_prob=sig.model_prob,
                         ) < 1.0:
                             sig = None
                     if sig:
@@ -1303,6 +1320,13 @@ async def run_paper(
                                 )
                                 if closed_pos:
                                     risk.record_trade_settled(closed_pos.realized_pnl_usd, closed_pos.total_cost_usd, current_window_idx, current_ts=now)
+                                    if isinstance(strat, EdgeStrategy):
+                                        strat.record_settled_trade(
+                                            won=closed_pos.realized_pnl_usd > 0.0,
+                                            avg_entry_price=closed_pos.avg_entry_price,
+                                            fee_usd=closed_pos.total_fees_usd,
+                                            shares=closed_pos.total_shares,
+                                        )
                                     prot_before = capital_mgr.state.protected_capital
                                     was_c10_paused = capital_mgr.get_c10_status(current_ts=now).get("daily_paused", False)
                                     settle_id = f"settle-early-{sig.slug}-{closed_pos.order_id or int(now * 1000)}"
@@ -1326,7 +1350,7 @@ async def run_paper(
                                         fallback_stake_usd=float(config.strategy.stake_usd),
                                         current_ts=now,
                                     )
-                                    if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and float(dash_cap["current_initial_budget"]) >= 1.0:
+                                    if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and float(dash_cap["current_initial_budget"]) >= 1.0:
                                         dash_state.stake_usd = float(dash_cap["current_initial_budget"])
                                     dash_state.update_capital(dash_cap)
                                     dash_state.add_log(
@@ -1503,12 +1527,13 @@ async def run_paper(
 
                         skip_entry_only = False
                         if isinstance(strat_a, EdgeStrategy):
-                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                                 init_b = capital_mgr.get_dynamic_edge_stake_usd(
                                     vol_regime=strat_a.get_vol_regime(),
                                     current_ts=now,
                                     er_120s=strat_a.get_kaufman_er_120s(now),
                                     vol_ratio=strat_a.ewma_vol.get_vol_spike_ratio(),
+                                    model_prob=getattr(strat_a, "last_model_prob", 0.94),
                                 )
                                 if init_b < 1.0 or capital_mgr.state.active_capital < 1.0:
                                     if last_budget_halt_ws != window_start:
@@ -1688,6 +1713,13 @@ async def run_paper(
                     for settled_pos in settled_positions:
                         was_sd = risk.session_shutdown_active
                         risk.record_trade_settled(settled_pos.realized_pnl_usd, settled_pos.total_cost_usd, current_window_idx, current_ts=now)
+                        if isinstance(strat, EdgeStrategy) and slug.startswith("btc-"):
+                            strat.record_settled_trade(
+                                won=settled_pos.realized_pnl_usd > 0.0,
+                                avg_entry_price=settled_pos.avg_entry_price,
+                                fee_usd=settled_pos.total_fees_usd,
+                                shares=settled_pos.total_shares,
+                            )
                         dash_state.session_shutdown_active = risk.session_shutdown_active
                         dash_state.session_shutdown_reason = risk.session_shutdown_reason
                         if risk.session_shutdown_active and not was_sd:
@@ -1726,7 +1758,7 @@ async def run_paper(
                                 fallback_stake_usd=float(config.strategy.stake_usd),
                                 current_ts=now,
                             )
-                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly") and float(dash_cap["current_initial_budget"]) >= 1.0:
+                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and float(dash_cap["current_initial_budget"]) >= 1.0:
                                 dash_state.stake_usd = float(dash_cap["current_initial_budget"])
                             dash_state.update_capital(dash_cap)
                             dash_state.add_log(
@@ -1810,12 +1842,13 @@ async def run_paper(
                             open_exp = engine.get_open_exposure()
                             dash_cap = capital_mgr.state.to_dict()
                             if isinstance(strat, EdgeStrategy):
-                                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly"):
+                                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                                     next_init_b = capital_mgr.get_dynamic_edge_stake_usd(
                                         vol_regime=strat.get_vol_regime(),
                                         current_ts=now,
                                         er_120s=strat.get_kaufman_er_120s(now),
                                         vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
+                                        model_prob=getattr(strat, "last_model_prob", 0.94),
                                     )
                                     dash_state.stake_usd = next_init_b
                                 else:
