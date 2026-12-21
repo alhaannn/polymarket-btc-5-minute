@@ -199,6 +199,7 @@ class StrategyConfig:
     stop_loss_bid_max: Optional[float] = None
     stop_loss_bid_min: float = 0.05
     stop_loss_bid_persist_sec: float = 2.0
+    stop_loss_require_adverse_spot: bool = False
     max_vwap_z: Optional[float] = None
     enforce_post_latency_edge: bool = True
     entry_retry_max_attempts: int = 1
@@ -293,6 +294,7 @@ class StrategyConfig:
             stop_loss_bid_max=_get_opt_float("STOP_LOSS_BID_MAX"),
             stop_loss_bid_min=_get_env_val("STOP_LOSS_BID_MIN", 0.05, float),
             stop_loss_bid_persist_sec=_get_env_val("STOP_LOSS_BID_PERSIST_SEC", 2.0, float),
+            stop_loss_require_adverse_spot=_get_env_val("STOP_LOSS_REQUIRE_ADVERSE_SPOT", False, bool),
             max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
             enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
             entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),

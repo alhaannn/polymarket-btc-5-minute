@@ -666,6 +666,7 @@ class EdgeStrategy(BaseStrategy):
             "trailing_prob_max_exit_prob": getattr(self.config, "trailing_prob_max_exit_prob", None),
             "stop_loss_bid_max": getattr(self.config, "stop_loss_bid_max", None),
             "stop_loss_bid_persist_sec": float(getattr(self.config, "stop_loss_bid_persist_sec", 2.0) or 0.0),
+            "stop_loss_require_adverse_spot": bool(getattr(self.config, "stop_loss_require_adverse_spot", False)),
             "platt_a": self.model.platt_a,
             "platt_b": self.model.platt_b,
             "strike_k": round(self.strike_price_K, 2) if self.strike_price_K else None,
@@ -889,18 +890,27 @@ class EdgeStrategy(BaseStrategy):
             if bid_stop_max is not None and float(bid_stop_max) > 0.0:
                 bid_stop_min = float(getattr(self.config, "stop_loss_bid_min", 0.05) or 0.0)
                 persist_sec = max(0.0, float(getattr(self.config, "stop_loss_bid_persist_sec", 2.0) or 0.0))
+                req_adv_spot = bool(getattr(self.config, "stop_loss_require_adverse_spot", False))
+                spot_lead_usd = (
+                    (current_price - self.strike_price_K)
+                    if pos.side == "Up"
+                    else (self.strike_price_K - current_price)
+                )
+                spot_adverse_ok = (not req_adv_spot) or (spot_lead_usd <= 0.0)
                 if (
                     best_bid is not None
                     and bid_stop_min <= best_bid <= float(bid_stop_max)
                     and time_left_sec >= tau_min
+                    and spot_adverse_ok
                 ):
                     if self._bid_stop_since_ts is None:
                         self._bid_stop_since_ts = float(timestamp_sec)
                     held_sec = float(timestamp_sec) - self._bid_stop_since_ts
                     if held_sec >= persist_sec:
+                        adv_tag = f", spot_lead={spot_lead_usd:+.2f}" if req_adv_spot else ""
                         exit_reason = (
                             f"R46 persisted bid stop bid={best_bid:.3f} <= {float(bid_stop_max):.2f} "
-                            f"for {held_sec:.1f}s (P={m_output.p_calibrated:.3f}, tau={time_left_sec:.1f}s)"
+                            f"for {held_sec:.1f}s (P={m_output.p_calibrated:.3f}, tau={time_left_sec:.1f}s{adv_tag})"
                         )
                 else:
                     self._bid_stop_since_ts = None

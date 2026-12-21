@@ -422,3 +422,42 @@ def test_r46_persisted_bid_stop_blocks_transient_dip_and_triggers_on_sustained_c
     assert strat2.on_tick(k2 - 10.0, ws2 + 281.0, books2, health2) is None
     assert strat2.on_tick(k2 - 10.0, ws2 + 284.0, books2, health2) is None
 
+
+def test_spot_confirmed_bid_stop_requires_adverse_spot_and_15s_persist():
+    """STOP_LOSS_REQUIRE_ADVERSE_SPOT=true + $0.50 / 1.5s blocks exits while spot is still ahead of K."""
+    cfg, strat, ws, k, health, books = _warm_chainlink_strategy(trailing_stop=True)
+    cfg.stop_loss_bid_max = 0.50
+    cfg.stop_loss_bid_min = 0.05
+    cfg.stop_loss_bid_persist_sec = 1.5
+    cfg.stop_loss_require_adverse_spot = True
+
+    t_enter = ws + 225.0
+    health.record_tick("chainlink", k + 75.0, int(t_enter * 1000), now_ts=t_enter)
+    health.record_twap_tick(k + 25.0, int(t_enter * 1000), now_ts=t_enter)
+    books["Up"].apply_snapshot([{"price": 0.89, "size": 50.0}], [{"price": 0.90, "size": 50.0}], ts=t_enter)
+    sig_buy = strat.on_tick(k + 75.0, t_enter, books, health)
+    assert sig_buy is not None and sig_buy.action == "BUY"
+
+    telem = strat.snapshot_telemetry(k + 75.0, t_enter, books, health)
+    assert telem["stop_loss_require_adverse_spot"] is True
+    assert telem["stop_loss_bid_max"] == pytest.approx(0.50)
+    assert telem["stop_loss_bid_persist_sec"] == pytest.approx(1.5)
+
+    # 1. Bid drops to 0.44 for 3 seconds, BUT Chainlink spot stays ahead (k + 6.0 > k) -> MUST NOT exit!
+    books["Up"].apply_snapshot([{"price": 0.44, "size": 50.0}], [{"price": 0.46, "size": 50.0}], ts=ws + 250.0)
+    assert strat.on_tick(k + 6.0, ws + 250.0, books, health) is None
+    assert strat.on_tick(k + 6.0, ws + 253.0, books, health) is None
+    assert strat._bid_stop_since_ts is None
+
+    # 2. Spot crosses adversarially (k - 2.0 <= k) AND bid <= 0.50 holds for 1.5s -> triggers EARLY_EXIT!
+    books["Up"].apply_snapshot([{"price": 0.45, "size": 50.0}], [{"price": 0.47, "size": 50.0}], ts=ws + 255.0)
+    assert strat.on_tick(k - 2.0, ws + 255.0, books, health) is None
+    assert strat.on_tick(k - 2.0, ws + 256.2, books, health) is None
+    sig_sell = strat.on_tick(k - 2.0, ws + 256.6, books, health)
+    assert sig_sell is not None
+    assert sig_sell.action == "SELL"
+    assert sig_sell.signal_type == "EARLY_EXIT"
+    assert sig_sell.price == pytest.approx(0.45)
+    assert strat.active_position is None
+
+

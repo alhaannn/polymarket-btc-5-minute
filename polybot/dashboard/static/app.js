@@ -378,8 +378,10 @@ function renderState(state) {
     const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
     const zStr = `${Number(telem.z_min).toFixed(1)}`;
     const sigSrc = telem.prefer_binance_spot ? 'M13 Binance-Led + R7 TWAP' : (telem.require_ofi_align ? 'M05 Chainlink + R31 OFI' : `${escapeHtml(variantTag.split('_')[0] || 'M09')} Chainlink`);
+    const persistStr = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
+    const advStr = telem.stop_loss_require_adverse_spot ? ' + SpotAdv' : '';
     const r46Label = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
-      ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+      ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStr}s${advStr})`
       : (telem.trailing_prob_max_exit_prob ? `R46 Trailing (max P=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)})` : 'R46 Trailing Stop');
     const r46Str = telem.trailing_prob_stop ? ` + ${r46Label}` : '';
     const ovStr = isC10 ? ' + C10 DailyCap 12%' : (isC08 ? ' + C08 EMA20' : '');
@@ -662,8 +664,10 @@ function renderState(state) {
     if (stratRuleInfo && telem) {
       const mText = telem.prefer_binance_spot ? '<span class="rule-highlight">M13 BN Lead</span>' : '<span class="rule-highlight">M09 Chainlink</span>';
       const r7Text = telem.require_twap_lead ? ' | <span class="rule-highlight">R7 TWAP Lead</span>' : '';
+      const persistStrRule = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
+      const advStrRule = telem.stop_loss_require_adverse_spot ? ' + SpotAdv' : '';
       const r46LabelRule = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
-        ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+        ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrRule}s${advStrRule})`
         : 'R46 Trailing Stop';
       const r46Text = telem.trailing_prob_stop ? ` | <span class="rule-highlight">${r46LabelRule}</span>` : '';
       stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${r7Text}${r46Text}`;
@@ -1324,8 +1328,10 @@ function renderEdgeTelemetry(state, telem) {
     if (telem.require_twap_lead) parts.push('R7 TWAP');
     if (telem.max_vwap_z) parts.push('R22 VWAP');
     if (telem.trailing_prob_stop) {
+      const persistStrPill = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
+      const advStrPill = telem.stop_loss_require_adverse_spot ? ' SpotAdv' : '';
       parts.push((telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
-        ? `R46 BID<=$${Number(telem.stop_loss_bid_max).toFixed(2)} (${Number(telem.stop_loss_bid_persist_sec || 2).toFixed(0)}s)`
+        ? `R46 BID<=$${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrPill}s${advStrPill})`
         : 'R46 STOP');
     }
     srcPill.style.display = '';

@@ -261,7 +261,7 @@ _SAFE_CONFIG_KEYS = frozenset({
     "ENTRY_START_SEC", "ENTRY_END_SEC", "REQUIRE_TWAP_LEAD", "REQUIRE_OFI_ALIGN",
     "ENABLE_R48_CONF_TIER", "ENABLE_R50_WR_THROTTLE",
     "TRAILING_PROB_STOP", "TRAILING_PROB_MAX_EXIT_PROB",
-    "STOP_LOSS_BID_MAX", "STOP_LOSS_BID_MIN", "STOP_LOSS_BID_PERSIST_SEC",
+    "STOP_LOSS_BID_MAX", "STOP_LOSS_BID_MIN", "STOP_LOSS_BID_PERSIST_SEC", "STOP_LOSS_REQUIRE_ADVERSE_SPOT",
     "C10_DAILY_LOSS_PCT", "C10_MIN_DAILY_BUDGET_USD", "C08_EMA_TRADES", "C08_MIN_MULTIPLIER",
 })
 
@@ -308,7 +308,11 @@ def _short_sizing_tag(sizing_mode: str, risk_overlay: str) -> str:
 def _short_exit_tag(env: Dict[str, str]) -> str:
     bid_max = env.get("STOP_LOSS_BID_MAX", "")
     if bid_max and float(bid_max) > 0:
-        return f"BidStop≤${float(bid_max):.2f}"
+        adv = env.get("STOP_LOSS_REQUIRE_ADVERSE_SPOT", "").lower() in ("true", "1", "yes")
+        p_s = env.get("STOP_LOSS_BID_PERSIST_SEC", "").strip()
+        prefix = "SpotAdv≤" if adv else "BidStop≤"
+        suf = f" {float(p_s):.1f}s" if (adv and p_s) else ""
+        return f"{prefix}${float(bid_max):.2f}{suf}"
     if env.get("TRAILING_PROB_STOP", "").lower() in ("true", "1", "yes"):
         mx = env.get("TRAILING_PROB_MAX_EXIT_PROB", "")
         return f"R46 P≤{float(mx):.2f}" if mx else "R46 Trail"
