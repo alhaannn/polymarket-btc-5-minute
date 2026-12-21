@@ -65,6 +65,7 @@ class SimPosition:
     adverse_cross_ticks: int = 0
     adverse_cross_start_ts: Optional[float] = None
     bid_stop_start_ts: Optional[float] = None
+    r46_persist_start_ts: Optional[float] = None
 
 
 def enforce_sub_initial_base_bet(

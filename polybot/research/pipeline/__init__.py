@@ -1,6 +1,18 @@
 """
 Consolidated End-to-End Quantitative Research Pipeline (`polybot/research/pipeline/`).
 """
+from polybot.research.pipeline.exit_and_er_benchmark import (
+    ER_SWEEP_THRESHOLDS,
+    EXIT_VARIANTS,
+    FLEET_TEMPLATES,
+    BenchmarkEntry,
+    ExitERBenchmarkConfig,
+    ExitERBenchmarkResult,
+    ExitERBenchmarkRunner,
+    ExitVariantSpec,
+    FleetSignalTemplate,
+    build_exit_and_er_suite,
+)
 from polybot.research.pipeline.incumbent_benchmark import (
     CACHED_CHALLENGER_TRIPLES,
     EC2_INCUMBENT_SPECS,
@@ -26,6 +38,16 @@ __all__ = [
     "UnifiedPipelineResult",
     "UnifiedResearchPipeline",
     "run_unified_pipeline",
+    "ExitERBenchmarkConfig",
+    "ExitERBenchmarkResult",
+    "ExitERBenchmarkRunner",
+    "ExitVariantSpec",
+    "FleetSignalTemplate",
+    "BenchmarkEntry",
+    "FLEET_TEMPLATES",
+    "EXIT_VARIANTS",
+    "ER_SWEEP_THRESHOLDS",
+    "build_exit_and_er_suite",
     "IncumbentSpec",
     "IncumbentEnhancementResult",
     "IncumbentBenchmarkConfig",

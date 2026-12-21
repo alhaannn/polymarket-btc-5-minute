@@ -36,6 +36,8 @@ LIGHT_ARTIFACTS = frozenset(
         "reproducibility_meta.json",
         "head_to_head_table.csv",
         "head_to_head_comparison.json",
+        "exit_er_ablation_table.csv",
+        "er_block_stability.csv",
     }
 )
 

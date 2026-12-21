@@ -500,6 +500,7 @@ def evaluate_post_entry_exits(
     adverse_cross_ticks: int = 0,
     adverse_cross_sec: float = 0.0,
     bid_stop_sec: float = 0.0,
+    r46_persist_sec: float = 0.0,
 ) -> ExitDecision:
     """Check M15 built-in stop + R44/R45/R46/R51/R54 post-fill early exit triggers."""
     best_bid = snapshot.side_book(side).get("best_bid", math.nan)
@@ -532,11 +533,13 @@ def evaluate_post_entry_exits(
             drop = float(r.parameters.get("trailing_drop", 0.28))
             min_edge_exit = float(r.parameters.get("min_exit_edge", 0.05))
             max_exit_p = r.parameters.get("max_exit_prob")
+            persist_sec = max(0.0, float(r.parameters.get("persist_sec", 0.0) or 0.0))
             if (
                 snapshot.tau_sec >= tau_min
                 and (peak_post_entry_prob - current_model_prob) >= drop
                 and (best_bid - current_model_prob) >= min_edge_exit
                 and (max_exit_p is None or float(max_exit_p) <= 0.0 or current_model_prob <= float(max_exit_p))
+                and (persist_sec <= 0.0 or r46_persist_sec >= persist_sec)
             ):
                 return ExitDecision(
                     True,
@@ -574,12 +577,26 @@ def evaluate_post_entry_exits(
             max_bid = float(r.parameters.get("max_bid", 0.30))
             min_bid = float(r.parameters.get("min_bid", 0.05))
             persist_sec = max(0.0, float(r.parameters.get("persist_sec", 2.0)))
-            if snapshot.tau_sec >= tau_min and min_bid <= best_bid <= max_bid and bid_stop_sec >= persist_sec:
+            req_adv_spot = bool(r.parameters.get("require_adverse_spot", False))
+            spot_adv_ok = True
+            if req_adv_spot:
+                cl_spot = _spot_price(snapshot, prefer_bn=False)
+                if not math.isfinite(cl_spot) or cl_spot <= 0 or snapshot.strike_price_k <= 0:
+                    spot_adv_ok = False
+                else:
+                    spot_lead = (cl_spot - snapshot.strike_price_k) if side == "Up" else (snapshot.strike_price_k - cl_spot)
+                    spot_adv_ok = spot_lead <= 0.0
+            if (
+                snapshot.tau_sec >= tau_min
+                and min_bid <= best_bid <= max_bid
+                and bid_stop_sec >= persist_sec
+                and spot_adv_ok
+            ):
                 return ExitDecision(
                     True,
                     reason=(
                         f"R54 persisted bid stop bid={best_bid:.3f} <= {max_bid:.2f} "
-                        f"for {bid_stop_sec:.1f}s (tau={snapshot.tau_sec:.1f}s)"
+                        f"for {bid_stop_sec:.1f}s (tau={snapshot.tau_sec:.1f}s, adv={req_adv_spot})"
                     ),
                     rule_id="R54_PersistedBidStop",
                 )
@@ -602,6 +619,8 @@ class MultiRuleEvaluator:
         self._pre_rules = [r for r in config.rules if r.rule_id in _PRE_ENTRY_HANDLERS]
         self._tick_rules = [r for r in config.rules if r.rule_id in _TICK_HANDLERS]
         self.r54_params: Optional[Tuple[float, float, float]] = None
+        self.r54_req_adv_spot: bool = False
+        self.r46_params: Optional[Tuple[float, float, float, Optional[float], float]] = None
         for r in config.rules:
             if r.rule_id == "R54_PersistedBidStop":
                 self.r54_params = (
@@ -609,7 +628,16 @@ class MultiRuleEvaluator:
                     float(r.parameters.get("max_bid", 0.30)),
                     float(r.parameters.get("min_remaining_sec", 20.0)),
                 )
-                break
+                self.r54_req_adv_spot = bool(r.parameters.get("require_adverse_spot", False))
+            elif r.rule_id == "R46_TrailingProbStop":
+                mx_p = r.parameters.get("max_exit_prob")
+                self.r46_params = (
+                    float(r.parameters.get("trailing_drop", 0.28)),
+                    float(r.parameters.get("min_exit_edge", 0.05)),
+                    float(r.parameters.get("min_remaining_sec", 20.0)),
+                    float(mx_p) if (mx_p is not None and float(mx_p) > 0.0) else None,
+                    max(0.0, float(r.parameters.get("persist_sec", 0.0) or 0.0)),
+                )
 
     def evaluate_pre_entry(self, window_start: int, session: SessionContext) -> Tuple[bool, str]:
         for r in self._pre_rules:

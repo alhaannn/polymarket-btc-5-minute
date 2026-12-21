@@ -229,10 +229,18 @@ class SessionRunner:
                     pos.adverse_cross_start_ts = None
             adv_sec = (ts_sec - pos.adverse_cross_start_ts) if pos.adverse_cross_start_ts is not None else 0.0
             bid_stop_sec = 0.0
+            cur_bid = snap.side_book(pos.side).get("best_bid", math.nan)
             if getattr(rule_eval, "r54_params", None) is not None:
                 min_b, max_b, tau_min_b = rule_eval.r54_params
-                cur_bid = snap.side_book(pos.side).get("best_bid", math.nan)
-                if math.isfinite(cur_bid) and min_b <= cur_bid <= max_b and snap.tau_sec >= tau_min_b:
+                spot_adv_ok = True
+                if getattr(rule_eval, "r54_req_adv_spot", False):
+                    cl_s = snap.cl_spot if (math.isfinite(snap.cl_spot) and snap.cl_spot > 0) else math.nan
+                    if not math.isfinite(cl_s) or snap.strike_price_k <= 0:
+                        spot_adv_ok = False
+                    else:
+                        cl_lead = (cl_s - snap.strike_price_k) if pos.side == "Up" else (snap.strike_price_k - cl_s)
+                        spot_adv_ok = cl_lead <= 0.0
+                if math.isfinite(cur_bid) and min_b <= cur_bid <= max_b and snap.tau_sec >= tau_min_b and spot_adv_ok:
                     if pos.bid_stop_start_ts is None:
                         pos.bid_stop_start_ts = ts_sec
                     bid_stop_sec = ts_sec - pos.bid_stop_start_ts
@@ -240,6 +248,24 @@ class SessionRunner:
                     pos.bid_stop_start_ts = None
             cur_pred = predictor.predict_side(snap, session, pos.side)
             pos.peak_post_entry_prob = max(pos.peak_post_entry_prob, cur_pred.p_cal)
+            r46_persist_sec = 0.0
+            if getattr(rule_eval, "r46_params", None) is not None:
+                r46_drop, r46_edge, r46_tau, r46_max_p, r46_req_sec = rule_eval.r46_params
+                if r46_req_sec > 0.0:
+                    r46_ok = (
+                        math.isfinite(cur_bid)
+                        and cur_bid > 0.0
+                        and snap.tau_sec >= r46_tau
+                        and (pos.peak_post_entry_prob - cur_pred.p_cal) >= r46_drop
+                        and (cur_bid - cur_pred.p_cal) >= r46_edge
+                        and (r46_max_p is None or cur_pred.p_cal <= r46_max_p)
+                    )
+                    if r46_ok:
+                        if pos.r46_persist_start_ts is None:
+                            pos.r46_persist_start_ts = ts_sec
+                        r46_persist_sec = ts_sec - pos.r46_persist_start_ts
+                    else:
+                        pos.r46_persist_start_ts = None
             ex = evaluate_post_entry_exits(
                 snapshot=snap,
                 side=pos.side,
@@ -250,6 +276,7 @@ class SessionRunner:
                 adverse_cross_ticks=pos.adverse_cross_ticks,
                 adverse_cross_sec=adv_sec,
                 bid_stop_sec=bid_stop_sec,
+                r46_persist_sec=r46_persist_sec,
             )
             if ex.should_exit:
                 pos.exit_rule_id = ex.rule_id

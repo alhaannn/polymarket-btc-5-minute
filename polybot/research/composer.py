@@ -8,9 +8,10 @@ Supports arbitrary compatible combinations of:
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from polybot.research.compatibility import CompatibilityReport, validate_configuration
 from polybot.research.compounding import CompoundingSpec, CompoundingState, compose_compounding_stake, get_compounding
@@ -93,20 +94,35 @@ def compose_configuration(
     model_id: str,
     rule_ids: Sequence[str],
     compounding_ids: Sequence[str],
+    rule_param_overrides: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    config_id_suffix: Optional[str] = None,
 ) -> ResearchConfiguration:
     """
     Validate and assemble a unified research configuration from:
     - 1 model (by canonical ID, short code M01..M30, or legacy ID)
     - N rules (0..50, arbitrary count, no hard max-5 cap)
     - 1 or 2 compounding strategies (1 base_sizer + optional 1 risk_overlay)
+    Optional `rule_param_overrides` clones matching `RuleSpec`s with custom parameters
+    without mutating the global `RULE_REGISTRY`.
     """
     report = validate_configuration(model_id, rule_ids, compounding_ids)
     if not report.is_valid:
         raise ValueError("Invalid configuration: " + " | ".join(report.errors))
 
     model = get_model(model_id)
+    overrides = dict(rule_param_overrides or {})
+    cloned_rules = []
+    for rid in rule_ids:
+        r = get_rule(rid)
+        ovr = overrides.get(r.rule_id) or overrides.get(r.short_code) or overrides.get(rid)
+        if ovr:
+            merged = dict(r.parameters)
+            merged.update(dict(ovr))
+            r = dataclasses.replace(r, parameters=merged)
+        cloned_rules.append(r)
+
     # Preserve canonical ascending rule order so permutation duplicates yield identical IDs
-    rules = tuple(sorted((get_rule(rid) for rid in rule_ids), key=lambda r: r.short_code))
+    rules = tuple(sorted(cloned_rules, key=lambda r: r.short_code))
     compounding = tuple(get_compounding(cid) for cid in compounding_ids)
 
     eff_start = model.entry_start_sec
@@ -124,8 +140,14 @@ def compose_configuration(
         if "price_max" in r.parameters:
             eff_pmax = min(eff_pmax, float(r.parameters["price_max"]))
 
+    base_cid = build_config_id(model, rules, compounding)
+    if config_id_suffix:
+        clean_sfx = str(config_id_suffix).strip().strip("_")
+        if clean_sfx:
+            base_cid = f"{base_cid}__{clean_sfx}"
+
     return ResearchConfiguration(
-        config_id=build_config_id(model, rules, compounding),
+        config_id=base_cid,
         model=model,
         rules=rules,
         compounding=compounding,
@@ -139,5 +161,6 @@ def compose_configuration(
         metadata={
             "rule_categories": sorted({r.category for r in rules}),
             "warnings": list(report.warnings),
+            "rule_param_overrides": {k: dict(v) for k, v in overrides.items()} if overrides else {},
         },
     )
