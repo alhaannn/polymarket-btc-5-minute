@@ -287,6 +287,7 @@ class EdgeStrategy(BaseStrategy):
         self.active_position: Optional[TradeSignal] = None
         self._peak_post_entry_prob: float = 0.0
         self._bid_stop_since_ts: Optional[float] = None
+        self._trailing_prob_since_ts: Optional[float] = None
         self._twap_sum: float = 0.0
         self._twap_count: int = 0
         self._twap_last_ts: float = 0.0
@@ -407,6 +408,7 @@ class EdgeStrategy(BaseStrategy):
         self.active_position = None
         self._peak_post_entry_prob = 0.0
         self._bid_stop_since_ts = None
+        self._trailing_prob_since_ts = None
         self.filter_engine = FilterEngine(self.config)
         self._twap_sum = 0.0
         self._twap_count = 0
@@ -426,6 +428,7 @@ class EdgeStrategy(BaseStrategy):
         self.active_position = None
         self._peak_post_entry_prob = 0.0
         self._bid_stop_since_ts = None
+        self._trailing_prob_since_ts = None
 
     def on_live_entry_retry_eligible(
         self,
@@ -443,6 +446,7 @@ class EdgeStrategy(BaseStrategy):
         self.active_position = None
         self._peak_post_entry_prob = 0.0
         self._bid_stop_since_ts = None
+        self._trailing_prob_since_ts = None
         self._entry_retry_until_ts = ts_now + cd
         return True
 
@@ -550,6 +554,8 @@ class EdgeStrategy(BaseStrategy):
         in_window = self.config.entry_start_sec <= elapsed <= self.config.entry_end_sec
         feed_err = self.filter_engine.check_feed_health(health, current_ts=timestamp_sec)
         vol_err = self.filter_engine.check_vol_spike(vol_spike_ratio)
+        er_120s = self.get_kaufman_er_120s(timestamp_sec)
+        er_err = self.filter_engine.check_er_120s(er_120s)
 
         sides_data: Dict[str, Dict[str, Any]] = {}
         for side in ("Up", "Down"):
@@ -601,6 +607,8 @@ class EdgeStrategy(BaseStrategy):
                     blocker = twap_err
                 elif ofi_err:
                     blocker = ofi_err
+                elif er_err:
+                    blocker = er_err
                 elif vol_err:
                     blocker = vol_err
                 elif drift_err:
@@ -661,9 +669,13 @@ class EdgeStrategy(BaseStrategy):
             "use_5m_crypto_fee": bool(getattr(self.config, "use_5m_crypto_fee", False)),
             "crypto_fee_coeff": POLYMARKET_5M_CRYPTO_FEE_COEFF,
             "max_vwap_z": getattr(self.config, "max_vwap_z", None),
+            "min_er_120s": float(getattr(self.config, "min_er_120s", 0.0) or 0.0),
+            "er_120s": round(float(er_120s), 3),
+            "er_ok": er_err is None,
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
             "trailing_prob_max_exit_prob": getattr(self.config, "trailing_prob_max_exit_prob", None),
+            "trailing_prob_persist_sec": float(getattr(self.config, "trailing_prob_persist_sec", 0.0) or 0.0),
             "stop_loss_bid_max": getattr(self.config, "stop_loss_bid_max", None),
             "stop_loss_bid_persist_sec": float(getattr(self.config, "stop_loss_bid_persist_sec", 2.0) or 0.0),
             "stop_loss_require_adverse_spot": bool(getattr(self.config, "stop_loss_require_adverse_spot", False)),
@@ -735,6 +747,7 @@ class EdgeStrategy(BaseStrategy):
         eff_z_min = self._effective_z_min()
         active_stake = self._active_stake_usd()
         official_twap = self._official_twap(health)
+        er_120s = self.get_kaufman_er_120s(timestamp_sec)
 
         for side in ("Up", "Down"):
             opp_side = "Down" if side == "Up" else "Up"
@@ -762,6 +775,7 @@ class EdgeStrategy(BaseStrategy):
                 strike_k=self.strike_price_K,
                 spot_vwap_z=spot_vwap_z,
                 z_min_override=eff_z_min,
+                er_120s=er_120s,
             )
 
             if not filter_res.passed or fill is None:
@@ -918,16 +932,24 @@ class EdgeStrategy(BaseStrategy):
                 drop = float(getattr(self.config, "trailing_prob_drop", 0.28))
                 min_edge_exit = float(getattr(self.config, "trailing_prob_min_exit_edge", 0.05))
                 max_exit_p = getattr(self.config, "trailing_prob_max_exit_prob", None)
+                tp_persist_sec = max(0.0, float(getattr(self.config, "trailing_prob_persist_sec", 0.0) or 0.0))
                 if (
                     time_left_sec >= tau_min
                     and (self._peak_post_entry_prob - m_output.p_calibrated) >= drop
                     and (best_bid - m_output.p_calibrated) >= min_edge_exit
                     and (max_exit_p is None or float(max_exit_p) <= 0.0 or m_output.p_calibrated <= float(max_exit_p))
                 ):
-                    exit_reason = (
-                        f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
-                        f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f})"
-                    )
+                    if self._trailing_prob_since_ts is None:
+                        self._trailing_prob_since_ts = float(timestamp_sec)
+                    held_sec = float(timestamp_sec) - self._trailing_prob_since_ts
+                    if held_sec >= tp_persist_sec:
+                        p_tag = f" for {held_sec:.1f}s" if tp_persist_sec > 0 else ""
+                        exit_reason = (
+                            f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
+                            f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f}{p_tag})"
+                        )
+                else:
+                    self._trailing_prob_since_ts = None
 
         if exit_reason:
             if not book:

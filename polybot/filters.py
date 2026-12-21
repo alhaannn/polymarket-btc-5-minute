@@ -182,6 +182,15 @@ class FilterEngine:
             return f"Feed unhealthy: {reason}"
         return None
 
+    def check_er_120s(self, er_120s: Optional[float]) -> Optional[str]:
+        """R18_KamaEfficiency: block entries when 120s directional Efficiency Ratio is below threshold."""
+        min_er = float(getattr(self.config, "min_er_120s", 0.0) or 0.0)
+        if min_er <= 0.0 or er_120s is None:
+            return None
+        if float(er_120s) < min_er:
+            return f"R18 Chop gate: ER_120s {float(er_120s):.3f} < {min_er:.2f}"
+        return None
+
     def evaluate_entry(
         self,
         side: str,
@@ -196,6 +205,7 @@ class FilterEngine:
         strike_k: Optional[float] = None,
         spot_vwap_z: Optional[float] = None,
         z_min_override: Optional[float] = None,
+        er_120s: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
@@ -222,6 +232,11 @@ class FilterEngine:
         f_ofi = self.check_ofi_alignment(side, health, current_ts=current_ts)
         if f_ofi:
             res.add_failure(f_ofi)
+
+        # 2d. R18 120s Kaufman Efficiency Ratio Chop Gate (when MIN_ER_120S > 0)
+        f_er = self.check_er_120s(er_120s)
+        if f_er:
+            res.add_failure(f_er)
 
         # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)

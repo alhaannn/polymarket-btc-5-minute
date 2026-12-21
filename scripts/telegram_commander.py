@@ -259,8 +259,8 @@ _SAFE_CONFIG_KEYS = frozenset({
     "STARTING_EQUITY_USD", "MICRO_STAKE_CAP_USD", "VAULT_MAX_STAKE_USD",
     "PRICE_MIN", "PRICE_MAX", "MIN_EDGE", "Z_MIN",
     "ENTRY_START_SEC", "ENTRY_END_SEC", "REQUIRE_TWAP_LEAD", "REQUIRE_OFI_ALIGN",
-    "ENABLE_R48_CONF_TIER", "ENABLE_R50_WR_THROTTLE",
-    "TRAILING_PROB_STOP", "TRAILING_PROB_MAX_EXIT_PROB",
+    "ENABLE_R48_CONF_TIER", "ENABLE_R50_WR_THROTTLE", "MIN_ER_120S",
+    "TRAILING_PROB_STOP", "TRAILING_PROB_MAX_EXIT_PROB", "TRAILING_PROB_PERSIST_SEC",
     "STOP_LOSS_BID_MAX", "STOP_LOSS_BID_MIN", "STOP_LOSS_BID_PERSIST_SEC", "STOP_LOSS_REQUIRE_ADVERSE_SPOT",
     "C10_DAILY_LOSS_PCT", "C10_MIN_DAILY_BUDGET_USD", "C08_EMA_TRADES", "C08_MIN_MULTIPLIER",
 })
@@ -315,7 +315,9 @@ def _short_exit_tag(env: Dict[str, str]) -> str:
         return f"{prefix}${float(bid_max):.2f}{suf}"
     if env.get("TRAILING_PROB_STOP", "").lower() in ("true", "1", "yes"):
         mx = env.get("TRAILING_PROB_MAX_EXIT_PROB", "")
-        return f"R46 P≤{float(mx):.2f}" if mx else "R46 Trail"
+        tp = env.get("TRAILING_PROB_PERSIST_SEC", "").strip()
+        tp_suf = f" {float(tp):.1f}s" if (tp and float(tp) > 0) else ""
+        return f"R46 P≤{float(mx):.2f}{tp_suf}" if mx else f"R46 Trail{tp_suf}"
     return "Hold"
 
 
@@ -673,7 +675,7 @@ class TelegramCommander:
 
     def cmd_trades(self, target: str = "all", now_ts: Optional[float] = None) -> str:
         day_str, d_start, d_end = _today_ist_bounds(now_ts)
-        alias_map = {"live": "live", "m08": "live", "paper": "paper", "m05": "paper", "b0": "paper", "paper1": "paper1", "m10": "paper1", "b9": "paper1", "paper2": "paper2", "b11": "paper2"}
+        alias_map = {"live": "live", "m05": "live", "paper": "paper", "b0": "paper", "paper1": "paper1", "m10": "paper1", "b9": "paper1", "paper2": "paper2", "m08": "paper2", "b11": "paper2"}
         sel = alias_map.get(target.strip().lower(), "all")
         slots = [s for s in _BOT_SLOTS if sel == "all" or s[0] == sel]
         limit_per = 8 if sel != "all" else 3
@@ -767,6 +769,9 @@ class TelegramCommander:
                 rules.append("R48")
             if env.get("ENABLE_R50_WR_THROTTLE", "").lower() in ("true", "1"):
                 rules.append("R50")
+            min_er = float(env.get("MIN_ER_120S") or 0.0)
+            if min_er > 0.0:
+                rules.append(f"ER≥{min_er:.2f}")
             rules.append(_short_exit_tag(env))
             sz_s = _short_sizing_tag(env.get("SIZING_MODE", "fixed"), env.get("RISK_OVERLAY", "none"))
             blocks.append(
@@ -780,13 +785,13 @@ class TelegramCommander:
     def cmd_audit(self, now_ts: Optional[float] = None) -> str:
         _, d_start, d_end = _today_ist_bounds(now_ts)
         bench = [
-            ("paper1", "M10+R5x", "83.92", "3.16 PF", "$34.67", "11G:4R"),
-            ("paper",  "M05+R31", "81.51", "2.45 PF", "$175.1", "16G:1R"),
-            ("live",   "M08_R46", "75.18", "2.15 PF", "$75.68", "16G:1R"),
-            ("paper2", "M10@55",  "~83.0", "2.78 PF", "$36.15", "12G:4R"),
+            ("live",   "M05+R31",  "65.21", "1.76 PF", "$143.9", "15G:3R"),
+            ("paper",  "M10+R5x",  "67.66", "2.14 PF", "$34.83", "11G:6R"),
+            ("paper1", "M10+R46",  "67.27", "2.07 PF", "$39.04", "13G:4R"),
+            ("paper2", "M08+ER20", "67.45", "2.31 PF", "$28.75", "14G:2R"),
         ]
         tbl = [
-            "Slot    Model     14dSc  OOS      MC($10)  Days    Live Eq",
+            "Slot    Model     Nb07   OOS      MC($10)  Days    Live Eq",
             "──────────────────────────────────────────────────────────",
         ]
         for slot, mdl, sc, pf, mc, gr in bench:
@@ -796,12 +801,12 @@ class TelegramCommander:
             eq_s = f"${st['equity_usd']:.2f}" if st else "--"
             tbl.append(f"{slot:<6}  {mdl:<8}  {sc:<5}  {pf:<7}  {mc:<7}  {gr:<6}  {eq_s}")
         return "\n".join([
-            "<b>Alphora Quant</b> · <i>14-Day Certification (4,009w)</i>",
+            "<b>Alphora Quant</b> · <i>17-Day Exit &amp; ER Audit (4,220w)</i>",
             f"<code>FINAL_PROMOTION_CERTIFIED · {_now_ist_str(now_ts)}</code>",
             "",
             "<pre>" + html.escape("\n".join(tbl)) + "</pre>",
             "",
-            "<code>Gate: Observe 5-7d on Paper Lab before promoting M05+R31 live</code>",
+            "<code>Target: 48h live R46 slippage check (avg_loss ≤ -$0.22)</code>",
         ])
 
     def cmd_losses(self, now_ts: Optional[float] = None) -> str:

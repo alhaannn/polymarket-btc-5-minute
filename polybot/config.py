@@ -196,11 +196,13 @@ class StrategyConfig:
     trailing_prob_min_rem_sec: float = 20.0
     trailing_prob_min_exit_edge: float = 0.05
     trailing_prob_max_exit_prob: Optional[float] = None
+    trailing_prob_persist_sec: float = 0.0
     stop_loss_bid_max: Optional[float] = None
     stop_loss_bid_min: float = 0.05
     stop_loss_bid_persist_sec: float = 2.0
     stop_loss_require_adverse_spot: bool = False
     max_vwap_z: Optional[float] = None
+    min_er_120s: float = 0.0
     enforce_post_latency_edge: bool = True
     entry_retry_max_attempts: int = 1
     entry_retry_cooldown_sec: float = 2.0
@@ -291,11 +293,13 @@ class StrategyConfig:
             trailing_prob_min_rem_sec=_get_env_val("TRAILING_PROB_MIN_REM_SEC", 20.0, float),
             trailing_prob_min_exit_edge=_get_env_val("TRAILING_PROB_MIN_EXIT_EDGE", 0.05, float),
             trailing_prob_max_exit_prob=_get_opt_float("TRAILING_PROB_MAX_EXIT_PROB"),
+            trailing_prob_persist_sec=_get_env_val("TRAILING_PROB_PERSIST_SEC", 0.0, float),
             stop_loss_bid_max=_get_opt_float("STOP_LOSS_BID_MAX"),
             stop_loss_bid_min=_get_env_val("STOP_LOSS_BID_MIN", 0.05, float),
             stop_loss_bid_persist_sec=_get_env_val("STOP_LOSS_BID_PERSIST_SEC", 2.0, float),
             stop_loss_require_adverse_spot=_get_env_val("STOP_LOSS_REQUIRE_ADVERSE_SPOT", False, bool),
             max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
+            min_er_120s=_get_env_val("MIN_ER_120S", 0.0, float),
             enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
             entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),
             entry_retry_cooldown_sec=_get_env_val("ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),

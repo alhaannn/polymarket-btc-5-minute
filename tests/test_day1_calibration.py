@@ -326,3 +326,67 @@ def test_r22_vwap_overextension_cap_blocks_extreme_spot_z():
     assert fe_r22.check_vwap_overextension(2.7) is None
     err = fe_r22.check_vwap_overextension(3.1)
     assert err is not None and "R22" in err
+
+
+def test_r18_min_er_120s_gate_and_r46_trailing_prob_persist_sec():
+    """R18 MIN_ER_120S=0.20 blocks choppy spots while R46 TRAILING_PROB_PERSIST_SEC=1.5 requires sustained drop."""
+    from polybot.feeds.clob_ws import TokenOrderBook
+    from polybot.filters import FilterEngine
+    from polybot.strategy import EdgeStrategy, TradeSignal
+
+    # 1. FilterEngine check_er_120s
+    fe_off = FilterEngine(StrategyConfig(min_er_120s=0.0))
+    assert fe_off.check_er_120s(0.05) is None
+    fe_20 = FilterEngine(StrategyConfig(min_er_120s=0.20))
+    assert fe_20.check_er_120s(0.25) is None
+    err = fe_20.check_er_120s(0.14)
+    assert err is not None and "R18" in err
+
+    # 2. EdgeStrategy R46 trailing_prob_persist_sec=1.5
+    cfg = StrategyConfig(
+        strategy_name="edge",
+        trailing_prob_stop=True,
+        early_exit=False,
+        trailing_prob_drop=0.28,
+        trailing_prob_min_rem_sec=20.0,
+        trailing_prob_min_exit_edge=0.05,
+        trailing_prob_max_exit_prob=0.50,
+        trailing_prob_persist_sec=1.5,
+        stop_loss_bid_max=None,
+    )
+    strat = EdgeStrategy(cfg)
+    strat.reset_window(1000, 50000.0)
+    strat.has_traded = True
+    strat._peak_post_entry_prob = 0.90
+    strat.active_position = TradeSignal(
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        price=0.90,
+        shares=1.11,
+        cost_usd=1.0,
+        fee_usd=0.005,
+        elapsed_sec=225.0,
+        model_prob=0.90,
+        expected_edge=0.04,
+        timestamp_sec=1225.0,
+    )
+    strat.ewma_vol.update(50050.0, 1220.0)
+    strat.ewma_vol.update(49980.0, 1230.0)
+
+    b_up = TokenOrderBook("u")
+    # Bid=0.60 well above P_cal (<0.50 when spot<K) so edge >= 0.05 and P_cal <= 0.50 hold
+    b_up.apply_snapshot([{"price": "0.60", "size": "50"}], [{"price": "0.62", "size": "50"}], ts=1230.0)
+    books = {"Up": b_up, "Down": TokenOrderBook("d")}
+
+    # Tick at t=1230.0 (elapsed=0.0s < 1.5s): starts persistence timer, no exit yet
+    assert strat._check_early_exit(49950.0, 70.0, books, 1230.0) is None
+    assert strat._trailing_prob_since_ts == 1230.0
+
+    # Tick at t=1231.0 (held=1.0s < 1.5s): still holds
+    assert strat._check_early_exit(49950.0, 69.0, books, 1231.0) is None
+
+    # Tick at t=1231.6 (held=1.6s >= 1.5s): fires R46 exit!
+    sig = strat._check_early_exit(49950.0, 68.4, books, 1231.6)
+    assert sig is not None and sig.action == "SELL" and sig.signal_type == "EARLY_EXIT"

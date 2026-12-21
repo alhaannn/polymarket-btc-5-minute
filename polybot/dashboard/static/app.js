@@ -377,26 +377,37 @@ function renderState(state) {
     const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
     const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
     const zStr = `${Number(telem.z_min).toFixed(1)}`;
-    const sigSrc = telem.prefer_binance_spot ? 'M13 Binance-Led + R7 TWAP' : (telem.require_ofi_align ? 'M05 Chainlink + R31 OFI' : `${escapeHtml(variantTag.split('_')[0] || 'M09')} Chainlink`);
+    const sigSrc = telem.prefer_binance_spot
+      ? 'M13 Binance-Led + R7 TWAP'
+      : (telem.require_ofi_align
+        ? 'M05 Chainlink + R31 OFI'
+        : `${escapeHtml(variantTag.split('_')[0] || 'M09')} Chainlink`);
+    const erSubStr = (telem.min_er_120s && Number(telem.min_er_120s) > 0)
+      ? ` + R18 ER &ge; ${Number(telem.min_er_120s).toFixed(2)}`
+      : '';
     const persistStr = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
     const advStr = telem.stop_loss_require_adverse_spot ? ' + SpotAdv' : '';
+    const tpPersist = Number(telem.trailing_prob_persist_sec || 0);
+    const tpPersistStr = tpPersist > 0 ? `, ${tpPersist.toFixed(1).replace(/\.0$/, '')}s` : '';
     const r46Label = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
       ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStr}s${advStr})`
-      : (telem.trailing_prob_max_exit_prob ? `R46 Trailing (max P=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)})` : 'R46 Trailing Stop');
+      : (telem.trailing_prob_max_exit_prob
+        ? `R46 Trailing (max P=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPersistStr})`
+        : 'R46 Trailing Stop');
     const r46Str = telem.trailing_prob_stop ? ` + ${r46Label}` : '';
     const ovStr = isC10 ? ' + C10 DailyCap 12%' : (isC08 ? ' + C08 EMA20' : '');
     if (isVault10) {
-      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10%${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+      subTitleEl.innerHTML = `${sigSrc}${erSubStr}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C4 Vault 10%${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
     } else if (isRegimeKelly) {
-      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C11 Regime-Kelly${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+      subTitleEl.innerHTML = `${sigSrc}${erSubStr}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C11 Regime-Kelly${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
     } else if (isInverseRisk) {
-      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C7 Inverse-Risk${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+      subTitleEl.innerHTML = `${sigSrc}${erSubStr}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C7 Inverse-Risk${ovStr} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
     } else if (isSmooth10) {
-      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C2 Smooth 10% Active ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+      subTitleEl.innerHTML = `${sigSrc}${erSubStr}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C2 Smooth 10% Active ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
     } else if (isVolAdapt) {
       const vr = (telem.vol_regime || 'low').toUpperCase();
       const vPct = vr === 'LOW' ? '12%' : (vr === 'MEDIUM' ? '9%' : '5%');
-      subTitleEl.innerHTML = `${sigSrc}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C5 Vol-Adapt ${vr} ${vPct} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
+      subTitleEl.innerHTML = `${sigSrc}${erSubStr}${r46Str} (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; C5 Vol-Adapt ${vr} ${vPct} ($${nextStakeUsd.toFixed(2)} Next Stake / $${seedUsd.toFixed(0)} Seed)`;
     } else {
       subTitleEl.innerHTML = `60s TWAP Edge (${escapeHtml(variantTag)}) &bull; Window ${wStr} &bull; Band ${bStr} &bull; Edge &ge; ${eStr} &bull; Z &ge; ${zStr} &bull; $${Number(state.stake_usd || 5).toFixed(0)} Flat ($${seedUsd.toFixed(0)} Seed)`;
     }
@@ -662,15 +673,26 @@ function renderState(state) {
   if (isEdge) {
     renderEdgeTelemetry(state, telem);
     if (stratRuleInfo && telem) {
-      const mText = telem.prefer_binance_spot ? '<span class="rule-highlight">M13 BN Lead</span>' : '<span class="rule-highlight">M09 Chainlink</span>';
+      const mCode = escapeHtml((variantTag.split('_')[0] || '').toUpperCase());
+      const mText = telem.prefer_binance_spot
+        ? '<span class="rule-highlight">M13 BN Lead</span>'
+        : `<span class="rule-highlight">${mCode && mCode.startsWith('M') ? mCode : 'M09'} Chainlink</span>`;
+      const ofiText = telem.require_ofi_align ? ' | <span class="rule-highlight">R31 OFI</span>' : '';
+      const erText = (telem.min_er_120s && Number(telem.min_er_120s) > 0)
+        ? ` | <span class="rule-highlight">R18 ER &ge; ${Number(telem.min_er_120s).toFixed(2)}</span>`
+        : '';
       const r7Text = telem.require_twap_lead ? ' | <span class="rule-highlight">R7 TWAP Lead</span>' : '';
       const persistStrRule = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
       const advStrRule = telem.stop_loss_require_adverse_spot ? ' + SpotAdv' : '';
+      const tpPersistRule = Number(telem.trailing_prob_persist_sec || 0);
+      const tpPersistStrRule = tpPersistRule > 0 ? `, ${tpPersistRule.toFixed(1).replace(/\.0$/, '')}s` : '';
       const r46LabelRule = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
         ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrRule}s${advStrRule})`
-        : 'R46 Trailing Stop';
+        : (telem.trailing_prob_max_exit_prob
+          ? `R46 P&le;${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPersistStrRule}`
+          : 'R46 Trailing Stop');
       const r46Text = telem.trailing_prob_stop ? ` | <span class="rule-highlight">${r46LabelRule}</span>` : '';
-      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${r7Text}${r46Text}`;
+      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${ofiText}${erText}${r7Text}${r46Text}`;
     }
   } else {
     const stepInit = document.getElementById('step-initial');
@@ -1320,19 +1342,31 @@ function renderEdgeTelemetry(state, telem) {
     const parts = [];
     if (telem.prefer_binance_spot) {
       parts.push('M13 BN LEAD');
+    } else if (String(variantTag).startsWith('M05') || telem.require_ofi_align) {
+      parts.push('M05 CHAINLINK');
+    } else if (String(variantTag).startsWith('M10')) {
+      parts.push('M10 CHAINLINK');
     } else if (String(variantTag).startsWith('M08') || (Number(telem.price_min) <= 0.875 && Number(telem.price_max) >= 0.945)) {
       parts.push('M08 CHAINLINK');
     } else {
       parts.push('M09 CHAINLINK');
     }
+    if (telem.require_ofi_align) parts.push('R31 OFI');
+    if (telem.enable_r48_conf_tier) parts.push('R48 TIER');
+    if (telem.enable_r50_wr_throttle) parts.push('R50 WR');
+    if (telem.min_er_120s && Number(telem.min_er_120s) > 0) parts.push(`ER>=${Number(telem.min_er_120s).toFixed(2)}`);
     if (telem.require_twap_lead) parts.push('R7 TWAP');
     if (telem.max_vwap_z) parts.push('R22 VWAP');
     if (telem.trailing_prob_stop) {
       const persistStrPill = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
       const advStrPill = telem.stop_loss_require_adverse_spot ? ' SpotAdv' : '';
+      const tpP = Number(telem.trailing_prob_persist_sec || 0);
+      const tpPStr = tpP > 0 ? ` ${tpP.toFixed(1).replace(/\.0$/, '')}s` : '';
       parts.push((telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
         ? `R46 BID<=$${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrPill}s${advStrPill})`
-        : 'R46 STOP');
+        : (telem.trailing_prob_max_exit_prob
+          ? `R46 P<=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPStr}`
+          : 'R46 TRAIL'));
     }
     srcPill.style.display = '';
     srcPill.textContent = parts.join(' + ');
@@ -1474,6 +1508,12 @@ function renderEdgeTelemetry(state, telem) {
         const bestTwLead = leadValid ? Math.max(twLeadUp, twLeadDn ?? -999999) : null;
         const twPass = Boolean(leadValid && bestTwLead > 0);
         setGate('gate-twap-lead', twPass, leadValid ? `7. R7 TWAP ${bestTwLead >= 0 ? '+' : ''}$${bestTwLead.toFixed(2)}` : '7. R7 TWAP Wait');
+      } else if (telem.min_er_120s && Number(telem.min_er_120s) > 0) {
+        twapGateEl.style.display = '';
+        gatesPanel.classList.add('gates-7');
+        const erVal = Number(telem.er_120s ?? 1.0);
+        const erReq = Number(telem.min_er_120s);
+        setGate('gate-twap-lead', Boolean(telem.er_ok !== false), `7. ER ${erVal.toFixed(2)} / ${erReq.toFixed(2)}`);
       } else {
         twapGateEl.style.display = 'none';
         gatesPanel.classList.remove('gates-7');
@@ -1608,17 +1648,19 @@ function renderCapital(cap) {
     const rOv = cap.risk_overlay || 'none';
     if (oosEl) {
       if (vTag.includes('M08')) {
-        if (oosLbl) oosLbl.textContent = `${vTag} 14D BENCHMARK`;
-        oosEl.textContent = '16G:1R (94.1%) | 2.15 OOS PF | $75.68 MC';
+        if (oosLbl) oosLbl.textContent = `${vTag} 17D AUDIT`;
+        oosEl.textContent = vTag.includes('ER20')
+          ? '96.8% WR | 2.80 PF | 14G:2R'
+          : '16G:1R (94.1%) | 2.15 OOS PF | $75.68 MC';
       } else if (vTag.includes('M05')) {
-        if (oosLbl) oosLbl.textContent = `${vTag} 14D BENCHMARK`;
-        oosEl.textContent = '16G:1R (94.1%) | 2.45 OOS PF | $175 MC';
+        if (oosLbl) oosLbl.textContent = `${vTag} 17D MAX-PROFIT`;
+        oosEl.textContent = '$80.30 Eq (16.6d) | 15G:3R | $143.90 MC';
       } else if (vTag.includes('M10_R5x')) {
         if (oosLbl) oosLbl.textContent = `${vTag} #1 CERTIFIED`;
-        oosEl.textContent = '85.2% OOS WR | 3.16 OOS PF | 19.5% DD';
+        oosEl.textContent = '86.6% OOS WR | 2.14 PF | $47.81 (16.6d)';
       } else if (vTag.includes('M10')) {
-        if (oosLbl) oosLbl.textContent = `${vTag} 14D BENCHMARK`;
-        oosEl.textContent = '83.3% OOS WR | 2.78 OOS PF | 17.9% DD';
+        if (oosLbl) oosLbl.textContent = `${vTag} #2 CERTIFIED`;
+        oosEl.textContent = '83.3% OOS WR | 2.07 PF | $39.04 MC';
       } else if (isVault10) {
         if (oosLbl) oosLbl.textContent = rOv === 'c10_daily_cap' ? 'M09_R7_R46_C4_C10 BENCHMARK' : (rOv === 'c08_equity_ema' ? 'M09_R7_R46_C4_C08 BENCHMARK' : 'M09_R7_R46_C4 BENCHMARK');
         oosEl.textContent = '86.2% OOS WR | 2.04 PF | 0/7 Red';

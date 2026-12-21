@@ -70,11 +70,16 @@ def resolve_live_digest_meta(
         except Exception:
             pass
 
+    model_prefix = variant.split("_")[0] if "_" in variant else variant[:4]
     is_m09 = trailing or variant.startswith("M09")
     if sizing_mode == "vault_10" and is_m09 and "c10" in risk_overlay:
         tag = "M09·C4+10"
     elif sizing_mode == "vault_10" and is_m09:
         tag = "M09·C4"
+    elif sizing_mode == "regime_kelly" and "c08" in risk_overlay:
+        tag = f"{model_prefix}·C11+C8"
+    elif sizing_mode == "inverse_risk" and "c10" in risk_overlay:
+        tag = f"{model_prefix}·C7+10"
     else:
         tag = variant[:12] or "LIVE"
 
@@ -85,6 +90,9 @@ def resolve_live_digest_meta(
     return {
         "tag": tag,
         "variant": variant,
+        "sizing_mode": sizing_mode,
+        "risk_overlay": risk_overlay,
+        "micro_cap_usd": float(cfg.get("MICRO_STAKE_CAP_USD") or 15.0),
         "seed_usd": seed_usd,
         "c10_pct": c10_pct,
         "c10_floor": c10_floor,
@@ -170,6 +178,12 @@ def format_live_daily_digest_html(
     utc_loss = float(rep.get("utc_day_loss_usd", 0.0))
     c10_rem = max(0.0, daily_budget - utc_loss)
 
+    cap_line = (
+        f"Active ${meta['active_usd']:.2f} · Vault ${meta['vault_usd']:.2f} · Next Sweep ${meta['next_sweep_usd']:.2f} · C10 DailyCap {int(round(meta['c10_pct'] * 100))}% (${meta['c10_floor']:.2f} floor · ${c10_rem:.2f} left)"
+        if meta.get("sizing_mode") == "vault_10"
+        else f"Active ${meta['active_usd']:.2f} · {meta.get('sizing_mode', 'regime_kelly')} + {meta.get('risk_overlay', 'none')} · Cap ${meta.get('micro_cap_usd', 15.0):.2f}"
+    )
+
     lines = [
         f"<b>Alphora Quant</b> · <i>Day {day_num} Live Digest ({html.escape(meta['tag'])})</i>",
         f"<code>{html.escape(report_date)} · {html.escape(mode_tag)} · {op_dot} {op_txt}</code>",
@@ -177,7 +191,7 @@ def format_live_daily_digest_html(
         "<blockquote><b>Live Execution Summary</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>",
         f"<b>{html.escape(meta['tag'])}</b>  ·  ${seed_usd:.0f} Seed ROI <code>{seed_roi_pct:+.2f}%</code> (Day <code>{day_seed_roi_pct:+.2f}%</code>)  ·  DD <code>${c['dd']:.2f}</code>\n"
         f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>\n"
-        f"<code>  Active ${meta['active_usd']:.2f} · Vault ${meta['vault_usd']:.2f} · Next Sweep ${meta['next_sweep_usd']:.2f} · C10 DailyCap {int(round(meta['c10_pct'] * 100))}% (${meta['c10_floor']:.2f} floor · ${c10_rem:.2f} left)</code>",
+        f"<code>  {html.escape(cap_line)}</code>",
     ]
     return "\n".join(lines)
 

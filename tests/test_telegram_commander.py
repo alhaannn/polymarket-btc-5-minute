@@ -124,11 +124,15 @@ def test_all_apple_html_commands(tmp_path):
     )
 
     (tmp_path / ".env").write_text(
-        "STRATEGY_VARIANT=M08_R46_C11_C08\nSIZING_MODE=regime_kelly\nRISK_OVERLAY=c08_equity_ema\nMICRO_STAKE_CAP_USD=15.00\nSTOP_LOSS_BID_MAX=0.30\n",
+        "STRATEGY_VARIANT=M05_R31_R46_C11_C08\nSIZING_MODE=regime_kelly\nRISK_OVERLAY=c08_equity_ema\nMICRO_STAKE_CAP_USD=15.00\nREQUIRE_OFI_ALIGN=true\nTRAILING_PROB_STOP=true\n",
         encoding="utf-8",
     )
     (tmp_path / ".env.paper").write_text(
-        "STRATEGY_VARIANT=M05_R31_R46_C11_C08\nSIZING_MODE=regime_kelly\nRISK_OVERLAY=c08_equity_ema\nREQUIRE_OFI_ALIGN=true\nSTOP_LOSS_BID_MAX=0.30\n",
+        "STRATEGY_VARIANT=M10_R5x_R46_C07_C10\nSIZING_MODE=inverse_risk\nRISK_OVERLAY=c10_daily_cap\nENABLE_R48_CONF_TIER=true\nENABLE_R50_WR_THROTTLE=true\nTRAILING_PROB_STOP=true\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.paper2").write_text(
+        "STRATEGY_VARIANT=M08_ER20_R46_P50_C11_C08\nSIZING_MODE=regime_kelly\nRISK_OVERLAY=c08_equity_ema\nMIN_ER_120S=0.20\nTRAILING_PROB_STOP=true\nTRAILING_PROB_MAX_EXIT_PROB=0.50\nTRAILING_PROB_PERSIST_SEC=1.5\n",
         encoding="utf-8",
     )
     _seed_paper_db(data_dir / "live_ledger.db", now_ts - 10800, 1308, [
@@ -138,16 +142,16 @@ def test_all_apple_html_commands(tmp_path):
     assert "<blockquote>" in cmd.handle_text("1203757271", "/help")
     assert "polybot-paper" in cmd.handle_text("1203757271", "/status")
     pnl_msg = cmd.handle_text("1203757271", "/pnl", now_ts=now_ts)
-    assert "$92.28" in pnl_msg and "PF " in pnl_msg and "M08_R46_C11_C08" in pnl_msg
+    assert "$92.28" in pnl_msg and "PF " in pnl_msg and "M05_R31_R46_C11_C08" in pnl_msg
     assert "t≤245s" not in pnl_msg
     trades_msg = cmd.handle_text("1203757271", "/trades", now_ts=now_ts)
-    assert "Recent Trades" in trades_msg and "M05_R31_R46_C11_C08" in trades_msg
+    assert "Recent Trades" in trades_msg and "M10_R5x_R46_C07_C10" in trades_msg
     streak_msg = cmd.handle_text("1203757271", "/streak", now_ts=now_ts)
     assert "BE%" in streak_msg and "AvgW" in streak_msg
     cfg_msg = cmd.handle_text("1203757271", "/config", now_ts=now_ts)
-    assert "Active Fleet Configs" in cfg_msg and "R31" in cfg_msg
+    assert "Active Fleet Configs" in cfg_msg and "R31" in cfg_msg and "ER≥0.20" in cfg_msg and "R46 P≤0.50 1.5s" in cfg_msg
     audit_msg = cmd.handle_text("1203757271", "/audit", now_ts=now_ts)
-    assert "14-Day Certification" in audit_msg and "M05+R31" in audit_msg
+    assert "Exit &amp; ER Audit" in audit_msg and "M05+R31" in audit_msg and "M08+ER20" in audit_msg
     losses_msg = cmd.handle_text("1203757271", "/losses", now_ts=now_ts)
     assert str(w2) in losses_msg and "Up-&gt;Down" in losses_msg
     cmp_msg = cmd.handle_text("1203757271", "/compare", now_ts=now_ts)
