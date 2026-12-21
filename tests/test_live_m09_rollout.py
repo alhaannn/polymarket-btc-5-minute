@@ -193,8 +193,8 @@ def test_live_telegram_alerts_and_daily_digest(mock_post, tmp_path: Path):
 
     cmd = TelegramCommander(bot_token="tok", allowed_chat_id="1203757271", data_dir=data_dir)
     pnl_msg = cmd.handle_text("1203757271", "/pnl")
-    assert "Live Execution (M09·C4+10 · PAUSED)" in pnl_msg
-    assert "Paper Fleet Live Equity" in pnl_msg
+    assert "Live · M09_R7_R46_C4_C10 (PAUSED)" in pnl_msg
+    assert "Next Sweep" in pnl_msg and "C10 Cap12%" in pnl_msg
 
 
 def test_risk_config_reads_c10_floor_small_account(monkeypatch):

@@ -43,25 +43,30 @@ from scripts.s3_nightly_sync import (
 log = logging.getLogger("polybot.telegram")
 
 TELEGRAM_MENU_COMMANDS = [
-    {"command": "status", "description": "System, PM2 fleet, feeds & S3 health"},
-    {"command": "pnl", "description": "Today IST & cumulative Live + Paper Fleet PnL"},
-    {"command": "losses", "description": "Today losing trades, R46 exits & slippage"},
-    {"command": "compare", "description": "Live vs R1+R2+R6 & 1C compounding compare"},
-    {"command": "recorder", "description": "24/7 recorder status & live market feeds"},
+    {"command": "pnl", "description": "Clean Live + Paper Lab equity, WR, PF & DD"},
+    {"command": "trades", "description": "Last fills & early exits (all or per bot)"},
+    {"command": "streak", "description": "Win/loss streaks, PF & break-even WR health"},
+    {"command": "losses", "description": "Today losing trades, exits & slippage"},
+    {"command": "config", "description": "Active model, band, rules & caps per bot"},
+    {"command": "audit", "description": "14-day Kaggle certification vs live fleet"},
+    {"command": "status", "description": "PM2 fleet, feeds, EC2 disk & S3 health"},
+    {"command": "compare", "description": "Rule ablation & compounding replay on today"},
+    {"command": "recorder", "description": "24/7 capture, Strike K, Spot & queues"},
     {"command": "s3", "description": "Multi-day S3 cloud archive & DB ledger"},
     {"command": "sync_now", "description": "Run immediate S3 upload & MD5 verification"},
-    {"command": "logs", "description": "Tail last 15 lines (live/paper/m09/recorder/s3)"},
+    {"command": "logs", "description": "Tail last 15 lines (live|paper|paper1|paper2|recorder|s3)"},
     {"command": "help", "description": "Show command directory"},
 ]
 
 LOG_TARGET_MAP = {
     "live": ("polybot-live-out.log", "polybot-live-error.log"),
+    "m08": ("polybot-live-out.log", "polybot-live-error.log"),
     "recorder": ("polybot-recorder-out.log", "polybot-recorder-error.log"),
     "paper": ("polybot-paper-out.log", "polybot-paper-error.log"),
+    "m05": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "b0": ("polybot-paper-out.log", "polybot-paper-error.log"),
-    "m09": ("polybot-paper-out.log", "polybot-paper-error.log"),
-    "m13": ("polybot-paper-out.log", "polybot-paper-error.log"),
     "paper1": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
+    "m10": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
     "b9": ("polybot-paper1-out.log", "polybot-paper1-error.log"),
     "paper2": ("polybot-paper2-out.log", "polybot-paper2-error.log"),
     "b11": ("polybot-paper2-out.log", "polybot-paper2-error.log"),
@@ -249,6 +254,172 @@ def _signed_flow_30s(raw_dir: Path, slug_ts: int, side: str, exec_ts: float, cac
     return sign * tot
 
 
+_SAFE_CONFIG_KEYS = frozenset({
+    "STRATEGY", "STRATEGY_VARIANT", "BOT_LABEL", "SIZING_MODE", "RISK_OVERLAY",
+    "STARTING_EQUITY_USD", "MICRO_STAKE_CAP_USD", "VAULT_MAX_STAKE_USD",
+    "PRICE_MIN", "PRICE_MAX", "MIN_EDGE", "Z_MIN",
+    "ENTRY_START_SEC", "ENTRY_END_SEC", "REQUIRE_TWAP_LEAD", "REQUIRE_OFI_ALIGN",
+    "ENABLE_R48_CONF_TIER", "ENABLE_R50_WR_THROTTLE",
+    "TRAILING_PROB_STOP", "TRAILING_PROB_MAX_EXIT_PROB",
+    "STOP_LOSS_BID_MAX", "STOP_LOSS_BID_MIN", "STOP_LOSS_BID_PERSIST_SEC",
+    "C10_DAILY_LOSS_PCT", "C10_MIN_DAILY_BUDGET_USD", "C08_EMA_TRADES", "C08_MIN_MULTIPLIER",
+})
+
+_BOT_SLOTS: Tuple[Tuple[str, str, str], ...] = (
+    ("live", ".env", "live_ledger.db"),
+    ("paper", ".env.paper", "paper_ledger.db"),
+    ("paper1", ".env.paper1", "paper1_ledger.db"),
+    ("paper2", ".env.paper2", "paper2_ledger.db"),
+)
+
+
+def _read_safe_env_dict(env_path: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not env_path.exists():
+        return out
+    for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k = k.strip()
+        if k in _SAFE_CONFIG_KEYS:
+            out[k] = v.strip().strip('"').strip("'")
+    return out
+
+
+def _short_sizing_tag(sizing_mode: str, risk_overlay: str) -> str:
+    sm = (sizing_mode or "fixed").lower()
+    ro = (risk_overlay or "none").lower()
+    s_lbl = {
+        "vault_10": "C4 Vault",
+        "regime_kelly": "C11 Kelly",
+        "inverse_risk": "C7 InvRisk",
+        "smooth_10": "C2 Smooth",
+        "vol_adapt": "C5 VolAdapt",
+    }.get(sm, sm)
+    o_lbl = {
+        "c08_equity_ema": "C08 EMA20",
+        "c10_daily_cap": "C10 Cap12%",
+    }.get(ro, "")
+    return f"{s_lbl} + {o_lbl}" if o_lbl else s_lbl
+
+
+def _short_exit_tag(env: Dict[str, str]) -> str:
+    bid_max = env.get("STOP_LOSS_BID_MAX", "")
+    if bid_max and float(bid_max) > 0:
+        return f"BidStop≤${float(bid_max):.2f}"
+    if env.get("TRAILING_PROB_STOP", "").lower() in ("true", "1", "yes"):
+        mx = env.get("TRAILING_PROB_MAX_EXIT_PROB", "")
+        return f"R46 P≤{float(mx):.2f}" if mx else "R46 Trail"
+    return "Hold"
+
+
+def _compute_rich_bot_stats(
+    data_dir: Path,
+    slot_key: str,
+    env_name: str,
+    db_name: str,
+    d_start: float,
+    d_end: float,
+) -> Optional[Dict[str, Any]]:
+    db_path = data_dir / db_name
+    if not db_path.exists():
+        return None
+    env = _read_safe_env_dict(data_dir.parent / env_name)
+    rep = query_bot_snapshot(db_path, d_start, d_end)
+    if not rep:
+        return None
+
+    try:
+        rows = _ro_sqlite_query(
+            db_path,
+            "SELECT * FROM paper_trades WHERE exec_ts >= COALESCE((SELECT MAX(created_at_ts) FROM capital_transactions "
+            "WHERE idempotency_key LIKE 'equity-reset-%' OR idempotency_key LIKE 'init-fresh-%'), 0) "
+            "ORDER BY exec_ts ASC",
+        )
+    except Exception:
+        rows = []
+    settled = [r for r in rows if r.get("status") == "SETTLED" and r.get("pnl_usd") is not None]
+    day_settled = [r for r in settled if d_start <= float(r["exec_ts"] or 0) < d_end]
+
+    def _agg(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        wins = [float(x["pnl_usd"]) for x in items if float(x["pnl_usd"]) > 0]
+        losses = [float(x["pnl_usd"]) for x in items if float(x["pnl_usd"]) < 0]
+        early = [x for x in items if x.get("winner") == "EXIT_EARLY"]
+        early_pnl = sum(float(x["pnl_usd"]) for x in early)
+        gross_w = sum(wins)
+        gross_l = abs(sum(losses))
+        avg_w = (gross_w / len(wins)) if wins else 0.0
+        avg_l = (gross_l / len(losses)) if losses else 0.0
+        pf = (gross_w / gross_l) if gross_l > 1e-9 else (99.0 if gross_w > 0 else 0.0)
+        be_wr = (avg_l / (avg_w + avg_l) * 100.0) if (avg_w + avg_l) > 1e-9 else 0.0
+        fees = sum(float(x.get("fee_usd") or 0.0) for x in items)
+        return {
+            "n": len(items),
+            "w": len(wins),
+            "l": len(losses),
+            "wr": (len(wins) / len(items) * 100.0) if items else 0.0,
+            "pnl": sum(float(x["pnl_usd"]) for x in items),
+            "avg_w": avg_w,
+            "avg_l": avg_l,
+            "pf": pf,
+            "be_wr": be_wr,
+            "fees": fees,
+            "early_n": len(early),
+            "early_pnl": early_pnl,
+        }
+
+    streak_n = 0
+    streak_dir = ""
+    for r in reversed(settled):
+        won = float(r["pnl_usd"]) > 0
+        cur_d = "W" if won else "L"
+        if not streak_dir:
+            streak_dir = cur_d
+            streak_n = 1
+        elif streak_dir == cur_d:
+            streak_n += 1
+        else:
+            break
+
+    paused = False
+    if slot_key == "live":
+        ctrl_f = data_dir / "live_control_state.json"
+        if ctrl_f.exists():
+            try:
+                paused = bool(json.loads(ctrl_f.read_text(encoding="utf-8")).get("paused", False))
+            except Exception:
+                paused = False
+
+    seed_usd = float(env.get("STARTING_EQUITY_USD") or (10.0 if slot_key != "live" else 10.0))
+    eq_usd = float(rep["equity_usd"])
+    acct_roi = ((eq_usd - seed_usd) / seed_usd * 100.0) if seed_usd > 0 else 0.0
+    variant = env.get("STRATEGY_VARIANT") or {"live": "LIVE", "paper": "Paper", "paper1": "Paper1", "paper2": "Paper2"}[slot_key]
+    slot_title = {"live": "Live", "paper": "Paper", "paper1": "Paper1", "paper2": "Paper2"}[slot_key]
+
+    return {
+        "slot": slot_key,
+        "slot_title": slot_title,
+        "variant": variant,
+        "env": env,
+        "rep": rep,
+        "equity_usd": eq_usd,
+        "active_usd": float(rep.get("active_usd", eq_usd)),
+        "vault_usd": float(rep.get("vault_usd", 0.0)),
+        "vault_next_ms": float(rep.get("vault_next_ms", 0.0)),
+        "seed_usd": seed_usd,
+        "acct_roi": acct_roi,
+        "paused": paused,
+        "day": _agg(day_settled),
+        "cum": _agg(settled),
+        "day_dd": float(rep["day"]["dd"]),
+        "cum_dd": float(rep["cum"]["dd"]),
+        "streak": f"{streak_n}{streak_dir}" if streak_n else "--",
+        "recent": list(reversed(rows[-8:])),
+    }
+
+
 class TelegramCommander:
     """Handles whitelisted Telegram commands with Apple-minimalist HTML responses."""
 
@@ -320,6 +491,15 @@ class TelegramCommander:
         if cmd == "/logs":
             svc = args[0].lower() if args else "recorder"
             return self.cmd_logs(svc, now_ts=now_ts)
+        if cmd in ("/trades", "/recent"):
+            target = args[0].lower() if args else "all"
+            return self.cmd_trades(target, now_ts=now_ts)
+        if cmd in ("/streak", "/health", "/expectancy"):
+            return self.cmd_streak(now_ts=now_ts)
+        if cmd in ("/config", "/models", "/fleet"):
+            return self.cmd_config(now_ts=now_ts)
+        if cmd in ("/audit", "/research"):
+            return self.cmd_audit(now_ts=now_ts)
 
         return (
             "<b>Alphora Quant</b> · <i>Unknown Command</i>\n\n"
@@ -332,17 +512,21 @@ class TelegramCommander:
             "<b>Alphora Quant</b> · <i>Command Directory</i>",
             "<code>Whitelisted Read-Only Telemetry &amp; Diagnostics</code>",
             "",
-            "<blockquote><b>Trading &amp; Strategy</b>\n"
-            "<code>/pnl</code>       · Today IST &amp; cumulative M09+R7+R46 PnL\n"
-            "<code>/losses</code>    · Today's losing trades, R46 exits &amp; slippage\n"
-            "<code>/compare</code>   · Paper live vs R1+R2+R6 &amp; 1C compounding\n"
-            "<code>/status</code>    · PM2 fleet, feeds, EC2 disk &amp; S3 health</blockquote>",
+            "<blockquote><b>Performance &amp; Trades</b>\n"
+            "<code>/pnl</code>       · Clean Live + Paper equity, W/L, PF &amp; DD\n"
+            "<code>/trades</code>    · Last fills &amp; early exits (<code>live|paper|paper1|paper2</code>)\n"
+            "<code>/streak</code>    · Streaks, AvgWin/Loss, Break-Even WR &amp; PF\n"
+            "<code>/losses</code>    · Today losing trades, exit price &amp; slippage\n"
+            "<code>/compare</code>   · Rule ablation &amp; compounding replay today</blockquote>",
             "",
-            "<blockquote><b>Recorder &amp; Cloud Archive</b>\n"
+            "<blockquote><b>Strategy &amp; Infrastructure</b>\n"
+            "<code>/config</code>    · Active model, band, rules, exit &amp; caps\n"
+            "<code>/audit</code>     · 14-day Kaggle certification vs live fleet\n"
+            "<code>/status</code>    · PM2 fleet, feeds, EC2 disk &amp; S3 health\n"
             "<code>/recorder</code>  · 24/7 capture, Strike K, Spot &amp; queues\n"
-            "<code>/s3</code>        · Multi-day S3 archive &amp; DB ledger\n"
+            "<code>/s3</code>        · Multi-day S3 cloud archive &amp; DB ledger\n"
             "<code>/sync_now</code>  · Run immediate S3 upload &amp; MD5 verify\n"
-            "<code>/logs</code>      · Tail last 15 lines (<code>live|recorder|paper|m09|s3</code>)</blockquote>",
+            "<code>/logs</code>      · Tail last 15 lines (<code>live|paper|paper1|paper2|recorder|s3</code>)</blockquote>",
         ])
 
     def cmd_status(self, now_ts: Optional[float] = None) -> str:
@@ -408,78 +592,213 @@ class TelegramCommander:
         day_str, d_start, d_end = _today_ist_bounds(now_ts)
         d_num = max(1, (datetime.date.fromisoformat(day_str) - datetime.date.fromisoformat(self.start_ist_date)).days + 1)
 
-        tbl = [
-            "Bot     Eq($)    Today W/L    Day     Cum",
-            "─────────────────────────────────────────────",
-        ]
-        notes = []
-        for short_name, full_key in [("B0 ", "B0 (paper)"), ("B9 ", "B9 (paper1)"), ("B11", "B11 (paper2)")]:
-            db_name = dict(BOT_LEDGERS)[full_key]
-            rep = query_bot_snapshot(self.data_dir / db_name, d_start, d_end)
-            if not rep:
-                continue
-            disp_name, mode_note = resolve_paper_slot_meta(self.data_dir, short_name, full_key, rep)
-            d = rep["day"]
-            c = rep["cum"]
-            e = rep["early"]
-            lt = rep["late"]
-            wl = f"{d['w']}/{d['l']} ({d['wr']:.0f}%)" if d["n"] else "0/0 (--)"
-            eq_s = f"${rep['equity_usd']:.2f}"
-            dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
-            cp_s = f"{'+' if c['pnl'] >= 0 else '-'}${abs(c['pnl']):.2f}"
-            tbl.append(f"{disp_name:<6}  {eq_s:<7}  {wl:<11}  {dp_s:<7} {cp_s:<8}")
-            extra_line = f"\n<code>  {html.escape(mode_note)}</code>" if mode_note else ""
-            notes.append(
-                f"<b>{html.escape(disp_name)}</b>  ·  ROI <code>{d['roi']:+.2f}%</code>  ·  DD <code>${d['dd']:.2f}</code>\n"
-                f"<code>  t≤245s {e['w']}W/{e['l']}L ({'+' if e['pnl'] >= 0 else '-'}${abs(e['pnl']):.2f})  |  t&gt;245s {lt['w']}W/{lt['l']}L ({'+' if lt['pnl'] >= 0 else '-'}${abs(lt['pnl']):.2f})</code>"
-                f"{extra_line}"
-            )
+        bots: List[Dict[str, Any]] = []
+        for slot_key, env_name, db_name in _BOT_SLOTS:
+            st = _compute_rich_bot_stats(self.data_dir, slot_key, env_name, db_name, d_start, d_end)
+            if st:
+                bots.append(st)
 
-        live_block = None
-        live_db = self.data_dir / "live_ledger.db"
-        if live_db.exists():
-            live_rep = query_bot_snapshot(live_db, d_start, d_end)
-            if live_rep:
-                from scripts.live_daily_digest import resolve_live_digest_meta
-                lmeta = resolve_live_digest_meta(
-                    env_path=self.data_dir.parent / ".env",
-                    control_state_path=self.data_dir / "live_control_state.json",
-                    rep=live_rep,
-                )
-                ld = live_rep["day"]
-                lc = live_rep["cum"]
-                le = live_rep["early"]
-                llt = live_rep["late"]
-                lseed = max(0.01, float(lmeta["seed_usd"]))
-                lroi = ((live_rep["equity_usd"] - lseed) / lseed) * 100.0
-                lwl = f"{ld['w']}/{ld['l']} ({ld['wr']:.0f}%)" if ld["n"] else "0/0 (--)"
-                leq_s = f"${live_rep['equity_usd']:.2f}"
-                ldp_s = f"{'+' if ld['pnl'] >= 0 else '-'}${abs(ld['pnl']):.2f}"
-                lcp_s = f"{'+' if lc['pnl'] >= 0 else '-'}${abs(lc['pnl']):.2f}"
-                ltbl = [
-                    "Bot        Eq($)    Today W/L    Day     Cum",
-                    "────────────────────────────────────────────────",
-                    f"{lmeta['tag']:<9}  {leq_s:<7}  {lwl:<11}  {ldp_s:<7} {lcp_s:<8}",
-                ]
-                op_s = "PAUSED" if lmeta["paused"] else "WORKING"
-                live_block = (
-                    f"<blockquote><b>Live Execution ({html.escape(lmeta['tag'])} · {op_s})</b>\n"
-                    f"<pre>{html.escape(chr(10).join(ltbl))}</pre></blockquote>\n"
-                    f"<b>{html.escape(lmeta['tag'])}</b>  ·  ${lseed:.0f} Seed ROI <code>{lroi:+.2f}%</code>  ·  DD <code>${lc['dd']:.2f}</code>\n"
-                    f"<code>  t≤245s {le['w']}W/{le['l']}L ({'+' if le['pnl'] >= 0 else '-'}${abs(le['pnl']):.2f})  |  t&gt;245s {llt['w']}W/{llt['l']}L ({'+' if llt['pnl'] >= 0 else '-'}${abs(llt['pnl']):.2f})</code>\n"
-                    f"<code>  Active ${lmeta['active_usd']:.2f} · Vault ${lmeta['vault_usd']:.2f} · Next Sweep ${lmeta['next_sweep_usd']:.2f} · C10 DailyCap {int(round(lmeta['c10_pct'] * 100))}%</code>"
-                )
+        live_bot = next((b for b in bots if b["slot"] == "live"), None)
+        paper_bots = [b for b in bots if b["slot"] != "live"]
 
         lines = [
             f"<b>Alphora Quant</b> · <i>Day {d_num} Performance</i>",
             f"<code>{day_str} · 00:00 IST → Now · {_now_ist_str(now_ts)}</code>",
             "",
         ]
-        if live_block:
-            lines.extend([live_block, ""])
-        lines.append("<blockquote><b>Paper Fleet Live Equity</b>\n<pre>" + html.escape("\n".join(tbl)) + "</pre></blockquote>")
-        lines.extend(notes if notes else ["<i>No settled trade databases found yet.</i>"])
+
+        if live_bot:
+            ld = live_bot["day"]
+            lc = live_bot["cum"]
+            env = live_bot["env"]
+            op_dot = "⏸" if live_bot["paused"] else "🟢"
+            op_s = "PAUSED" if live_bot["paused"] else "WORKING"
+            wl_s = f"{ld['w']}/{ld['l']} ({ld['wr']:.0f}%)" if ld["n"] else "0/0 (--)"
+            dp_s = f"{'+' if ld['pnl'] >= 0 else '-'}${abs(ld['pnl']):.2f}"
+            cap_usd = float(env.get("MICRO_STAKE_CAP_USD") or 15.0)
+            sz_s = _short_sizing_tag(env.get("SIZING_MODE", "regime_kelly"), env.get("RISK_OVERLAY", "c08_equity_ema"))
+            ex_s = _short_exit_tag(env)
+            pf_s = f"{lc['pf']:.2f}" if lc["pf"] < 99 else "∞"
+            ltbl = [
+                "Model            Eq($)    Today W/L    Day      Seed ROI",
+                "─────────────────────────────────────────────────────────",
+                f"{live_bot['variant']:<15}  ${live_bot['equity_usd']:<6.2f}  {wl_s:<11}  {dp_s:<7}  {live_bot['acct_roi']:+6.1f}%",
+            ]
+            vault_line = (
+                f"Vault <code>${live_bot['vault_usd']:.2f}</code> · Next Sweep <code>${live_bot['vault_next_ms']:.2f}</code> · "
+                if env.get("SIZING_MODE", "").lower() == "vault_10"
+                else ""
+            )
+            lines.extend([
+                f"<blockquote>{op_dot} <b>Live · {html.escape(live_bot['variant'])} ({op_s})</b>\n"
+                f"<pre>{html.escape(chr(10).join(ltbl))}</pre>\n"
+                f"<code>Sizing  {sz_s} · Cap ${cap_usd:.0f} · Exit {ex_s}</code>\n"
+                f"<code>Stats   {lc['w']}W/{lc['l']}L ({lc['wr']:.1f}%) · PF {pf_s} · DD ${live_bot['cum_dd']:.2f} · Fees ${lc['fees']:.2f}</code>\n"
+                f"{vault_line}<code>Streak  {live_bot['streak']} · EarlyExits {lc['early_n']} ({'+' if lc['early_pnl']>=0 else '-'}${abs(lc['early_pnl']):.2f})</code></blockquote>",
+                "",
+            ])
+
+        if paper_bots:
+            ptbl = [
+                "Slot    Model             Eq($)    Today W/L   Day     Seed ROI",
+                "───────────────────────────────────────────────────────────────",
+            ]
+            p_details: List[str] = []
+            for b in paper_bots:
+                d = b["day"]
+                c = b["cum"]
+                wl_s = f"{d['w']}/{d['l']} ({d['wr']:.0f}%)" if d["n"] else "0/0 (--)"
+                dp_s = f"{'+' if d['pnl'] >= 0 else '-'}${abs(d['pnl']):.2f}"
+                ptbl.append(
+                    f"{b['slot_title']:<6}  {b['variant']:<16}  ${b['equity_usd']:<6.2f}  {wl_s:<10}  {dp_s:<7}  {b['acct_roi']:+6.1f}%"
+                )
+                pf_s = f"{c['pf']:.2f}" if c["pf"] < 99 else "∞"
+                sz_s = _short_sizing_tag(b["env"].get("SIZING_MODE", "regime_kelly"), b["env"].get("RISK_OVERLAY", "none"))
+                ex_s = _short_exit_tag(b["env"])
+                p_details.append(
+                    f"<b>{b['slot_title']}</b> (<code>{html.escape(b['variant'])}</code>) · <code>{sz_s}</code> · <code>{ex_s}</code>\n"
+                    f"<code>  PF {pf_s} · DD ${b['cum_dd']:.2f} · AvgW +${c['avg_w']:.2f} / AvgL -${c['avg_l']:.2f} · Exits {c['early_n']} · {b['streak']}</code>"
+                )
+
+            lines.append("<blockquote><b>Paper Lab ($10 Seed)</b>\n<pre>" + html.escape("\n".join(ptbl)) + "</pre></blockquote>")
+            lines.extend(p_details)
+        elif not live_bot:
+            lines.append("<i>No settled trade databases found yet.</i>")
+
         return "\n".join(lines)
+
+    def cmd_trades(self, target: str = "all", now_ts: Optional[float] = None) -> str:
+        day_str, d_start, d_end = _today_ist_bounds(now_ts)
+        alias_map = {"live": "live", "m08": "live", "paper": "paper", "m05": "paper", "b0": "paper", "paper1": "paper1", "m10": "paper1", "b9": "paper1", "paper2": "paper2", "b11": "paper2"}
+        sel = alias_map.get(target.strip().lower(), "all")
+        slots = [s for s in _BOT_SLOTS if sel == "all" or s[0] == sel]
+        limit_per = 8 if sel != "all" else 3
+
+        lines = [
+            f"<b>Alphora Quant</b> · <i>Recent Trades ({sel.upper()})</i>",
+            f"<code>{_now_ist_str(now_ts)}</code>",
+            "",
+        ]
+        found_any = False
+        for slot_key, env_name, db_name in slots:
+            st = _compute_rich_bot_stats(self.data_dir, slot_key, env_name, db_name, d_start, d_end)
+            if not st or not st["recent"]:
+                continue
+            found_any = True
+            rows_txt = []
+            for r in st["recent"][:limit_per]:
+                ts = float(r.get("exec_ts") or 0.0)
+                t_ist = datetime.datetime.fromtimestamp(ts, tz=IST).strftime("%H:%M") if ts else "--:--"
+                side = str(r.get("side") or "?")[:4]
+                px = float(r.get("avg_price") or 0.0)
+                stk = float(r.get("stake_usd") or 0.0)
+                if r.get("status") != "SETTLED":
+                    res_s = "OPEN"
+                else:
+                    pnl = float(r.get("pnl_usd") or 0.0)
+                    tag = "EXT" if r.get("winner") == "EXIT_EARLY" else "HLD"
+                    res_s = f"{'+' if pnl>=0 else '-'}${abs(pnl):.2f} {tag}"
+                rows_txt.append(f"{t_ist}  {side:<4} ${stk:>4.2f} @{px:.2f}  {res_s}")
+            lines.append(
+                f"<blockquote><b>{st['slot_title']} · {html.escape(st['variant'])}</b>\n"
+                f"<pre>{html.escape(chr(10).join(rows_txt))}</pre></blockquote>"
+            )
+        if not found_any:
+            lines.append("<blockquote><i>No recorded trades since latest reset.</i></blockquote>")
+        return "\n".join(lines)
+
+    def cmd_streak(self, now_ts: Optional[float] = None) -> str:
+        _, d_start, d_end = _today_ist_bounds(now_ts)
+        tbl = [
+            "Slot    Strk  WR%    BE%    AvgW   AvgL    PF   Win/Loss",
+            "─────────────────────────────────────────────────────────",
+        ]
+        for slot_key, env_name, db_name in _BOT_SLOTS:
+            st = _compute_rich_bot_stats(self.data_dir, slot_key, env_name, db_name, d_start, d_end)
+            if not st:
+                continue
+            c = st["cum"]
+            pf_s = f"{c['pf']:.2f}" if c["pf"] < 99 else "∞"
+            ratio = (c["avg_l"] / c["avg_w"]) if c["avg_w"] > 1e-9 and c["avg_l"] > 0 else 0.0
+            ratio_s = f"{ratio:.1f}:1" if ratio > 0 else "--"
+            tbl.append(
+                f"{st['slot_title']:<6}  {st['streak']:<4}  {c['wr']:4.1f}%  {c['be_wr']:4.1f}%  "
+                f"+${c['avg_w']:<4.2f} -${c['avg_l']:<5.2f}  {pf_s:<4} {ratio_s}"
+            )
+        return "\n".join([
+            "<b>Alphora Quant</b> · <i>Expectancy &amp; Streak Health</i>",
+            f"<code>{_now_ist_str(now_ts)}</code>",
+            "",
+            "<pre>" + html.escape("\n".join(tbl)) + "</pre>",
+            "",
+            "<code>BE% = Break-even Win Rate needed at realized AvgWin/AvgLoss</code>",
+        ])
+
+    def cmd_config(self, now_ts: Optional[float] = None) -> str:
+        _, d_start, d_end = _today_ist_bounds(now_ts)
+        blocks = [
+            "<b>Alphora Quant</b> · <i>Active Fleet Configs</i>",
+            f"<code>{_now_ist_str(now_ts)}</code>",
+            "",
+        ]
+        for slot_key, env_name, db_name in _BOT_SLOTS:
+            env = _read_safe_env_dict(self.data_dir.parent / env_name)
+            if not env:
+                continue
+            title = {"live": "Live", "paper": "Paper", "paper1": "Paper1", "paper2": "Paper2"}[slot_key]
+            var = env.get("STRATEGY_VARIANT", title)
+            w0 = int(float(env.get("ENTRY_START_SEC", 220)))
+            w1 = int(float(env.get("ENTRY_END_SEC", 285)))
+            b0 = float(env.get("PRICE_MIN", 0.87))
+            b1 = float(env.get("PRICE_MAX", 0.95))
+            edge = float(env.get("MIN_EDGE", 0.025)) * 100.0
+            zmin = float(env.get("Z_MIN", 1.3))
+            cap = float(env.get("MICRO_STAKE_CAP_USD") or env.get("VAULT_MAX_STAKE_USD") or 25.0)
+            rules = []
+            if env.get("REQUIRE_TWAP_LEAD", "").lower() in ("true", "1"):
+                rules.append("R07")
+            if env.get("REQUIRE_OFI_ALIGN", "").lower() in ("true", "1"):
+                rules.append("R31")
+            if env.get("ENABLE_R48_CONF_TIER", "").lower() in ("true", "1"):
+                rules.append("R48")
+            if env.get("ENABLE_R50_WR_THROTTLE", "").lower() in ("true", "1"):
+                rules.append("R50")
+            rules.append(_short_exit_tag(env))
+            sz_s = _short_sizing_tag(env.get("SIZING_MODE", "fixed"), env.get("RISK_OVERLAY", "none"))
+            blocks.append(
+                f"<blockquote><b>{title} · {html.escape(var)}</b>\n"
+                f"<code>Win {w0}-{w1}s · Band {b0:.2f}-{b1:.2f} · Edge≥{edge:.1f}% · Z≥{zmin:.1f}</code>\n"
+                f"<code>Rules  {', '.join(rules)}</code>\n"
+                f"<code>Size   {sz_s} · Cap ${cap:.2f}</code></blockquote>"
+            )
+        return "\n".join(blocks)
+
+    def cmd_audit(self, now_ts: Optional[float] = None) -> str:
+        _, d_start, d_end = _today_ist_bounds(now_ts)
+        bench = [
+            ("paper1", "M10+R5x", "83.92", "3.16 PF", "$34.67", "11G:4R"),
+            ("paper",  "M05+R31", "81.51", "2.45 PF", "$175.1", "16G:1R"),
+            ("live",   "M08_R46", "75.18", "2.15 PF", "$75.68", "16G:1R"),
+            ("paper2", "M10@55",  "~83.0", "2.78 PF", "$36.15", "12G:4R"),
+        ]
+        tbl = [
+            "Slot    Model     14dSc  OOS      MC($10)  Days    Live Eq",
+            "──────────────────────────────────────────────────────────",
+        ]
+        for slot, mdl, sc, pf, mc, gr in bench:
+            env_n = ".env" if slot == "live" else f".env.{slot}"
+            db_n = f"{slot}_ledger.db"
+            st = _compute_rich_bot_stats(self.data_dir, slot, env_n, db_n, d_start, d_end)
+            eq_s = f"${st['equity_usd']:.2f}" if st else "--"
+            tbl.append(f"{slot:<6}  {mdl:<8}  {sc:<5}  {pf:<7}  {mc:<7}  {gr:<6}  {eq_s}")
+        return "\n".join([
+            "<b>Alphora Quant</b> · <i>14-Day Certification (4,009w)</i>",
+            f"<code>FINAL_PROMOTION_CERTIFIED · {_now_ist_str(now_ts)}</code>",
+            "",
+            "<pre>" + html.escape("\n".join(tbl)) + "</pre>",
+            "",
+            "<code>Gate: Observe 5-7d on Paper Lab before promoting M05+R31 live</code>",
+        ])
 
     def cmd_losses(self, now_ts: Optional[float] = None) -> str:
         day_str, d_start, d_end = _today_ist_bounds(now_ts)
