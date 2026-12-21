@@ -1713,6 +1713,16 @@ function renderCapital(cap) {
       optBEl.textContent = `$${nextMs.toFixed(2)}`;
       optBEl.className = 'metric-large text-gold';
       if (optBSubEl) optBSubEl.textContent = `$${away.toFixed(2)} active away (8.75% profit lock)`;
+    } else if (isRegimeKelly) {
+      if (optBLblEl) optBLblEl.textContent = 'C11 Compounding Mode';
+      optBEl.textContent = (cap.risk_overlay === 'c10_daily_cap') ? 'KELLY + C10' : ((cap.risk_overlay === 'c08_equity_ema') ? 'KELLY + C08' : 'REGIME KELLY');
+      optBEl.className = 'metric-large text-green';
+      if (optBSubEl) optBSubEl.textContent = '$1.00 min • $25.00 cap • Unvaulted';
+    } else if (isInverseRisk) {
+      if (optBLblEl) optBLblEl.textContent = 'C7 Compounding Mode';
+      optBEl.textContent = (cap.risk_overlay === 'c10_daily_cap') ? 'INV-RISK + C10' : 'INVERSE RISK';
+      optBEl.className = 'metric-large text-green';
+      if (optBSubEl) optBSubEl.textContent = '$1.00 min • $25.00 cap • Unvaulted';
     } else if (isSmooth10) {
       if (optBLblEl) optBLblEl.textContent = 'C2 Compounding Mode';
       optBEl.textContent = '10% ACTIVE';
@@ -1910,6 +1920,16 @@ function renderCapital(cap) {
       const st = Number(rawB);
       const c10Tag = (cap.risk_overlay === 'c10_daily_cap') ? ' • C10 DailyCap 12%' : ' • C4 Vault';
       budgetsEl.textContent = `$${st.toFixed(2)} Dynamic • $1 Min • $25 Cap${c10Tag}`;
+    } else if (isRegimeKelly) {
+      const rawB = cap.current_initial_budget !== undefined ? cap.current_initial_budget : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : 1.0);
+      const st = Number(rawB);
+      const ovTag = (cap.risk_overlay === 'c10_daily_cap') ? ' • C10 DailyCap 12%' : ((cap.risk_overlay === 'c08_equity_ema') ? ' • C08 Equity EMA' : '');
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C11 Kelly • $1 Min • $25 Cap${ovTag})`;
+    } else if (isInverseRisk) {
+      const rawB = cap.current_initial_budget !== undefined ? cap.current_initial_budget : ((dashState && dashState.stake_usd !== undefined) ? dashState.stake_usd : 1.0);
+      const st = Number(rawB);
+      const ovTag = (cap.risk_overlay === 'c10_daily_cap') ? ' • C10 DailyCap 12%' : ((cap.risk_overlay === 'c08_equity_ema') ? ' • C08 Equity EMA' : '');
+      budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C7 InvRisk • $1 Min • $25 Cap${ovTag})`;
     } else if (isSmooth10) {
       const st = Number(cap.current_initial_budget !== undefined ? cap.current_initial_budget : 1.0);
       budgetsEl.textContent = `$${st.toFixed(2)} Dynamic (C2 10% Active • $1 Min • $25 Cap • Unvaulted)`;

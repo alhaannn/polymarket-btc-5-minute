@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
@@ -177,3 +178,68 @@ def test_dashboard_edge_telemetry_and_non_destructive_stats_reset(tmp_path):
     assert js_resp.status_code == 200
     assert "0.07" not in js_resp.text
     assert "crypto_fee_coeff" in js_resp.text
+    assert "C11 Kelly" in js_resp.text
+    assert "C7 InvRisk" in js_resp.text
+
+
+def test_dashboard_capital_regime_kelly_and_inverse_risk_open_exposure(tmp_path: Path):
+    """/api/capital computes dynamic stake and open_exposure for C11/C07 instead of falling back to flat stake."""
+    from fastapi.testclient import TestClient
+    from polybot.capital import CapitalManager
+    from polybot.dashboard.server import create_dashboard_app
+    from polybot.dashboard.state import DashboardState
+    from polybot.execution.ledger import TradeLedger
+
+    db_path = tmp_path / "cap_api.db"
+    cap_mgr = CapitalManager(
+        db_path=db_path,
+        starting_equity_usd=10.0,
+        sizing_mode="regime_kelly",
+        risk_overlay="c08_equity_ema",
+        vault_max_stake_usd=25.0,
+    )
+    ledger = TradeLedger(db_path)
+
+    class _StubEngine:
+        def get_open_exposure(self):
+            return 2.50
+
+    class _StubReconciler:
+        def __init__(self):
+            self.engine = _StubEngine()
+
+    state = DashboardState()
+    state.strategy_name = "edge"
+    state.sizing_mode = "regime_kelly"
+    state.stake_usd = 1.0
+    state.edge_telemetry = {
+        "vol_regime": "low",
+        "er_120s": 0.90,
+        "vol_spike_ratio": 1.0,
+        "sides": {"Up": {"p_cal": 0.95}, "Down": {"p_cal": 0.05}},
+    }
+
+    app = create_dashboard_app(
+        state=state,
+        ledger=ledger,
+        capital_mgr=cap_mgr,
+        reconciler=_StubReconciler(),
+    )
+    client = TestClient(app)
+
+    cap = client.get("/api/capital").json()
+    assert cap["sizing_mode"] == "regime_kelly"
+    assert cap["risk_overlay"] == "c08_equity_ema"
+    assert cap["open_exposure"] == pytest.approx(2.50, abs=1e-6)
+    assert cap["active_funds_reserved"] == pytest.approx(2.50, abs=1e-6)
+    assert cap["spendable_active_funds"] == pytest.approx(7.50, abs=1e-6)
+    assert cap["current_initial_budget"] >= 1.0
+
+    # Verify inverse_risk also works cleanly
+    cap_mgr.sizing_mode = "inverse_risk"
+    cap_mgr.risk_overlay = "c10_daily_cap"
+    cap2 = client.get("/api/capital").json()
+    assert cap2["sizing_mode"] == "inverse_risk"
+    assert cap2["c10_status"]["active"] is True
+    assert cap2["current_initial_budget"] >= 1.0
+

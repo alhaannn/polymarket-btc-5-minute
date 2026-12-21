@@ -244,19 +244,46 @@ def create_dashboard_app(
         if capital_mgr:
             cap_dict.update(capital_mgr.state.to_dict())
             mgr_mode = getattr(capital_mgr, "sizing_mode", getattr(state, "sizing_mode", "canonical"))
-            if mgr_mode in ("vault_10", "smooth_10", "vol_adapt"):
-                vr = ((getattr(state, "edge_telemetry", None) or {}).get("vol_regime") or "low")
-                init_b = round(capital_mgr.get_dynamic_edge_stake_usd(vol_regime=vr), 2)
+            if mgr_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
+                telem = getattr(state, "edge_telemetry", None) or {}
+                vr = telem.get("vol_regime") or "low"
+                er_val = float(telem.get("er_120s") if telem.get("er_120s") is not None else 1.0)
+                vol_ratio = float(telem.get("vol_spike_ratio") or 1.0)
+                sides = telem.get("sides") or {}
+                m_prob = 0.94
+                best_p = max(
+                    float((sides.get("Up") or {}).get("p_cal") or 0.0),
+                    float((sides.get("Down") or {}).get("p_cal") or 0.0),
+                )
+                if best_p > 0.5:
+                    m_prob = best_p
+                init_b = round(
+                    capital_mgr.get_dynamic_edge_stake_usd(
+                        vol_regime=vr,
+                        er_120s=er_val,
+                        vol_ratio=vol_ratio,
+                        model_prob=m_prob,
+                    ),
+                    2,
+                )
                 rev_b = 0.0
             else:
                 init_b, rev_b = capital_mgr.get_trade_budgets()
                 if getattr(state, "strategy_name", "") == "edge":
                     init_b = float(getattr(state, "stake_usd", init_b) or init_b)
                     rev_b = 0.0
+            open_exp = float(cap_dict.get("open_exposure") or 0.0)
+            if reconciler and getattr(reconciler, "engine", None) and hasattr(reconciler.engine, "get_open_exposure"):
+                open_exp = float(reconciler.engine.get_open_exposure())
             cap_dict["current_initial_budget"] = init_b
             cap_dict["current_reversal_budget"] = rev_b
             cap_dict["sizing_mode"] = mgr_mode
             cap_dict["risk_overlay"] = getattr(capital_mgr, "risk_overlay", "none")
+            cap_dict["open_exposure"] = round(open_exp, 2)
+            cap_dict["active_funds_reserved"] = round(open_exp, 2)
+            cap_dict["spendable_active_funds"] = max(0.0, round(capital_mgr.state.active_capital - open_exp, 2))
+            cap_dict["protected_funds"] = capital_mgr.state.protected_capital
+            cap_dict["unsettled_funds"] = round(open_exp, 2)
             if hasattr(capital_mgr, "get_c10_status"):
                 cap_dict["c10_status"] = capital_mgr.get_c10_status()
         cap_dict["execution_mode"] = getattr(state, "execution_mode", "paper")
@@ -289,7 +316,18 @@ def create_dashboard_app(
         if reconciler:
             report = reconciler.reconcile()
             if capital_mgr:
-                state.update_capital(capital_mgr.state.to_dict())
+                recon_cap = capital_mgr.state.to_dict()
+                recon_cap.update({
+                    "sizing_mode": getattr(capital_mgr, "sizing_mode", getattr(state, "sizing_mode", "canonical")),
+                    "risk_overlay": getattr(capital_mgr, "risk_overlay", "none"),
+                    "c10_status": capital_mgr.get_c10_status() if hasattr(capital_mgr, "get_c10_status") else {},
+                    "open_exposure": report.locked_collateral_usd,
+                    "active_funds_reserved": report.locked_collateral_usd,
+                    "spendable_active_funds": report.spendable_active_usd,
+                    "protected_funds": capital_mgr.state.protected_capital,
+                    "unsettled_funds": report.locked_collateral_usd,
+                })
+                state.update_capital(recon_cap)
             return secure_response(JSONResponse({"status": "ok", "report": report.to_dict()}))
         return secure_response(JSONResponse({"status": "ok", "message": "No standalone reconciler attached"}))
 

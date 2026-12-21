@@ -839,6 +839,118 @@ def test_live_entry_retry_on_fak_miss_and_pre_submit_skip(tmp_path: Path):
     assert strat.on_tick(current_price=80200.0, timestamp_sec=1250.0, books=books, health=health) is None
 
 
+def test_recover_open_trades_on_startup_settles_past_and_hydrates_active(tmp_path: Path):
+    """Startup recovery settles expired OPEN DB trades and restores active-window OPEN trades."""
+    import asyncio
+    from polybot.capital import CapitalManager
+    from polybot.config import StrategyConfig
+    from polybot.execution.paper import PaperExecutionEngine
+    from polybot.main import _recover_open_trades_on_startup
+    from polybot.risk import RiskManager
+
+    class _StubGamma:
+        def get_winner(self, slug: str):
+            return "Up" if slug.endswith("1000") else None
+
+    # 1. Paper mode: closed OPEN trade settles both ledger and CapitalManager; active stays open
+    paper_db = tmp_path / "paper_rec.db"
+    ledger = TradeLedger(paper_db)
+    cap_mgr = CapitalManager(db_path=paper_db, starting_equity_usd=10.0, sizing_mode="regime_kelly")
+    engine = PaperExecutionEngine(StrategyConfig(), ledger=ledger)
+    risk = RiskManager(PolybotConfig().risk)
+
+    ledger.record_trade(
+        order_id="ord-past",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        signal_type="INITIAL",
+        stake_usd=1.00,
+        shares=1.10,
+        avg_price=0.909,
+        fee_usd=0.01,
+        exec_ts=1250.0,
+        window_start=1000,
+        window_end=1300,
+        status="OPEN",
+    )
+    ledger.record_trade(
+        order_id="ord-active",
+        slug="btc-updown-5m-2000",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        signal_type="INITIAL",
+        stake_usd=1.00,
+        shares=1.12,
+        avg_price=0.893,
+        fee_usd=0.01,
+        exec_ts=2250.0,
+        window_start=2000,
+        window_end=2300,
+        status="OPEN",
+    )
+
+    hydrated, latest_closed = asyncio.run(
+        _recover_open_trades_on_startup(
+            ledger=ledger,
+            engine=engine,
+            capital_mgr=cap_mgr,
+            risk=risk,
+            client=_StubGamma(),
+            is_live=False,
+            demo=False,
+            now_ts=2260.0,
+        )
+    )
+    assert len(hydrated) == 1
+    assert hydrated[0]["slug"] == "btc-updown-5m-2000"
+    assert "btc-updown-5m-2000" in engine.open_positions
+    assert engine.get_open_exposure() == pytest.approx(1.00, abs=1e-6)
+    assert len(ledger.get_open_trades()) == 1
+    assert cap_mgr.state.total_equity == pytest.approx(10.09, abs=1e-6)
+    assert latest_closed == pytest.approx(1300.0, abs=1e-6)
+
+    # 2. Live mode: past OPEN trade settles in ledger WITHOUT double-adding to CapitalManager
+    live_db = tmp_path / "live_rec.db"
+    live_ledger = TradeLedger(live_db)
+    live_cap = CapitalManager(db_path=live_db, starting_equity_usd=10.72, sizing_mode="regime_kelly")
+    live_ledger.record_trade(
+        order_id="live-past",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        signal_type="INITIAL",
+        stake_usd=1.00,
+        shares=1.10,
+        avg_price=0.909,
+        fee_usd=0.01,
+        exec_ts=1250.0,
+        window_start=1000,
+        window_end=1300,
+        status="OPEN",
+    )
+    live_hydrated, live_closed_ts = asyncio.run(
+        _recover_open_trades_on_startup(
+            ledger=live_ledger,
+            engine=PaperExecutionEngine(StrategyConfig(), ledger=live_ledger),
+            capital_mgr=live_cap,
+            risk=RiskManager(PolybotConfig().risk),
+            client=_StubGamma(),
+            is_live=True,
+            demo=False,
+            now_ts=1320.0,
+        )
+    )
+    assert live_hydrated == []
+    assert len(live_ledger.get_open_trades()) == 0
+    assert live_cap.state.total_equity == pytest.approx(10.72, abs=1e-6)
+    assert live_closed_ts == pytest.approx(1300.0, abs=1e-6)
+
+
+
 
 
 

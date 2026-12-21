@@ -250,6 +250,107 @@ def _build_capital_dash_payload(
     return dash_cap
 
 
+async def _recover_open_trades_on_startup(
+    ledger: Any,
+    engine: Any,
+    capital_mgr: Any,
+    risk: Any,
+    client: Any,
+    is_live: bool,
+    demo: bool,
+    now_ts: Optional[float] = None,
+) -> tuple[List[Dict[str, Any]], float]:
+    """Recover or settle persisted status='OPEN' trades across restarts."""
+    from polybot.execution.base import Position
+    from polybot.tz import ist_today_str
+
+    now = now_ts if now_ts is not None else time.time()
+    hydrated: List[Dict[str, Any]] = []
+    latest_closed_ts = 0.0
+    try:
+        open_rows = ledger.get_open_trades()
+    except Exception as exc:
+        log.warning("Open trade startup recovery read failed: %s", exc)
+        return hydrated, latest_closed_ts
+
+    for r in open_rows:
+        slug = str(r.get("slug") or "")
+        order_id = str(r.get("order_id") or "")
+        side = str(r.get("side") or "")
+        sig_type = str(r.get("signal_type") or "INITIAL")
+        stake_usd = float(r.get("stake_usd") or 0.0)
+        shares = float(r.get("shares") or 0.0)
+        avg_price = float(r.get("avg_price") or 0.0)
+        fee_usd = float(r.get("fee_usd") or 0.0)
+        w_start = int(r.get("window_start") or 0)
+        if w_start <= 0 and "-" in slug:
+            try:
+                w_start = int(slug.rsplit("-", 1)[-1])
+            except Exception:
+                w_start = 0
+        w_end = int(r.get("window_end") or (w_start + 300 if w_start > 0 else 0))
+        asset = slug.split("-")[0].lower() if "-" in slug else "btc"
+
+        if w_end > 0 and now >= w_end:
+            winner = "Down" if demo else None
+            if not demo and client is not None:
+                try:
+                    winner = await asyncio.wait_for(asyncio.to_thread(client.get_winner, slug), timeout=2.5)
+                except Exception:
+                    winner = None
+            if winner:
+                is_win = winner == side
+                payout = round(shares if is_win else 0.0, 4)
+                pnl = round(payout - stake_usd - fee_usd, 4)
+                try:
+                    ledger.settle_order(order_id, winner, payout, pnl, now)
+                    risk.record_trade_settled(pnl, stake_usd, w_start // 300 if w_start else 0, current_ts=now)
+                    if not is_live and capital_mgr is not None:
+                        capital_mgr.process_settlement(
+                            settlement_id=f"settle-{slug}-{order_id}",
+                            net_pnl_usd=pnl,
+                            fee_usd=fee_usd,
+                            trading_day=ist_today_str(now),
+                            signal_type=sig_type,
+                        )
+                    latest_closed_ts = max(latest_closed_ts, float(w_end))
+                    log.info(
+                        "[STARTUP_OPEN_SETTLED] %s (%s %s) winner=%s pnl=$%+.2f",
+                        slug, side, sig_type, winner, pnl,
+                    )
+                except Exception as exc:
+                    log.warning("Startup settle_order failed for %s: %s", slug, exc)
+                continue
+
+        pos = Position(
+            slug=slug,
+            side=side,
+            shares=shares,
+            avg_entry_price=avg_price,
+            total_cost_usd=stake_usd,
+            total_fees_usd=fee_usd,
+            opened_at_ts=float(r.get("exec_ts") or w_start or now),
+            signal_type=sig_type,
+            order_id=order_id,
+            position_id=order_id,
+        )
+        engine.open_positions[slug] = pos
+        if hasattr(engine, "open_positions_list") and all(p.order_id != order_id for p in engine.open_positions_list):
+            engine.open_positions_list.append(pos)
+        hydrated.append({
+            "slug": slug,
+            "order_id": order_id,
+            "asset": asset,
+            "cost": stake_usd,
+            "window_idx": w_start // 300 if w_start else 0,
+            "window_end": w_end,
+            "last_checked_ts": 0.0,
+        })
+        log.info("[STARTUP_OPEN_HYDRATED] %s (%s $%.2f) restored to pending settlements", slug, side, stake_usd)
+
+    return hydrated, latest_closed_ts
+
+
 def resolve_btc_strike_k(
     window_start: int,
     discovered_market: Optional[Dict[str, Any]],
@@ -429,16 +530,8 @@ async def run_paper(
         except Exception as e:
             log.error("Failed to initialize Live CLOB client: %s", e)
         engine = LiveExecutionEngine(config=config, clob_client=clob_client, ledger=ledger)
-        # Fetch real-time Polymarket CLOB / on-chain wallet balance using live credentials
-        if clob_client is not None:
-            live_wallet_bal = engine.get_wallet_balance(force_refresh=True)
-            capital_mgr.sync_live_wallet_balance(live_wallet_bal)
-            if live_wallet_bal > 0.0:
-                dash_state.starting_equity_usd = live_wallet_bal
-            log.info("Live wallet balance linked to CapitalManager on startup: $%.2f", live_wallet_bal)
-        else:
-            log.warning("Live CLOB client unavailable on startup; retaining ledger balance $%.2f", capital_mgr.state.total_equity)
     else:
+        clob_client = None
         engine = PaperExecutionEngine(config.strategy, ledger=ledger)
     client = PolymarketClient(config.feeds.gamma_rest_url, config.feeds.clob_rest_url)
     health = FeedHealthTracker(config.feeds.max_feed_staleness_sec, max_divergence_pct=config.feeds.max_divergence_pct)
@@ -449,6 +542,37 @@ async def run_paper(
     dash_state.session_baseline_ts = reset_ts
     dash_state.session_shutdown_active = risk.session_shutdown_active
     dash_state.session_shutdown_reason = risk.session_shutdown_reason
+
+    hydrated_open_trades, last_live_settlement_ts = await _recover_open_trades_on_startup(
+        ledger=ledger,
+        engine=engine,
+        capital_mgr=capital_mgr,
+        risk=risk,
+        client=client,
+        is_live=is_live,
+        demo=demo,
+    )
+    risk.sync_open_exposure(engine.get_open_exposure())
+
+    if is_live:
+        if clob_client is not None:
+            now_boot = time.time()
+            settlement_settled_on_chain = (last_live_settlement_ts <= 0.0) or ((now_boot - last_live_settlement_ts) >= 90.0)
+            if not hydrated_open_trades and settlement_settled_on_chain and not ledger.get_open_trades():
+                live_wallet_bal = engine.get_wallet_balance(force_refresh=True)
+                capital_mgr.sync_live_wallet_balance(live_wallet_bal)
+                if dash_state.starting_equity_usd <= 0.0 and live_wallet_bal > 0.0:
+                    dash_state.starting_equity_usd = live_wallet_bal
+                log.info("Live wallet balance linked to CapitalManager on startup: $%.2f", live_wallet_bal)
+            else:
+                log.info(
+                    "Startup live wallet sync deferred (open_trades=%d, since_settle=%.1fs) -> retaining CapitalManager Total=$%.2f",
+                    len(hydrated_open_trades),
+                    (now_boot - last_live_settlement_ts) if last_live_settlement_ts > 0 else 999.0,
+                    capital_mgr.state.total_equity,
+                )
+        else:
+            log.warning("Live CLOB client unavailable on startup; retaining ledger balance $%.2f", capital_mgr.state.total_equity)
     initial_recovery = InitialRecoveryTracker(
         base_stake_usd=config.strategy.initial_stake_usd,
         recovery_multiplier=getattr(config.strategy, "initial_recovery_multiplier", 1.0),
@@ -650,7 +774,7 @@ async def run_paper(
     discovered_tokens: Dict[str, Dict[str, str]] = {}
     btc_strike_rank: int = -1  # -1=none, 0=spot fallback, 1=near-TWAP, 2=exact t=0 TWAP, 3=official priceToBeat
     last_discovery_attempt_ts = 0.0
-    open_trades_to_settle: List[Dict[str, Any]] = []
+    open_trades_to_settle: List[Dict[str, Any]] = list(hydrated_open_trades)
     # is_paused already determined above from config/args/env
     last_rest_poll_ts = 0.0
     last_balance_poll_ts = 0.0
@@ -777,11 +901,12 @@ async def run_paper(
 
             now = time.time()
 
-            # Dynamic live wallet balance synchronization (non-blocking thread polling every 3s when flat)
+            # Dynamic live wallet balance synchronization (non-blocking thread polling every 3s when flat + outside Polygon CTF lag)
             if is_live and hasattr(engine, "get_wallet_balance") and getattr(engine, "clob_client", None) is not None and (now - last_balance_poll_ts >= 3.0):
                 last_balance_poll_ts = now
                 open_exp = engine.get_open_exposure()
-                if open_exp <= 0.0:
+                settlement_cooldown_ok = (last_live_settlement_ts <= 0.0) or ((now - last_live_settlement_ts) >= 90.0)
+                if open_exp <= 0.0 and not open_trades_to_settle and settlement_cooldown_ok and not ledger.get_open_trades():
                     try:
                         current_bal = await asyncio.wait_for(
                             asyncio.to_thread(engine.get_wallet_balance, True),
@@ -792,7 +917,7 @@ async def run_paper(
                     if current_bal > 0.0 and abs(current_bal - capital_mgr.state.total_equity) >= 0.009:
                         old_tot = capital_mgr.state.total_equity
                         capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
-                        if old_tot <= 0.0 and current_bal > 0.0:
+                        if dash_state.starting_equity_usd <= 0.0 and old_tot <= 0.0 and current_bal > 0.0:
                             dash_state.starting_equity_usd = current_bal
                         dash_cap = _build_capital_dash_payload(
                             capital_mgr,
@@ -1030,7 +1155,18 @@ async def run_paper(
                     "BUY" if f.action == "BUY" else "SELL",
                     f"Paper fill: {f.signal_type} {f.side} {f.shares:.2f}sh @ ${f.price:.3f} (${f.cost_usd:.2f})"
                 )
-                if f.action == "SELL":
+                if f.action == "BUY":
+                    dash_cap = _build_capital_dash_payload(
+                        capital_mgr,
+                        engine,
+                        strat,
+                        sizing_mode,
+                        ist_today_str(),
+                        fallback_stake_usd=float(config.strategy.stake_usd),
+                        current_ts=now,
+                    )
+                    dash_state.update_capital(dash_cap)
+                elif f.action == "SELL":
                     open_trades_to_settle = [it for it in open_trades_to_settle if it.get("slug") != f.slug]
                     closed_pos = next((p for p in reversed(engine.settled_positions) if p.order_id == f.linked_order_id or p.slug == f.slug), None)
                     if closed_pos:
@@ -1063,30 +1199,17 @@ async def run_paper(
                         except Exception as e:
                             log.error("Failed to process early exit settlement for %s: %s", settle_id, e)
 
-                        open_exp = engine.get_open_exposure()
-                        if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
-                            init_b = capital_mgr.get_dynamic_edge_stake_usd(
-                                vol_regime=strat.get_vol_regime(),
-                                current_ts=now,
-                                er_120s=strat.get_kaufman_er_120s(now),
-                                vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
-                                model_prob=getattr(strat, "last_model_prob", 0.94),
-                            )
-                            rev_b = 0.0
-                            dash_state.stake_usd = init_b
-                        else:
-                            init_b, rev_b = capital_mgr.get_trade_budgets(ist_today_str())
-                        dash_cap = capital_mgr.state.to_dict()
-                        dash_cap.update({
-                            "sizing_mode": sizing_mode,
-                            "current_initial_budget": init_b,
-                            "current_reversal_budget": rev_b,
-                            "open_exposure": round(open_exp, 2),
-                            "spendable_active_funds": max(0.0, round(capital_mgr.state.active_capital - open_exp, 2)),
-                            "active_funds_reserved": round(open_exp, 2),
-                            "protected_funds": capital_mgr.state.protected_capital,
-                            "unsettled_funds": round(open_exp, 2),
-                        })
+                        dash_cap = _build_capital_dash_payload(
+                            capital_mgr,
+                            engine,
+                            strat,
+                            sizing_mode,
+                            ist_today_str(),
+                            fallback_stake_usd=float(config.strategy.stake_usd),
+                            current_ts=now,
+                        )
+                        if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and float(dash_cap["current_initial_budget"]) >= 1.0:
+                            dash_state.stake_usd = float(dash_cap["current_initial_budget"])
                         dash_state.update_capital(dash_cap)
                         dash_state.add_log(
                             "SETTLED",
@@ -1339,6 +1462,7 @@ async def run_paper(
                                             trading_day=ist_today_str(),
                                             signal_type=closed_pos.signal_type,
                                         )
+                                        last_live_settlement_ts = now
                                         log.info("[LIVE_EARLY_EXIT_SETTLED] %s net_pnl=$%+.2f payout=$%.2f", settle_id, closed_pos.realized_pnl_usd, closed_pos.payout_usd)
                                     except Exception as e:
                                         log.error("Failed to process live early exit settlement %s: %s", settle_id, e)
@@ -1743,6 +1867,7 @@ async def run_paper(
                                     trading_day=ist_today_str(),
                                     signal_type=settled_pos.signal_type,
                                 )
+                                last_live_settlement_ts = now
                                 log.info("[SETTLEMENT_PROCESSED] settle_id=%s net_pnl=$%+.2f fee=$%.2f",
                                          settle_id, settled_pos.realized_pnl_usd, settled_pos.total_fees_usd)
                             except Exception as e:
@@ -1847,39 +1972,17 @@ async def run_paper(
                                 is_hydration=False,
                             )
 
-                            open_exp = engine.get_open_exposure()
-                            dash_cap = capital_mgr.state.to_dict()
-                            if isinstance(strat, EdgeStrategy):
-                                if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
-                                    next_init_b = capital_mgr.get_dynamic_edge_stake_usd(
-                                        vol_regime=strat.get_vol_regime(),
-                                        current_ts=now,
-                                        er_120s=strat.get_kaufman_er_120s(now),
-                                        vol_ratio=strat.ewma_vol.get_vol_spike_ratio(),
-                                        model_prob=getattr(strat, "last_model_prob", 0.94),
-                                    )
-                                    dash_state.stake_usd = next_init_b
-                                else:
-                                    next_init_b = float(config.strategy.stake_usd)
-                                next_rev_b = 0.0
-                            elif sizing_mode == "fixed":
-                                next_init_b = initial_recovery.current_stake(
-                                    available_capital_usd=capital_mgr.state.active_capital
-                                )
-                                next_rev_b = float(config.strategy.reversal_stake_usd)
-                            else:
-                                next_init_b = cell.get_initial_budget()
-                                next_rev_b = cell.get_reversal_budget()
-                            dash_cap.update({
-                                "sizing_mode": sizing_mode,
-                                "current_initial_budget": next_init_b,
-                                "current_reversal_budget": next_rev_b,
-                                "open_exposure": round(open_exp, 2),
-                                "spendable_active_funds": max(0.0, round(capital_mgr.state.active_capital - open_exp, 2)),
-                                "active_funds_reserved": round(open_exp, 2),
-                                "protected_funds": capital_mgr.state.protected_capital,
-                                "unsettled_funds": round(open_exp, 2),
-                            })
+                            dash_cap = _build_capital_dash_payload(
+                                capital_mgr,
+                                engine,
+                                strat,
+                                sizing_mode,
+                                ist_today_str(),
+                                fallback_stake_usd=float(config.strategy.stake_usd),
+                                current_ts=now,
+                            )
+                            if isinstance(strat, EdgeStrategy) and sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk") and float(dash_cap["current_initial_budget"]) >= 1.0:
+                                dash_state.stake_usd = float(dash_cap["current_initial_budget"])
                             dash_state.update_capital(dash_cap)
 
                             dash_state.add_log(
