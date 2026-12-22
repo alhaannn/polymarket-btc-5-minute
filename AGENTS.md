@@ -7,7 +7,7 @@
 
 ---
 
-## 1. Current Production Truth Table (`2026-12-21 IST`)
+## 1. Current Production Truth Table (`2026-12-22 IST`)
 
 | Item | Current Verified Reality |
 |---|---|
@@ -16,7 +16,7 @@
 | **EC2 Live (`polybot-live`, `/` `:8080`)** | Active (`online`), **`M05_R31_R46_C11_C08`**: Chainlink spot (`REQUIRE_TWAP_LEAD=false`), `180–245s`, `[0.85, 0.96]`, `MIN_EDGE=0.025`, `Z_MIN=1.2`, **`R31` Binance OFI** (`REQUIRE_OFI_ALIGN=true`), **`R46_Pure_0s`** (`TRAILING_PROB_STOP=true`, uncapped `0s`), **`C11_RegimeFilteredKelly` + `C08_EquityEMAOverlay`**, **`MICRO_STAKE_CAP_USD=25.00`** (`$1.00–$25.00`, exact Kaggle `C11` bounds). |
 | **EC2 Paper Fleet (`:8081–8083`)** | `paper`: **`M10_R5x_R46_C07_C10`** (`220–245s`, `0.87–0.95`, `MIN_EDGE=0.030`, `Z>=1.6`, **`R48 + R50`**, `R46_Pure_0s`, **`C07 + C10`**) · `paper1`: **`M10_R01_R04_R46_C11_C10`** (`220–245s`, `0.87–0.95`, `Z>=1.6`, `R46_Pure_0s`, **`C11 + C10`**) · `paper2`: **`M08_ER20_R46_P50_C11_C08`** (`220–285s`, `0.87–0.95`, `MIN_EDGE=0.025`, `Z>=1.3`, **`MIN_ER_120S=0.20`**, **`R46 P<=0.50 (1.5s persist)`**, **`C11 + C08`**). All 3 run `$10` reset / `$1` floor and **Live-Parity Execution**. |
 | **Polymarket Fee Policy (Nov 20, 2026)** | Dynamic 5m crypto taker fee: `shares * 0.05 * p * (1 - p)` (`POLYMARKET_5M_CRYPTO_FEE_COEFF=0.05`), maker `0%`, rebates `0%` (`< $200k` 30d vol). |
-| **Settlement Physics** | Markets settle `"Up"` iff final `[240s, 300s]` Chainlink 60s TWAP `>= priceToBeat (K)`. Legacy RTDS (`ws-live-data.polymarket.com`) is dead (`400`); live feeds use authenticated PolyBolt (`wss://ws-live-v2.polymarket.com/ws`). |
+| **Settlement Physics & Feeds** | Markets settle `"Up"` iff final `[240s, 300s]` Chainlink 60s TWAP `>= priceToBeat (K)`. Legacy RTDS (`ws-live-data.polymarket.com`) is dead (`400`); live feeds use authenticated PolyBolt (`wss://ws-live-v2.polymarket.com/ws`), passing `CHAINLINK_API_KEY` if set or automatically falling back to free `provider="pyth"` (`BTC/USD`) with rolling 60s TWAP synthesis + official Gamma `priceToBeat`. |
 | **Recorder & S3 (`polybot-recorder`, `:8084`)** | 24/7 continuous compact capture (`--max-hours 0 --min-free-gb 1.5`), `00:00 IST` cron `scripts/s3_nightly_sync.py --enable-prune --prune-hours 48`, `/recorder/` shows live bucket GB & monthly AWS estimate (`polybot/s3_billing.py`). Never interrupt `polybot-recorder` without explicit user instruction. |
 | **Live CLOB Execution Guardrails** | `live.py` uses `py_clob_client_v2`, `POLY_SIG_TYPE=3`, `position_id` token routing, `tick_size="0.01"` quantization (`maker<=2` dec USDC, `taker<=4` dec shares), `+1¢` marketable `FAK` BUY buffer clamped to `[price_min, price_max]` & `1.5%` slippage, `2.5¢` pre-submit crash guard (`<price_min` / `dropped>` latches shut; `FAK` no-match / upward spikes retry `3x`), non-blocking `asyncio.to_thread` balance sync, and 3-step `R46` `FAK` SELL ladder (`bid`, `bid-$0.02`, `bid-$0.05`). |
 
@@ -29,7 +29,7 @@
 - `polybot/config.py` — Dataclasses loaded from `.env*`: `FeedsConfig`, `RecorderConfig`, `StrategyConfig` (`require_ofi_align`, `enable_r48_conf_tier`, `enable_r50_wr_throttle`, `min_er_120s`, `r48_max_stake_usd`, `trailing_prob_stop`, `trailing_prob_persist_sec`, `trailing_prob_max_exit_prob`, `stop_loss_bid_max`, `stop_loss_bid_min`, `stop_loss_bid_persist_sec`, `stop_loss_require_adverse_spot`, `enforce_post_latency_edge`, `entry_retry_*`), `RiskConfig` (`sizing_mode`, `risk_overlay`, `c10_*`, `c08_*`), `LiveConfig` (`micro_stake_cap_usd`, `live_pre_submit_adverse_drop`, `live_entry_*`), `DashboardConfig`.
 - `polybot/strategy.py` — `LegacyStrategy`, `ReversalStrategy`, `EdgeStrategy` (`_effective_spot_and_twap`, `_effective_z_min` for `R50`, `R48` confidence tier book re-walk, `_check_early_exit` for `R46`/`BidStop`, `configure_entry_retries`, `on_live_entry_retry_eligible`, `snapshot_telemetry`).
 - `polybot/model.py`, `polybot/filters.py`, `polybot/risk.py`, `polybot/tz.py`, `polybot/session.py`, `polybot/sizing.py` — Brownian/TWAP probability (`Platt` calibration), `RollingEWMAVol`, pre-trade filters (`R07`, `R22`, `R31_OFIAlignment`, `R50_RollingWinRateThrottle` Z-override, spread/depth/slippage), `RiskManager`, IST trading day & session PnL helpers.
-- `polybot/feeds/` — `rtds.py` (PolyBolt Spot + 60s TWAP + L2 credential derivation), `binance.py` (`qty` & `is_buyer_maker` taker flow), `clob_ws.py` (`TokenOrderBook` L2 reconstruction + complement asks + REST fallback), `health.py` (`FeedHealthTracker` divergence/gap/TWAP + 5s/30s Binance OFI tracking).
+- `polybot/feeds/` — `rtds.py` (PolyBolt Spot + 60s TWAP + `CHAINLINK_API_KEY` / auto `pyth` fallback + L2 credential derivation), `binance.py` (`qty` & `is_buyer_maker` taker flow), `clob_ws.py` (`TokenOrderBook` L2 reconstruction + complement asks + REST fallback), `health.py` (`FeedHealthTracker` divergence/gap/TWAP + 5s/30s Binance OFI tracking).
 - `polybot/gamma.py` — Gamma API market discovery (`price_to_beat`) and settlement lookup (`get_resolution_details`).
 - `polybot/multi_market.py` — Paper multi-asset orchestrator and slot arbiter (`arbiter.acquire/release`).
 - `polybot/recorder.py`, `polybot/s3_billing.py` — Compact 5-minute `.tar.gz` tick/orderbook capture & full S3 bucket storage/bill estimator.
