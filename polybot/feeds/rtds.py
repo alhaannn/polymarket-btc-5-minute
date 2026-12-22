@@ -64,6 +64,8 @@ class RTDSFeed:
         on_tick: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_twap_tick: Optional[Callable[[Dict[str, Any]], None]] = None,
         clob_rest_url: str = "https://clob.polymarket.com",
+        chainlink_api_key: Optional[str] = None,
+        price_provider: Optional[str] = None,
     ):
         self.ws_url = ws_url
         self.ping_interval_sec = ping_interval_sec
@@ -72,14 +74,29 @@ class RTDSFeed:
         self.on_tick = on_tick
         self.on_twap_tick = on_twap_tick
         self.clob_rest_url = clob_rest_url
+        self.chainlink_api_key = (
+            chainlink_api_key
+            if chainlink_api_key is not None
+            else (os.getenv("CHAINLINK_API_KEY") or os.getenv("POLYBOLT_CHAINLINK_KEY") or "")
+        ).strip()
+        self.price_provider = (
+            (price_provider if price_provider is not None else os.getenv("POLYBOLT_PRICE_PROVIDER", "auto"))
+            .strip()
+            .lower()
+        )
 
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._ping_task: Optional[asyncio.Task] = None
+        self._active_ws: Any = None
+        self._fallback_triggered: bool = False
+        self._synthesizing_twap: bool = False
+        self.active_provider: str = "chainlink"
 
         self.last_tick: Optional[Dict[str, Any]] = None
         self.last_twap_tick: Optional[Dict[str, Any]] = None
         self.twap_history: Deque[Tuple[int, float]] = deque(maxlen=1200)
+        self._spot_history: Deque[Tuple[int, float]] = deque(maxlen=600)
 
     @property
     def _is_polybolt(self) -> bool:
@@ -113,6 +130,42 @@ class RTDSFeed:
         except Exception as e:
             log.debug("RTDS ping error: %s", e)
 
+    def _build_polybolt_auth_payload(self, creds: Tuple[str, str, str]) -> Dict[str, Any]:
+        api_key, secret, passphrase = creds
+        payload: Dict[str, Any] = {
+            "op": "auth",
+            "rid": "auth-1",
+            "auth": {"apiKey": api_key, "secret": secret, "passphrase": passphrase},
+        }
+        if self.chainlink_api_key:
+            payload["chainlink_api_key"] = self.chainlink_api_key
+        return payload
+
+    def _select_initial_subscriptions(self) -> Tuple[str, bool, list[Dict[str, Any]]]:
+        """Select PolyBolt subscriptions based on explicit provider override and Chainlink key presence."""
+        pref = self.price_provider or "auto"
+        if pref in ("pyth", "binance"):
+            return pref, True, [{"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": pref}}]
+        if pref == "chainlink" or self.chainlink_api_key:
+            return "chainlink", False, [
+                {"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "chainlink"}},
+                {"channel": "price.crypto.twap", "filter": {"symbol": "btcusd", "window_seconds": 60, "provider": "chainlink"}},
+            ]
+        return "pyth", True, [{"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "pyth"}}]
+
+    async def _subscribe_fallback_pyth(self, ws: Any) -> None:
+        try:
+            self.active_provider = "pyth"
+            self._synthesizing_twap = True
+            await ws.send(json.dumps({
+                "op": "subscribe",
+                "rid": "sub-pyth-fallback",
+                "subscriptions": [{"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "pyth"}}],
+            }))
+            log.info("[POLYBOLT_FALLBACK] Subscribed to provider='pyth' (btcusd) with 60s rolling TWAP synthesis")
+        except Exception as exc:
+            log.warning("PolyBolt Pyth fallback subscribe failed: %s", exc)
+
     async def _run_loop(self) -> None:
         delay = self.initial_reconnect_delay
         creds: Optional[Tuple[str, str, str]] = None
@@ -128,27 +181,28 @@ class RTDSFeed:
 
                     log.info("Connecting to PolyBolt WebSocket at %s...", self.ws_url)
                     async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
-                        api_key, secret, passphrase = creds
-                        await ws.send(json.dumps({
-                            "op": "auth",
-                            "rid": "auth-1",
-                            "auth": {"apiKey": api_key, "secret": secret, "passphrase": passphrase},
-                        }))
+                        self._active_ws = ws
+                        self._fallback_triggered = False
+                        await ws.send(json.dumps(self._build_polybolt_auth_payload(creds)))
                         ack_raw = await asyncio.wait_for(ws.recv(), timeout=10.0)
                         ack = json.loads(ack_raw)
                         if ack.get("op") == "error" or ack.get("type") == "error":
                             raise ConnectionError(f"PolyBolt auth failed: {ack}")
 
-                        log.info("Connected & authenticated to PolyBolt WebSocket")
+                        provider, synth_twap, subs = self._select_initial_subscriptions()
+                        self.active_provider = provider
+                        self._synthesizing_twap = synth_twap
+                        log.info(
+                            "Connected & authenticated to PolyBolt WebSocket (provider=%s, synth_twap=%s)",
+                            provider,
+                            synth_twap,
+                        )
                         delay = self.initial_reconnect_delay
 
                         await ws.send(json.dumps({
                             "op": "subscribe",
                             "rid": "sub-prices-1",
-                            "subscriptions": [
-                                {"channel": "price.crypto", "filter": {"symbol": "btcusd"}},
-                                {"channel": "price.crypto.twap", "filter": {"symbol": "btcusd", "window_seconds": 60}},
-                            ],
+                            "subscriptions": subs,
                         }))
 
                         async for message in ws:
@@ -193,6 +247,7 @@ class RTDSFeed:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2.0, self.max_reconnect_delay)
             finally:
+                self._active_ws = None
                 if self._ping_task and not self._ping_task.done():
                     self._ping_task.cancel()
 
@@ -222,6 +277,17 @@ class RTDSFeed:
         if best_price is None or best_dist is None:
             return None
         return best_price, best_dist / 1000.0
+
+    def _record_spot_for_twap(self, ts_ms: int, price: float) -> Optional[float]:
+        """Record spot sample and compute 60-second rolling TWAP when official TWAP stream is absent."""
+        if price <= 0 or ts_ms <= 0:
+            return None
+        self._spot_history.append((int(ts_ms), float(price)))
+        cutoff = int(ts_ms) - 60000
+        win = [px for t, px in self._spot_history if cutoff <= t <= int(ts_ms)]
+        if not win:
+            return None
+        return sum(win) / len(win)
 
     def _emit_tick(self, feed_name: str, price: float, ts_ms: int, recv_ms: int, raw: Any) -> None:
         if price <= 0:
@@ -256,8 +322,21 @@ class RTDSFeed:
                 op = data.get("op")
                 if op == "error":
                     log.warning("PolyBolt error on %s: %s", channel, data)
+                    code = str(data.get("code") or "")
+                    if code in ("chainlink_key_required", "chainlink_not_entitled") and not self._fallback_triggered:
+                        self._fallback_triggered = True
+                        if self._active_ws is not None:
+                            try:
+                                loop = asyncio.get_running_loop()
+                                loop.create_task(self._subscribe_fallback_pyth(self._active_ws))
+                            except RuntimeError:
+                                pass
                     return
                 if op in ("authed", "subscribed", "pong"):
+                    if op == "subscribed" and data.get("provider"):
+                        self.active_provider = str(data["provider"]).lower()
+                        if self.active_provider in ("pyth", "binance"):
+                            self._synthesizing_twap = True
                     return
                 if channel not in ("price.crypto", "price.crypto.twap"):
                     return
@@ -269,25 +348,40 @@ class RTDSFeed:
                 feed_name = "chainlink_twap" if channel == "price.crypto.twap" else "chainlink"
                 # Snapshot delivers {"data": [...]}; seed history buffer then emit latest sample
                 if data.get("snapshot") and isinstance(payload.get("data"), list) and payload["data"]:
-                    if feed_name == "chainlink_twap":
-                        for item in payload["data"]:
-                            if not isinstance(item, dict):
-                                continue
-                            s_price = float(item.get("full_accuracy_value") or item.get("value") or 0.0)
-                            s_ts = int(item.get("timestamp") or data.get("ts") or recv_ms)
+                    latest_twap: Optional[Tuple[int, float]] = None
+                    for item in payload["data"]:
+                        if not isinstance(item, dict):
+                            continue
+                        s_price = float(item.get("full_accuracy_value") or item.get("value") or 0.0)
+                        s_ts = int(item.get("timestamp") or data.get("ts") or recv_ms)
+                        if feed_name == "chainlink_twap":
                             self._record_twap_sample(s_ts, s_price)
+                        elif self._synthesizing_twap and s_price > 0:
+                            tw = self._record_spot_for_twap(s_ts, s_price)
+                            if tw is not None:
+                                self._record_twap_sample(s_ts, tw)
+                                latest_twap = (s_ts, tw)
                     latest = payload["data"][-1]
                     price = float(latest.get("full_accuracy_value") or latest.get("value") or 0.0)
                     ts_ms = int(latest.get("timestamp") or data.get("ts") or recv_ms)
                     self._emit_tick(feed_name, price, ts_ms, recv_ms, data)
+                    if feed_name == "chainlink" and latest_twap is not None:
+                        self._emit_tick("chainlink_twap", latest_twap[1], latest_twap[0], recv_ms, {"synthesized_from": self.active_provider})
                     return
 
                 symbol = str(payload.get("symbol", "")).lower()
                 if symbol and symbol != "btcusd":
                     return
+                source = str(payload.get("source") or "").lower()
+                if source == "chainlink" and channel == "price.crypto.twap":
+                    self._synthesizing_twap = False
                 price = float(payload.get("full_accuracy_value") or payload.get("value") or 0.0)
                 ts_ms = int(payload.get("timestamp") or data.get("ts") or recv_ms)
                 self._emit_tick(feed_name, price, ts_ms, recv_ms, data)
+                if feed_name == "chainlink" and (self._synthesizing_twap or source == "pyth"):
+                    tw = self._record_spot_for_twap(ts_ms, price)
+                    if tw is not None:
+                        self._emit_tick("chainlink_twap", tw, ts_ms, recv_ms, {"synthesized_from": source or self.active_provider})
                 return
 
             # Legacy RTDS payload

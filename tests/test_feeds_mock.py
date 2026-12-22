@@ -151,3 +151,56 @@ def test_polybolt_spot_and_twap_processing():
     assert len(twap_ticks) == 1
     assert twap_ticks[0]["feed"] == "chainlink_twap"
     assert twap_ticks[0]["price"] == 59485.0719
+
+
+def test_polybolt_provider_selection_and_pyth_twap_synthesis():
+    spot_ticks = []
+    twap_ticks = []
+
+    # Without CHAINLINK_API_KEY, default auto selects Pyth and synthesizes 60s rolling TWAP
+    feed_pyth = RTDSFeed(
+        ws_url="wss://ws-live-v2.polymarket.com/ws",
+        on_tick=lambda t: spot_ticks.append(t),
+        on_twap_tick=lambda t: twap_ticks.append(t),
+        chainlink_api_key="",
+        price_provider="auto",
+    )
+    assert feed_pyth._build_polybolt_auth_payload(("k", "s", "p")).get("chainlink_api_key") is None
+    prov, synth, subs = feed_pyth._select_initial_subscriptions()
+    assert prov == "pyth" and synth is True
+    assert subs == [{"channel": "price.crypto", "filter": {"symbol": "btcusd", "provider": "pyth"}}]
+
+    # When subscribed acknowledgement confirms pyth, snapshot + delta compute rolling 60s TWAP
+    feed_pyth._process_message(json.dumps({"op": "subscribed", "channel": "price.crypto", "rid": "sub-prices-1", "provider": "pyth"}))
+    feed_pyth._process_message(json.dumps({
+        "v": 1, "channel": "price.crypto", "seq": 1, "ts": 1797919900000, "snapshot": True,
+        "payload": {"data": [
+            {"full_accuracy_value": "44700.0", "timestamp": 1797919840000, "value": 44700.0},
+            {"full_accuracy_value": "44720.0", "timestamp": 1797919900000, "value": 44720.0},
+        ]},
+    }))
+    assert len(spot_ticks) == 1 and spot_ticks[0]["price"] == 44720.0
+    assert len(twap_ticks) == 1 and twap_ticks[0]["price"] == 44710.0
+
+    feed_pyth._process_message(json.dumps({
+        "v": 1, "channel": "price.crypto", "seq": 2, "ts": 1797919901000,
+        "payload": {"symbol": "btcusd", "source": "pyth", "timestamp": 1797919901000, "value": 44740.0},
+    }))
+    assert spot_ticks[-1]["price"] == 44740.0
+    assert twap_ticks[-1]["price"] == 44730.0
+    twap_lookup = feed_pyth.get_twap_at_timestamp(1797919900.0, max_skew_sec=1.0)
+    assert twap_lookup is not None and twap_lookup[0] == 44710.0
+
+    # With CHAINLINK_API_KEY configured, auth frame sends chainlink_api_key & subscribes to Chainlink spot+twap
+    feed_cl = RTDSFeed(
+        ws_url="wss://ws-live-v2.polymarket.com/ws",
+        chainlink_api_key="cl-user-key-123",
+        price_provider="auto",
+    )
+    auth_frame = feed_cl._build_polybolt_auth_payload(("k", "s", "p"))
+    assert auth_frame["chainlink_api_key"] == "cl-user-key-123"
+    prov_cl, synth_cl, subs_cl = feed_cl._select_initial_subscriptions()
+    assert prov_cl == "chainlink" and synth_cl is False
+    assert subs_cl[0]["filter"]["provider"] == "chainlink"
+    assert subs_cl[1]["channel"] == "price.crypto.twap"
+
