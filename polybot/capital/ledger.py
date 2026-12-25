@@ -485,6 +485,33 @@ class CapitalLedger:
             ).fetchone()
             return float(row[0]) if row and row[0] is not None else None
 
+    def get_latest_anchor_seed_usd(self) -> Optional[float]:
+        """Returns target seed USD if an auto-anchor milestone tx exists."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT idempotency_key, total_after_cents FROM capital_transactions
+                WHERE idempotency_key LIKE 'equity-reset-anchor-%'
+                ORDER BY created_at_ts DESC LIMIT 1
+                """
+            ).fetchone()
+            if not row:
+                return None
+            key = str(row[0] or "")
+            suffix = key.rsplit("-", 1)[-1]
+            if suffix.isdigit():
+                return round(int(suffix) / 100.0, 2)
+            return round(float(row[1]) / 100.0, 2) if row[1] is not None else None
+
+    def has_transaction_idempotency_key(self, idempotency_key: str) -> bool:
+        """Returns True if an audit transaction with the given idempotency key exists."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM capital_transactions WHERE idempotency_key = ? LIMIT 1",
+                (idempotency_key,),
+            ).fetchone()
+            return row is not None
+
     def get_net_pnl_cents_since(self, since_ts: float) -> int:
         """Sum realized settlement PnL cents since `since_ts` for C10 daily loss-budget tracking."""
         with self._get_connection() as conn:

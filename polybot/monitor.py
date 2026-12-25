@@ -225,6 +225,22 @@ class TelegramAlerter:
         ])
         return self.send_html(msg)
 
+    def send_live_anchor_alert(
+        self,
+        target_usd: float,
+        actual_equity_usd: float,
+        label: str = "M08·C11+C8",
+    ) -> bool:
+        msg = "\n".join([
+            f"🎯 <b>LIVE · {html.escape(label)}</b> · <i>${target_usd:.2f} Baseline Anchored</i>",
+            "",
+            "<blockquote>"
+            f"Milestone <b>${target_usd:.2f}</b> reached (Wallet <code>${actual_equity_usd:.2f}</code>)\n"
+            f"Stats     Performance Ledger, ROI%, &amp; C08 EMA now measure cleanly from <code>${target_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
     def send_trade_alert(
         self,
         slug: str,

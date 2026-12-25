@@ -250,6 +250,46 @@ def _build_capital_dash_payload(
     return dash_cap
 
 
+def _maybe_activate_equity_anchor(
+    *,
+    is_live: bool,
+    auto_anchor_target_usd: float,
+    capital_mgr: Any,
+    ledger: Any,
+    risk: Any,
+    dash_state: Any,
+    tg_alerter: Optional[Any] = None,
+    live_tg_label: str = "LIVE",
+    current_ts: Optional[float] = None,
+) -> Optional[float]:
+    """Activate one-time non-destructive stats anchor when live equity reaches `auto_anchor_target_usd`."""
+    if not is_live or float(auto_anchor_target_usd or 0.0) <= 0.0:
+        return None
+    if not hasattr(capital_mgr, "ensure_equity_milestone_anchor"):
+        return None
+    res = capital_mgr.ensure_equity_milestone_anchor(auto_anchor_target_usd, current_ts=current_ts)
+    if not res:
+        return None
+    anchor_ts, target_usd = res
+    dash_state.starting_equity_usd = target_usd
+    dash_state.session_baseline_ts = anchor_ts
+    recent_trades = ledger.get_recent_trades(limit=500)
+    risk.hydrate_session_trades(recent_trades, min_ts=anchor_ts)
+    dash_state.session_shutdown_active = risk.session_shutdown_active
+    dash_state.session_shutdown_reason = risk.session_shutdown_reason
+    dash_state.add_log(
+        "CONTROL",
+        f"Milestone ${target_usd:.2f} reached (Wallet ${capital_mgr.state.total_equity:.2f}): ROI & Performance Ledger anchored at ${target_usd:.2f}",
+    )
+    if tg_alerter and hasattr(tg_alerter, "send_live_anchor_alert"):
+        tg_alerter.send_live_anchor_alert(
+            target_usd=target_usd,
+            actual_equity_usd=capital_mgr.state.total_equity,
+            label=live_tg_label,
+        )
+    return target_usd
+
+
 async def _recover_open_trades_on_startup(
     ledger: Any,
     engine: Any,
@@ -454,6 +494,7 @@ async def run_paper(
     )
 
     starting_equity_usd = float(os.getenv("STARTING_EQUITY_USD", "11.0"))
+    auto_anchor_target_usd = float(getattr(getattr(config, "live", None), "auto_anchor_target_usd", 0.0) or 0.0)
     capital_mgr = CapitalManager(
         db_path=config.recorder.data_dir / ledger_db_name,
         starting_equity_usd=starting_equity_usd,
@@ -490,6 +531,13 @@ async def run_paper(
         dash_state.set_bot_status("PAUSED")
     else:
         dash_state.set_bot_status("RUNNING")
+    anchor_seed_usd = (
+        capital_mgr.ledger.get_latest_anchor_seed_usd()
+        if (is_live and hasattr(capital_mgr.ledger, "get_latest_anchor_seed_usd"))
+        else None
+    )
+    if anchor_seed_usd is not None and anchor_seed_usd > 0.0:
+        starting_equity_usd = anchor_seed_usd
     dash_state.strategy_name = config.strategy.strategy_name
     dash_state.strategy_variant = getattr(config.strategy, "strategy_variant", "")
     dash_state.bot_label = getattr(config.strategy, "bot_label", "")
@@ -564,6 +612,19 @@ async def run_paper(
                 if dash_state.starting_equity_usd <= 0.0 and live_wallet_bal > 0.0:
                     dash_state.starting_equity_usd = live_wallet_bal
                 log.info("Live wallet balance linked to CapitalManager on startup: $%.2f", live_wallet_bal)
+                anchored_seed = _maybe_activate_equity_anchor(
+                    is_live=True,
+                    auto_anchor_target_usd=auto_anchor_target_usd,
+                    capital_mgr=capital_mgr,
+                    ledger=ledger,
+                    risk=risk,
+                    dash_state=dash_state,
+                    tg_alerter=tg_alerter,
+                    live_tg_label=live_tg_label,
+                    current_ts=now_boot,
+                )
+                if anchored_seed is not None:
+                    starting_equity_usd = anchored_seed
             else:
                 log.info(
                     "Startup live wallet sync deferred (open_trades=%d, since_settle=%.1fs) -> retaining CapitalManager Total=$%.2f",
@@ -919,6 +980,19 @@ async def run_paper(
                         capital_mgr.sync_live_wallet_balance(current_bal, auto_rebalance=True)
                         if dash_state.starting_equity_usd <= 0.0 and old_tot <= 0.0 and current_bal > 0.0:
                             dash_state.starting_equity_usd = current_bal
+                        anchored_seed = _maybe_activate_equity_anchor(
+                            is_live=True,
+                            auto_anchor_target_usd=auto_anchor_target_usd,
+                            capital_mgr=capital_mgr,
+                            ledger=ledger,
+                            risk=risk,
+                            dash_state=dash_state,
+                            tg_alerter=tg_alerter,
+                            live_tg_label=live_tg_label,
+                            current_ts=now,
+                        )
+                        if anchored_seed is not None:
+                            starting_equity_usd = anchored_seed
                         dash_cap = _build_capital_dash_payload(
                             capital_mgr,
                             engine,
@@ -1516,6 +1590,19 @@ async def run_paper(
                                                 vault_usd=capital_mgr.state.protected_capital,
                                                 label=live_tg_label,
                                             )
+                                    anchored_seed = _maybe_activate_equity_anchor(
+                                        is_live=True,
+                                        auto_anchor_target_usd=auto_anchor_target_usd,
+                                        capital_mgr=capital_mgr,
+                                        ledger=ledger,
+                                        risk=risk,
+                                        dash_state=dash_state,
+                                        tg_alerter=tg_alerter,
+                                        live_tg_label=live_tg_label,
+                                        current_ts=now,
+                                    )
+                                    if anchored_seed is not None:
+                                        starting_equity_usd = anchored_seed
                             continue
 
                         stake_usd = sig.cost_usd
@@ -1930,6 +2017,19 @@ async def run_paper(
                                         vault_usd=capital_mgr.state.protected_capital,
                                         label=live_tg_label,
                                     )
+                            anchored_seed = _maybe_activate_equity_anchor(
+                                is_live=True,
+                                auto_anchor_target_usd=auto_anchor_target_usd,
+                                capital_mgr=capital_mgr,
+                                ledger=ledger,
+                                risk=risk,
+                                dash_state=dash_state,
+                                tg_alerter=tg_alerter,
+                                live_tg_label=live_tg_label,
+                                current_ts=now,
+                            )
+                            if anchored_seed is not None:
+                                starting_equity_usd = anchored_seed
                         else:
                             # PAPER MODE: Route to compartmentalized MarketCell and check $100 harvest
                             cell = multi_orch.cell_manager.get_cell(slug_asset)

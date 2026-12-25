@@ -207,6 +207,62 @@ class CapitalManager:
         )
         return self.state
 
+    def ensure_equity_milestone_anchor(
+        self,
+        target_usd: float,
+        current_ts: Optional[float] = None,
+    ) -> Optional[Tuple[float, float]]:
+        """
+        Once total_equity reaches `target_usd`, writes a one-time non-destructive baseline
+        transaction so Performance Ledger, C08 EMA, and ROI% measure cleanly from `target_usd`.
+        Returns `(anchor_ts, target_usd)` when newly activated, else None.
+        """
+        if target_usd is None or float(target_usd) <= 0.0:
+            return None
+        target_cents = int(round(float(target_usd) * 100))
+        if self.state.total_equity_cents < target_cents:
+            return None
+
+        idem_key = f"equity-reset-anchor-{target_cents}"
+        if hasattr(self.ledger, "has_transaction_idempotency_key") and self.ledger.has_transaction_idempotency_key(idem_key):
+            return None
+
+        from polybot.tz import ist_today_str
+        now_ts = float(current_ts) if current_ts is not None else time.time()
+        today = ist_today_str(now_ts)
+        tot_cents = self.state.total_equity_cents
+        act_cents = self.state.active_capital_cents
+        prot_cents = self.state.protected_capital_cents
+        self.state.vault_baseline_cents = tot_cents
+        self.state.vault_next_milestone_cents = tot_cents + self.vault_milestone_step_cents
+
+        tx = CapitalTransaction(
+            tx_id=f"tx-anchor-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+            event_type=TransactionType.RECONCILIATION_ADJUSTMENT,
+            amount_cents=0,
+            active_before_cents=act_cents,
+            active_after_cents=act_cents,
+            protected_before_cents=prot_cents,
+            protected_after_cents=prot_cents,
+            total_before_cents=tot_cents,
+            total_after_cents=tot_cents,
+            fee_cents=0,
+            trading_day=today,
+            reason=(
+                f"Auto-anchored stats baseline at ${target_usd:.2f} target "
+                f"(crossed @ ${self.state.total_equity:.2f})"
+            ),
+            idempotency_key=idem_key,
+        )
+        self.verify_invariants()
+        self.ledger.save_state_and_transaction(self.state, tx)
+        anchor_ts = self.ledger.get_latest_equity_reset_ts() or now_ts
+        log.info(
+            "[EQUITY_ANCHOR_ACTIVATED] Baseline anchored at $%.2f (wallet=$%.2f, ts=%.3f)",
+            float(target_usd), self.state.total_equity, anchor_ts,
+        )
+        return float(anchor_ts), round(float(target_usd), 2)
+
     def sync_live_wallet_balance(self, live_balance_usd: float, auto_rebalance: bool = True) -> bool:
         """
         Synchronizes CapitalManager state with the real-time live wallet balance from Polymarket CLOB.

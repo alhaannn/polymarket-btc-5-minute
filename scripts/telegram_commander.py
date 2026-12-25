@@ -398,7 +398,18 @@ def _compute_rich_bot_stats(
             except Exception:
                 paused = False
 
-    seed_usd = float(env.get("STARTING_EQUITY_USD") or (10.0 if slot_key != "live" else 10.0))
+    seed_usd = float(env.get("STARTING_EQUITY_USD") or 10.0)
+    try:
+        anc_rows = _ro_sqlite_query(
+            db_path,
+            "SELECT idempotency_key, total_after_cents FROM capital_transactions "
+            "WHERE idempotency_key LIKE 'equity-reset-anchor-%' ORDER BY created_at_ts DESC LIMIT 1",
+        )
+        if anc_rows:
+            suf = str(anc_rows[0].get("idempotency_key") or "").rsplit("-", 1)[-1]
+            seed_usd = round(int(suf) / 100.0, 2) if suf.isdigit() else round(float(anc_rows[0]["total_after_cents"]) / 100.0, 2)
+    except Exception:
+        pass
     eq_usd = float(rep["equity_usd"])
     acct_roi = ((eq_usd - seed_usd) / seed_usd * 100.0) if seed_usd > 0 else 0.0
     variant = env.get("STRATEGY_VARIANT") or {"live": "LIVE", "paper": "Paper", "paper1": "Paper1", "paper2": "Paper2"}[slot_key]

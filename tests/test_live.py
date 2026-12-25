@@ -950,6 +950,109 @@ def test_recover_open_trades_on_startup_settles_past_and_hydrates_active(tmp_pat
     assert live_closed_ts == pytest.approx(1300.0, abs=1e-6)
 
 
+def test_auto_anchor_baseline_20_idempotent_and_performance_reset(tmp_path: Path):
+    """Auto-anchor activates once at >=$20.00, resets session metrics, and persists across restarts."""
+    from polybot.capital import CapitalManager
+    from polybot.dashboard.state import DashboardState
+    from polybot.main import _maybe_activate_equity_anchor
+    from polybot.risk import RiskManager
+
+    db_path = tmp_path / "anchor_live.db"
+    ledger = TradeLedger(db_path)
+    cap_mgr = CapitalManager(
+        db_path=db_path,
+        starting_equity_usd=19.64,
+        sizing_mode="regime_kelly",
+        risk_overlay="c08_equity_ema",
+        vault_max_stake_usd=25.0,
+    )
+    risk = RiskManager(PolybotConfig().risk)
+    dash_state = DashboardState()
+    dash_state.starting_equity_usd = 19.64
+
+    class _StubTG:
+        def __init__(self):
+            self.alerts = []
+
+        def send_live_anchor_alert(self, target_usd, actual_equity_usd, label="LIVE"):
+            self.alerts.append((target_usd, actual_equity_usd, label))
+            return True
+
+    tg = _StubTG()
+
+    # Historical trade at $19.64 -> below $20.00 anchor must NOT fire
+    ledger.record_trade(
+        order_id="hist-1",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        action="BUY",
+        order_type="taker",
+        signal_type="INITIAL",
+        stake_usd=2.00,
+        shares=2.20,
+        avg_price=0.909,
+        fee_usd=0.01,
+        exec_ts=1200.0,
+        window_start=1000,
+        window_end=1300,
+        status="OPEN",
+    )
+    ledger.settle_order("hist-1", "Up", 2.20, 0.19, 1305.0)
+    assert _maybe_activate_equity_anchor(
+        is_live=True,
+        auto_anchor_target_usd=20.0,
+        capital_mgr=cap_mgr,
+        ledger=ledger,
+        risk=risk,
+        dash_state=dash_state,
+        tg_alerter=tg,
+        live_tg_label="M08·C11+C8",
+        current_ts=1305.0,
+    ) is None
+    assert cap_mgr.ledger.get_latest_anchor_seed_usd() is None
+    assert tg.alerts == []
+
+    # Advance equity past $20.00 -> anchor activates once cleanly
+    cap_mgr.process_settlement("s-win-1", net_pnl_usd=0.45, fee_usd=0.01, trading_day="2026-12-25")
+    assert cap_mgr.state.total_equity == pytest.approx(20.09, abs=1e-6)
+    seed_out = _maybe_activate_equity_anchor(
+        is_live=True,
+        auto_anchor_target_usd=20.0,
+        capital_mgr=cap_mgr,
+        ledger=ledger,
+        risk=risk,
+        dash_state=dash_state,
+        tg_alerter=tg,
+        live_tg_label="M08·C11+C8",
+        current_ts=1400.0,
+    )
+    assert seed_out == pytest.approx(20.0, abs=1e-6)
+    assert dash_state.starting_equity_usd == pytest.approx(20.0, abs=1e-6)
+    assert cap_mgr.ledger.get_latest_anchor_seed_usd() == pytest.approx(20.0, abs=1e-6)
+    assert cap_mgr.state.total_equity == pytest.approx(20.09, abs=1e-6)
+    assert len(tg.alerts) == 1 and tg.alerts[0][:2] == (20.0, pytest.approx(20.09, abs=1e-2))
+
+    # Performance ledger starts clean (0 pre-anchor trades)
+    perf = ledger.get_performance_summary(min_ts=dash_state.session_baseline_ts)
+    assert perf["lifetime"]["total_trades"] == 0
+    assert perf["all_time_trades_count"] == 1
+
+    # Repeated invocation / restart is strictly idempotent
+    assert _maybe_activate_equity_anchor(
+        is_live=True,
+        auto_anchor_target_usd=20.0,
+        capital_mgr=cap_mgr,
+        ledger=ledger,
+        risk=risk,
+        dash_state=dash_state,
+        tg_alerter=tg,
+        live_tg_label="M08·C11+C8",
+        current_ts=1500.0,
+    ) is None
+    assert len(tg.alerts) == 1
+
+
+
 
 
 

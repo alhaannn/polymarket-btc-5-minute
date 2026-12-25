@@ -1649,12 +1649,16 @@ function renderCapital(cap) {
     if (oosEl) {
       if (vTag.includes('M08')) {
         if (oosLbl) oosLbl.textContent = `${vTag} 17D AUDIT`;
-        oosEl.textContent = vTag.includes('ER20')
-          ? '96.8% WR | 2.80 PF | 14G:2R'
-          : '16G:1R (94.1%) | 2.15 OOS PF | $75.68 MC';
+        oosEl.textContent = vTag.includes('Bid30')
+          ? '95.8% WR | 2.42 OOS PF | $48.46 MC'
+          : (vTag.includes('ER20')
+            ? '96.8% WR | 2.80 PF | 14G:2R'
+            : '16G:1R (94.1%) | 2.15 OOS PF | $75.68 MC');
       } else if (vTag.includes('M05')) {
-        if (oosLbl) oosLbl.textContent = `${vTag} 17D MAX-PROFIT`;
-        oosEl.textContent = '$80.30 Eq (16.6d) | 15G:3R | $143.90 MC';
+        if (oosLbl) oosLbl.textContent = vTag.includes('ER15') ? `${vTag} 17D AUDIT` : `${vTag} 17D MAX-PROFIT`;
+        oosEl.textContent = vTag.includes('SpotAdv50')
+          ? '93.2% OOS WR | $78.40 MC | 0% Ruin'
+          : '$80.30 Eq (16.6d) | 15G:3R | $143.90 MC';
       } else if (vTag.includes('M10_R5x')) {
         if (oosLbl) oosLbl.textContent = `${vTag} #1 CERTIFIED`;
         oosEl.textContent = '86.6% OOS WR | 2.14 PF | $47.81 (16.6d)';

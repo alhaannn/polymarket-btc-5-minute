@@ -84,6 +84,8 @@ def resolve_live_digest_meta(
         tag = variant[:12] or "LIVE"
 
     r = rep or {}
+    if r.get("anchor_seed_usd"):
+        seed_usd = float(r["anchor_seed_usd"])
     active_usd = float(r.get("active_usd", r.get("equity_usd", seed_usd)))
     vault_usd = float(r.get("vault_usd", 0.0))
     next_ms = float(r.get("vault_next_ms", 0.0) or (seed_usd + 5.0))
@@ -137,6 +139,18 @@ def query_live_snapshot(
     finally:
         conn.close()
     rep["utc_day_loss_usd"] = max(0.0, -utc_day_pnl)
+    try:
+        conn_a = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=8.0)
+        anc = conn_a.execute(
+            "SELECT idempotency_key, total_after_cents FROM capital_transactions "
+            "WHERE idempotency_key LIKE 'equity-reset-anchor-%' ORDER BY created_at_ts DESC LIMIT 1"
+        ).fetchone()
+        conn_a.close()
+        if anc:
+            suf = str(anc[0] or "").rsplit("-", 1)[-1]
+            rep["anchor_seed_usd"] = round(int(suf) / 100.0, 2) if suf.isdigit() else round(float(anc[1]) / 100.0, 2)
+    except sqlite3.Error:
+        pass
     return rep
 
 

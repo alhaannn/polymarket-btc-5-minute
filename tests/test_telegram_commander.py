@@ -184,3 +184,37 @@ def test_status_falls_back_to_paper_feeds_when_recorder_stopped(tmp_path):
     assert "LIVE (Paper" in st_msg
     assert "UNAVAILABLE" not in st_msg
 
+
+def test_anchor_seed_propagates_to_telegram_and_live_digest(tmp_path):
+    """Once equity-reset-anchor-2000 exists in live_ledger.db, Telegram and digest use $20.00 seed."""
+    from polybot.capital import CapitalManager
+    from scripts.live_daily_digest import query_live_snapshot, resolve_live_digest_meta
+    from scripts.telegram_commander import _compute_rich_bot_stats
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "live_ledger.db"
+    cap_mgr = CapitalManager(db_path=db_path, starting_equity_usd=19.64, sizing_mode="regime_kelly", risk_overlay="c08_equity_ema")
+    cap_mgr.process_settlement("s-pre-anchor", net_pnl_usd=0.60, fee_usd=0.01, trading_day="2026-12-25")
+    cap_mgr.ensure_equity_milestone_anchor(20.0)
+
+    (tmp_path / ".env").write_text(
+        "STRATEGY_VARIANT=M08_ER20_R46_P50_C11_C08\n"
+        "STARTING_EQUITY_USD=19.64\n"
+        "SIZING_MODE=regime_kelly\n"
+        "RISK_OVERLAY=c08_equity_ema\n",
+        encoding="utf-8",
+    )
+    (data_dir / "live_control_state.json").write_text('{"paused": false}', encoding="utf-8")
+
+    stats = _compute_rich_bot_stats(data_dir, "live", ".env", "live_ledger.db", 0.0, 9999999999.0)
+    assert stats is not None
+    assert stats["seed_usd"] == 20.0
+    assert abs(stats["acct_roi"] - ((20.24 - 20.0) / 20.0 * 100.0)) < 1e-4
+
+    rep = query_live_snapshot(data_dir, 0.0, 9999999999.0)
+    assert rep is not None and rep.get("anchor_seed_usd") == 20.0
+    meta = resolve_live_digest_meta(tmp_path / ".env", data_dir / "live_control_state.json", rep=rep)
+    assert meta["seed_usd"] == 20.0
+
+

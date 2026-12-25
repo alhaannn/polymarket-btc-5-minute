@@ -390,6 +390,7 @@ class LiveConfig:
     live_pre_submit_adverse_drop: float = 0.025
     live_entry_max_attempts: int = 3
     live_entry_retry_cooldown_sec: float = 2.0
+    auto_anchor_target_usd: float = 0.0
 
     @classmethod
     def from_env(cls) -> LiveConfig:
@@ -403,6 +404,7 @@ class LiveConfig:
             live_pre_submit_adverse_drop=_get_env_val("LIVE_PRE_SUBMIT_ADVERSE_DROP", 0.025, float),
             live_entry_max_attempts=_get_env_val("LIVE_ENTRY_MAX_ATTEMPTS", 3, int),
             live_entry_retry_cooldown_sec=_get_env_val("LIVE_ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
+            auto_anchor_target_usd=_get_env_val("AUTO_ANCHOR_TARGET_USD", 0.0, float),
         )
 
     def is_live_authorized(self) -> bool:

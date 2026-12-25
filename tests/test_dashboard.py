@@ -180,6 +180,8 @@ def test_dashboard_edge_telemetry_and_non_destructive_stats_reset(tmp_path):
     assert "crypto_fee_coeff" in js_resp.text
     assert "C11 Kelly" in js_resp.text
     assert "C7 InvRisk" in js_resp.text
+    assert "Bid30" in js_resp.text
+    assert "SpotAdv50" in js_resp.text
 
 
 def test_dashboard_capital_regime_kelly_and_inverse_risk_open_exposure(tmp_path: Path):
