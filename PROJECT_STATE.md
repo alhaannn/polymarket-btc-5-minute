@@ -1,20 +1,20 @@
 # Project State & Context Handoff
 
-> **Current Snapshot (`2026-12-22 IST`)** — Keep this file short and synced after deployments.
+> **Current Snapshot (`2026-12-25 IST`)** — Keep this file short and synced after deployments.
 > - Codebase map & agent rules: [AGENTS.md](./AGENTS.md)
 > - Research specs & Kaggle runbook: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - Hosting/SSH/S3 ops details: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, untouched)*
 
 ---
 
-## 1. Active EC2 Fleet (`3.252.144.120`, 48h Watch Through `~2026-12-23` Night)
+## 1. Active EC2 Fleet (`3.252.144.120`)
 
-| PM2 Process | Route / Port | Ledger DB | Active Configuration (`2026-12-22 IST`) |
+| PM2 Process | Route / Port | Ledger DB | Active Configuration (`2026-12-25 IST`) |
 |---|---|---|---|
-| **`polybot-live`** | `/` (`8080`) | `data/live_ledger.db` | **Online (`M05_R31_R46_C11_C08`, `~$10.82`)** — `M05_180_245` (`180–245s`, `[0.85, 0.96]`, PolyBolt `Pyth` + Gamma `priceToBeat`, `edge>=2.5%`, `z>=1.2`, **`R31` Binance OFI**), **`R46_Pure_0s`**, **`C11 + C08`**, **`MICRO_STAKE_CAP_USD=25.00`**, `0.05` fee. |
-| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **Online (`M10_R5x_R46_C07_C10`, `$10.00` reset)** — Notebook 07 Official #1 Winner (`M10_Z16`, `220–245s`, `[0.87, 0.95]`, `edge>=3.0%`, `z>=1.6`, **`R48 + R50`**), **`R46_Pure_0s`**, **`C07 + C10`** (`$2.05` floor), `$75` cap + Live-Parity Execution. |
-| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **Online (`M10_R01_R04_R46_C11_C10`, `$10.00` reset)** — Notebook 07 Official #2 (`M10_Z16`, `220–245s`, `[0.87, 0.95]`, `edge>=3.0%`, `z>=1.6`), **`R46_Pure_0s`**, **`C11 + C10`** (`$2.05` floor), `$75` cap + Live-Parity Execution. |
-| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **Online (`M08_ER20_R46_P50_C11_C08`, `$10.00` reset)** — `M08_087_095` (`220–285s`, `[0.87, 0.95]`, `edge>=2.5%`, `z>=1.3`), **`R18` (`MIN_ER_120S=0.20`)**, **`R46 P<=0.50` (`1.5s` persist)**, **`C11 + C08`**, `$75` cap + Live-Parity Execution. |
+| **`polybot-live`** | `/` (`8080`) | `data/live_ledger.db` | **Online (`M08_ER20_R46_P50_C11_C08`, wallet `$19.64`, `PAUSED` awaiting user Run)** — Promoted Option A (`74h` `36W/0L`, `100%` WR, `+$4.09`, `$0` DD): `220–285s`, `[0.87, 0.95]`, `edge>=2.5%`, `z>=1.3`, **`R18` (`MIN_ER_120S=0.20`)**, **`R46 P<=0.50 (1.5s)`**, **`C11 + C08`**, **`MICRO_STAKE_CAP_USD=25.00`**, **`AUTO_ANCHOR_TARGET_USD=20.0`** (auto-anchors stats/ROI/EMA cleanly at `$20.00`). |
+| **`polybot-paper`** | `/paper/` (`8081`) | `data/paper_ledger.db` | **Online (`M05_R31_R46_C11_C08`, `$10.00` reset)** — Former Live (`74h` `+$3.26`, `4G:0R`): `180–245s`, `[0.85, 0.96]`, `edge>=2.5%`, `z>=1.2`, **`R31` Binance OFI**, **`R46_Pure_0s`**, **`C11 + C08`**, `$75` cap + Live-Parity Execution. |
+| **`polybot-paper1`** | `/paper1/` (`8082`) | `data/paper1_ledger.db` | **Online (`M08_ER20_Bid30_2s`, `$10.00` reset)** — Notebook 07 `#1` ER-Audit (`67.95`, `PF 2.42 OOS`): `220–285s`, `[0.87, 0.95]`, `edge>=2.5%`, `z>=1.3`, **`MIN_ER_120S=0.20`**, **`BidStop <= 0.30 (2.0s)`**, **`C11 + C08`**, `$75` cap + Live-Parity Execution. |
+| **`polybot-paper2`** | `/paper2/` (`8083`) | `data/paper2_ledger.db` | **Online (`M05_R31_ER15_SpotAdv50`, `$10.00` reset)** — Notebook 07 `gate=True` (`93.2%` OOS WR, `$78.40` MC `$20`, `0%` ruin): `180–245s`, `[0.85, 0.96]`, `edge>=2.5%`, `z>=1.2`, **`R31` OFI**, **`MIN_ER_120S=0.15`**, **`SpotAdv <= 0.50 (1.5s)`**, **`C11 + C08`**, `$75` cap + Live-Parity Execution. |
 | **`polybot-recorder`** | `/recorder/` (`8084`) | `data/raw/*.tar.gz` | **Online (`--max-hours 0`, Pyth `BTC/USD` + Gamma `K` + Binance + CLOB)** — 24/7 compact capture + live full-bucket S3 usage & cost UI (`polybot/s3_billing.py`). **Do not interrupt.** *(Note: `2026-12-21 17:01 UTC -> 2026-12-22 06:35 UTC` outage windows lack Chainlink ticks.)* |
 | **`polybot-telegram`** | Bot API | `.env.s3` | **Online** — Apple-styled `/status`, `/pnl`, `/losses`, `/compare`, `/audit`, `/config`, `/recorder`, `/s3`, `/sync_now`, `/logs`, `/help`. |
 
@@ -55,7 +55,8 @@
    - Updated `/api/capital` and `app.js` to render dynamic `C11` (`regime_kelly`) & `C07` (`inverse_risk`) budgets and live `open_exposure`/`spendable_active_funds`; isolated default `data/paper_ledger.db` inside `tests/conftest.py` (`78 passed`) and removed 7 test rows from EC2 `data/paper_ledger.db`.
 5. **PolyBolt Free `Pyth` (`BTC/USD`) Oracle Fallback (`06a1b14`, Dec 22):**
    - Polymarket enforced `chainlink_key_required` (`status: 4010`, `$2,500/mo` Data Streams tier) on `ws-live-v2` starting `2026-12-21 17:01 UTC`. Updated `polybot/feeds/rtds.py` to pass `CHAINLINK_API_KEY` when present or automatically subscribe to free `provider="pyth"` (`BTC/USD`, within `~$1–5` of Chainlink TWAP) with rolling 60s TWAP synthesis (`Gamma priceToBeat` retains official `K`). Verified (`38 passed`) and restarted all 4 bots + `polybot-recorder`.
-6. **Planned Post-48h Live Migration (Option A — Calm Consistency, `2026-12-23` Target):**
-   - **Current 48h Observation:** After ~11h (`Dec 22`), `Paper2` (`M08+ER20`, `+$0.79`, `8W/0L`, `0` exits) and `Paper1` (`M10`, `+$0.70`, `18W/4L`, `4` exits) outperformed `Live` (`M05`, `+$0.10`, `30W/12L`, `12` early exits averaging `-$0.256` real CLOB slippage vs `-$0.177` Kaggle).
-   - **Action After 48h Confirmation:** Migrate `polybot-live` to **Option A (`Paper2`: `M08_ER20_R46_P50_C11_C08`, `96.83%` backtest WR, `14G:2R`)**, top up Live wallet to **`$30.00 – $35.00` total** (`+$20–$24` fresh USDC on top of current `~$11` balance) with **`MICRO_STAKE_CAP_USD=25.00`**, and keep a **`$5` buffer above `$30`** (`withdraw only profits > $30` or `>$32.50`) so `C11` maintains `~$2.50` / green day while absorbing the rare `~1-in-8` binary loss.
+6. **Option A 4-Bot Migration & `$20.00` Auto-Anchor Milestone (`52a2dc6`, Dec 25):**
+   - **74h Audit Winner:** `Paper2` (`M08_ER20_R46_P50_C11_C08`) finished **`36W/0L` (`100%` WR, `+$4.09`, `MaxDD $0.00`, `4G:0R`)**, followed by `Live` (`M05`, `179t`, `+$3.26`, `4G:0R`), while both `M10` paper bots finished red (`-$1.21`, `-$1.24`).
+   - **Deployed Fleet Switch:** Migrated `polybot-live` to **`M08_ER20_R46_P50_C11_C08`** (`$19.64` wallet synced, `PAUSED` preserved), `polybot-paper` to **`M05_R31_R46_C11_C08`**, `polybot-paper1` to **`M08_ER20_Bid30_2s`**, and `polybot-paper2` to **`M05_R31_ER15_SpotAdv50`** (`$10.00` fresh resets on paper DBs only).
+   - **Auto-Anchor Feature (`AUTO_ANCHOR_TARGET_USD=20.0`):** `CapitalManager.ensure_equity_milestone_anchor()` + `_maybe_activate_equity_anchor()` automatically write an idempotent `equity-reset-anchor-2000` transaction once Live reaches `$20.00`, snapping Dashboard ROI/Performance Ledger, `C08` EMA, Telegram `/pnl` & Daily Digest cleanly to **`$20.00`** (`62 passed` locally & on EC2).
 7. **AWS Account Migration (Before March Expiry):** Sync `s3://alphora-polymarket-btc-archive` (`eu-west-1`) and migrate EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs (see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)).
