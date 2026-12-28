@@ -512,6 +512,15 @@ class CapitalLedger:
             ).fetchone()
             return row is not None
 
+    def get_transaction_created_at(self, idempotency_key: str) -> Optional[float]:
+        """Returns created_at_ts for the given idempotency key, or None if absent."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT created_at_ts FROM capital_transactions WHERE idempotency_key = ? ORDER BY created_at_ts DESC LIMIT 1",
+                (idempotency_key,),
+            ).fetchone()
+            return float(row[0]) if row and row[0] is not None else None
+
     def get_net_pnl_cents_since(self, since_ts: float) -> int:
         """Sum realized settlement PnL cents since `since_ts` for C10 daily loss-budget tracking."""
         with self._get_connection() as conn:

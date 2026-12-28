@@ -71,6 +71,13 @@ class CapitalManager:
         c10_floor_small_account_usd: Optional[float] = None,
         c08_ema_trades: Optional[int] = None,
         c08_min_multiplier: Optional[float] = None,
+        sprint_enabled: Optional[bool] = None,
+        sprint_id: Optional[str] = None,
+        sprint_active_seed_usd: Optional[float] = None,
+        sprint_target_active_usd: Optional[float] = None,
+        sprint_roll_fraction: Optional[float] = None,
+        sprint_max_stake_usd: Optional[float] = None,
+        sprint_max_bullets: Optional[int] = None,
     ):
         self.disable_daily_shutdown = (
             disable_daily_shutdown if disable_daily_shutdown is not None
@@ -117,6 +124,28 @@ class CapitalManager:
         )
         self.c08_min_multiplier = float(
             c08_min_multiplier if c08_min_multiplier is not None else os.getenv("C08_MIN_MULTIPLIER", "0.50")
+        )
+        self.sprint_enabled = bool(
+            sprint_enabled if sprint_enabled is not None
+            else (os.getenv("SPRINT_ENABLED", "false").lower() in ("true", "1", "yes"))
+        )
+        self.sprint_id = str(sprint_id if sprint_id is not None else os.getenv("SPRINT_ID", "sprint_10_to_20")).strip() or "sprint_10_to_20"
+        self.sprint_active_seed_usd = float(
+            sprint_active_seed_usd if sprint_active_seed_usd is not None else os.getenv("SPRINT_ACTIVE_SEED_USD", "10.0")
+        )
+        self.sprint_target_active_usd = float(
+            sprint_target_active_usd if sprint_target_active_usd is not None else os.getenv("SPRINT_TARGET_ACTIVE_USD", "20.0")
+        )
+        self.sprint_roll_fraction = max(
+            0.10,
+            min(0.999, float(sprint_roll_fraction if sprint_roll_fraction is not None else os.getenv("SPRINT_ROLL_FRACTION", "0.985"))),
+        )
+        self.sprint_max_stake_usd = float(
+            sprint_max_stake_usd if sprint_max_stake_usd is not None else os.getenv("SPRINT_MAX_STAKE_USD", "20.50")
+        )
+        self.sprint_max_bullets = max(
+            1,
+            int(sprint_max_bullets if sprint_max_bullets is not None else os.getenv("SPRINT_MAX_BULLETS", "2")),
         )
         self.enable_high_equity_transition = (
             enable_high_equity_transition if enable_high_equity_transition is not None
@@ -284,7 +313,7 @@ class CapitalManager:
 
         if auto_rebalance:
             if self.sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
-                new_prot_cents = min(new_total_cents, prot_before) if self.sizing_mode == "vault_10" else 0
+                new_prot_cents = min(new_total_cents, prot_before) if (self.sizing_mode == "vault_10" or self.is_sprint_active()) else 0
                 new_active_cents = new_total_cents - new_prot_cents
                 if self.sizing_mode == "vault_10" and new_total_cents > 0 and (
                     tot_before == 0 or (self.state.realized_profit_cents == 0 and self.state.realized_loss_cents == 0 and prot_before == 0)
@@ -687,6 +716,264 @@ class CapitalManager:
 
         return round(base_stake_usd, 2)
 
+    def _sprint_keys(self, sprint_id: Optional[str] = None) -> Tuple[str, str, str, str]:
+        sid = str(sprint_id or self.sprint_id or "sprint_10_to_20")
+        return (
+            f"sprint-bullet1-{sid}",
+            f"sprint-bullet2-{sid}",
+            f"sprint-complete-{sid}",
+            f"sprint-exhausted-{sid}",
+        )
+
+    def get_sprint_status(self, sprint_id: Optional[str] = None) -> Dict[str, Any]:
+        """Return persistent lifecycle status for the 2-bullet compounding sprint."""
+        b1_k, b2_k, done_k, exh_k = self._sprint_keys(sprint_id)
+        has_key = getattr(self.ledger, "has_transaction_idempotency_key", lambda _k: False)
+        has_b1 = bool(has_key(b1_k))
+        has_b2 = bool(has_key(b2_k))
+        completed = bool(has_key(done_k))
+        exhausted = bool(has_key(exh_k))
+        active = bool(self.sprint_enabled and has_b1 and not completed and not exhausted)
+        bullet = 2 if has_b2 else (1 if has_b1 else 0)
+        return {
+            "enabled": bool(self.sprint_enabled),
+            "sprint_id": str(sprint_id or self.sprint_id),
+            "active": active,
+            "bullet": bullet,
+            "max_bullets": int(self.sprint_max_bullets),
+            "completed": completed,
+            "exhausted": exhausted,
+            "active_seed_usd": float(self.sprint_active_seed_usd),
+            "target_active_usd": float(self.sprint_target_active_usd),
+            "roll_fraction": float(self.sprint_roll_fraction),
+        }
+
+    def is_sprint_active(self, sprint_id: Optional[str] = None) -> bool:
+        """True only while Sprint is enabled, started, and neither completed nor exhausted."""
+        if not self.sprint_enabled:
+            return False
+        return bool(self.get_sprint_status(sprint_id=sprint_id)["active"])
+
+    def ensure_sprint_initialized(self, current_ts: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """
+        Split total equity cleanly into Bullet 1 (`Active = $10.00`, `Protected = remainder`) once
+        per `sprint_id`. Safe across restarts and skips if already completed or exhausted.
+        """
+        if not self.sprint_enabled:
+            return None
+        b1_k, _b2_k, done_k, exh_k = self._sprint_keys()
+        if (
+            self.ledger.has_transaction_idempotency_key(b1_k)
+            or self.ledger.has_transaction_idempotency_key(done_k)
+            or self.ledger.has_transaction_idempotency_key(exh_k)
+        ):
+            return None
+
+        min_cents = max(100, int(round(self.vault_min_stake_usd * 100)))
+        if self.state.total_equity_cents < min_cents:
+            return None
+
+        from polybot.tz import ist_today_str
+        now_ts = float(current_ts) if current_ts is not None else time.time()
+        seed_cents = min(self.state.total_equity_cents, max(min_cents, int(round(self.sprint_active_seed_usd * 100))))
+        prot_cents = self.state.total_equity_cents - seed_cents
+
+        active_before = self.state.active_capital_cents
+        prot_before = self.state.protected_capital_cents
+        tot_before = self.state.total_equity_cents
+
+        self.state.active_capital_cents = seed_cents
+        self.state.protected_capital_cents = prot_cents
+        self.state.active_shortfall_cents = 0
+        self.state.updated_at_ts = now_ts
+
+        tx = CapitalTransaction(
+            tx_id=f"tx-spr1-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+            event_type=TransactionType.RECONCILIATION_ADJUSTMENT,
+            amount_cents=0,
+            active_before_cents=active_before,
+            active_after_cents=seed_cents,
+            protected_before_cents=prot_before,
+            protected_after_cents=prot_cents,
+            total_before_cents=tot_before,
+            total_after_cents=self.state.total_equity_cents,
+            fee_cents=0,
+            trading_day=ist_today_str(now_ts),
+            reason=(
+                f"Sprint {self.sprint_id} Bullet 1 started: Active=${seed_cents / 100:.2f} -> "
+                f"Target ${self.sprint_target_active_usd:.2f} (Protected=${prot_cents / 100:.2f})"
+            ),
+            idempotency_key=b1_k,
+        )
+        self.verify_invariants()
+        self.ledger.save_state_and_transaction(self.state, tx)
+        log.info(
+            "[SPRINT_BULLET_1_STARTED] id=%s Active=$%.2f Protected=$%.2f Target=$%.2f",
+            self.sprint_id, self.state.active_capital, self.state.protected_capital, self.sprint_target_active_usd,
+        )
+        return {
+            "event": "bullet1_started",
+            "bullet": 1,
+            "active_usd": self.state.active_capital,
+            "protected_usd": self.state.protected_capital,
+            "total_usd": self.state.total_equity,
+            "target_usd": self.sprint_target_active_usd,
+            "ts": now_ts,
+        }
+
+    def evaluate_sprint_after_settlement(
+        self,
+        net_pnl_usd: float,
+        current_ts: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Evaluate Sprint state transitions after a settlement or early exit:
+        - If Active >= target_active_usd: complete Sprint, merge reserve, revert to standard C11+C08.
+        - If net_pnl_usd < 0 (or Active < min_stake) on Bullet 1 with Reserve: activate Bullet 2.
+        - If already on Bullet 2 and loss/depletion occurs: exhaust Sprint, release any remainder, revert to C11+C08.
+        """
+        if not self.is_sprint_active():
+            return None
+
+        from polybot.tz import ist_today_str
+        now_ts = float(current_ts) if current_ts is not None else time.time()
+        _b1_k, b2_k, done_k, exh_k = self._sprint_keys()
+        has_b2 = self.ledger.has_transaction_idempotency_key(b2_k)
+        target_cents = int(round(self.sprint_target_active_usd * 100))
+        seed_cents = max(100, int(round(self.sprint_active_seed_usd * 100)))
+        min_cents = max(100, int(round(self.vault_min_stake_usd * 100)))
+
+        active_before = self.state.active_capital_cents
+        prot_before = self.state.protected_capital_cents
+        tot_before = self.state.total_equity_cents
+
+        # 1. Target reached -> complete Sprint cleanly and revert to C11+C08
+        if active_before >= target_cents:
+            new_active = tot_before
+            self.state.active_capital_cents = new_active
+            self.state.protected_capital_cents = 0
+            self.state.active_shortfall_cents = 0
+            self.state.updated_at_ts = now_ts
+            tx = CapitalTransaction(
+                tx_id=f"tx-sprok-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+                event_type=TransactionType.RECONCILIATION_ADJUSTMENT,
+                amount_cents=0,
+                active_before_cents=active_before,
+                active_after_cents=new_active,
+                protected_before_cents=prot_before,
+                protected_after_cents=0,
+                total_before_cents=tot_before,
+                total_after_cents=self.state.total_equity_cents,
+                fee_cents=0,
+                trading_day=ist_today_str(now_ts),
+                reason=(
+                    f"Sprint {self.sprint_id} COMPLETED! Active ${active_before / 100:.2f} >= "
+                    f"${self.sprint_target_active_usd:.2f}; merged Total=${tot_before / 100:.2f} & reverted to C11+C08"
+                ),
+                idempotency_key=done_k,
+            )
+            self.verify_invariants()
+            self.ledger.save_state_and_transaction(self.state, tx)
+            log.info("[SPRINT_COMPLETED] id=%s Total=$%.2f -> Reverted to C11+C08", self.sprint_id, self.state.total_equity)
+            return {
+                "event": "sprint_completed",
+                "bullet": 2 if has_b2 else 1,
+                "active_usd": self.state.active_capital,
+                "protected_usd": 0.0,
+                "total_usd": self.state.total_equity,
+                "target_usd": self.sprint_target_active_usd,
+                "ts": now_ts,
+            }
+
+        # 2. Loss or sub-minimum active capital -> either trigger Bullet 2 OR exhaust Sprint
+        if float(net_pnl_usd) < 0.0 or active_before < min_cents:
+            if (not has_b2) and self.sprint_max_bullets >= 2 and prot_before > 0:
+                if active_before >= seed_cents:
+                    return None
+                new_active = min(tot_before, seed_cents)
+                new_prot = tot_before - new_active
+                released = new_active - active_before
+                self.state.active_capital_cents = new_active
+                self.state.protected_capital_cents = new_prot
+                self.state.active_shortfall_cents = 0
+                self.state.updated_at_ts = now_ts
+                tx = CapitalTransaction(
+                    tx_id=f"tx-spr2-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+                    event_type=TransactionType.RESERVE_RELEASE_OPTION_B,
+                    amount_cents=0,
+                    active_before_cents=active_before,
+                    active_after_cents=new_active,
+                    protected_before_cents=prot_before,
+                    protected_after_cents=new_prot,
+                    total_before_cents=tot_before,
+                    total_after_cents=self.state.total_equity_cents,
+                    fee_cents=0,
+                    trading_day=ist_today_str(now_ts),
+                    reason=(
+                        f"Sprint {self.sprint_id} Bullet 1 loss (${net_pnl_usd:+.2f}) -> Bullet 2 activated: "
+                        f"released ${released / 100:.2f} -> Active=${new_active / 100:.2f}, Prot=${new_prot / 100:.2f}"
+                    ),
+                    idempotency_key=b2_k,
+                )
+                self.verify_invariants()
+                self.ledger.save_state_and_transaction(self.state, tx)
+                log.warning(
+                    "[SPRINT_BULLET_2_ACTIVATED] id=%s Active=$%.2f Protected=$%.2f -> Recovery sprint armed",
+                    self.sprint_id, self.state.active_capital, self.state.protected_capital,
+                )
+                return {
+                    "event": "bullet2_started",
+                    "bullet": 2,
+                    "active_usd": self.state.active_capital,
+                    "protected_usd": self.state.protected_capital,
+                    "total_usd": self.state.total_equity,
+                    "target_usd": self.sprint_target_active_usd,
+                    "ts": now_ts,
+                }
+
+            if active_before < min_cents or float(net_pnl_usd) < 0.0:
+                if has_b2 and active_before >= seed_cents:
+                    return None
+                new_active = tot_before
+                self.state.active_capital_cents = new_active
+                self.state.protected_capital_cents = 0
+                self.state.active_shortfall_cents = 0
+                self.state.updated_at_ts = now_ts
+                tx = CapitalTransaction(
+                    tx_id=f"tx-sprexh-{int(now_ts * 1000)}-{uuid.uuid4().hex[:4]}",
+                    event_type=TransactionType.RECONCILIATION_ADJUSTMENT,
+                    amount_cents=0,
+                    active_before_cents=active_before,
+                    active_after_cents=new_active,
+                    protected_before_cents=prot_before,
+                    protected_after_cents=0,
+                    total_before_cents=tot_before,
+                    total_after_cents=self.state.total_equity_cents,
+                    fee_cents=0,
+                    trading_day=ist_today_str(now_ts),
+                    reason=(
+                        f"Sprint {self.sprint_id} EXHAUSTED after loss (${net_pnl_usd:+.2f}); "
+                        f"released remainder Active=${new_active / 100:.2f} -> Reverted to C11+C08"
+                    ),
+                    idempotency_key=exh_k,
+                )
+                self.verify_invariants()
+                self.ledger.save_state_and_transaction(self.state, tx)
+                log.warning(
+                    "[SPRINT_EXHAUSTED] id=%s Active=$%.2f -> Reverted to standard C11+C08",
+                    self.sprint_id, self.state.active_capital,
+                )
+                return {
+                    "event": "sprint_exhausted",
+                    "bullet": 2 if has_b2 else 1,
+                    "active_usd": self.state.active_capital,
+                    "protected_usd": 0.0,
+                    "total_usd": self.state.total_equity,
+                    "target_usd": self.sprint_target_active_usd,
+                    "ts": now_ts,
+                }
+        return None
+
     def get_dynamic_edge_stake_usd(
         self,
         vol_regime: str = "low",
@@ -697,7 +984,17 @@ class CapitalManager:
         model_prob: float = 0.95,
         entry_price: float = 0.90,
     ) -> float:
-        """Dispatches dynamic Edge stake sizing across vault_10 (C4), smooth_10 (C2), vol_adapt (C5), and regime_kelly (C11) + overlay."""
+        """Dispatches dynamic Edge stake sizing across Sprint Roll, C4, C2, C5, C7, and C11 + overlay."""
+        if self.is_sprint_active():
+            active = self.state.active_capital if active_capital_usd is None else float(active_capital_usd)
+            if active + 1e-9 < self.vault_min_stake_usd:
+                return 0.0
+            import math
+            raw_roll = math.floor(active * self.sprint_roll_fraction * 100.0) / 100.0
+            stake = min(active, self.sprint_max_stake_usd, raw_roll)
+            if stake + 1e-9 < self.vault_min_stake_usd:
+                return 0.0
+            return round(max(self.vault_min_stake_usd, stake), 2)
         if self.sizing_mode == "vol_adapt":
             base_stake = self.get_vol_adapt_stake_usd(vol_regime=vol_regime, active_capital_usd=active_capital_usd)
         elif self.sizing_mode == "regime_kelly":

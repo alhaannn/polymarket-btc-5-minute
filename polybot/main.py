@@ -239,6 +239,7 @@ def _build_capital_dash_payload(
         "sizing_mode": sizing_mode,
         "risk_overlay": getattr(capital_mgr, "risk_overlay", "none"),
         "c10_status": capital_mgr.get_c10_status(current_ts=current_ts) if hasattr(capital_mgr, "get_c10_status") else {},
+        "sprint_status": capital_mgr.get_sprint_status() if hasattr(capital_mgr, "get_sprint_status") else {},
         "current_initial_budget": init_b,
         "current_reversal_budget": rev_b,
         "open_exposure": round(open_exp, 2),
@@ -248,6 +249,106 @@ def _build_capital_dash_payload(
         "unsettled_funds": round(open_exp, 2),
     })
     return dash_cap
+
+
+def _get_effective_risk_baseline_ts(capital_mgr: Any, risk_cfg: Any) -> Optional[float]:
+    """Return latest baseline timestamp for RiskManager hydration across resets and Sprint Bullet 2 transitions."""
+    base_ts = capital_mgr.ledger.get_latest_equity_reset_ts() if hasattr(capital_mgr, "ledger") else None
+    if not getattr(risk_cfg, "sprint_enabled", False) or not hasattr(capital_mgr.ledger, "get_transaction_created_at"):
+        return base_ts
+    sid = str(getattr(risk_cfg, "sprint_id", "sprint_10_to_20") or "sprint_10_to_20")
+    candidates = [t for t in [base_ts] if t is not None]
+    for k in (f"sprint-bullet1-{sid}", f"sprint-bullet2-{sid}", f"sprint-complete-{sid}", f"sprint-exhausted-{sid}"):
+        ts_val = capital_mgr.ledger.get_transaction_created_at(k)
+        if ts_val is not None:
+            candidates.append(ts_val)
+    return max(candidates) if candidates else None
+
+
+def _reset_risk_for_sprint_bullet(risk: Any, ledger: Any, baseline_ts: Optional[float], dash_state: Any) -> None:
+    """Clear daily drawdown / consecutive loss pauses when Sprint unlocks Bullet 2 or finishes cleanly."""
+    risk.daily_pnl = 0.0
+    risk.daily_trades = 0
+    risk.session_peak_pnl = 0.0
+    risk.consecutive_losses = 0
+    risk.pause_until_window_idx = 0
+    risk.session_shutdown_active = False
+    risk.session_shutdown_reason = ""
+    risk.clear_timed_cooldown()
+    recent_trades = ledger.get_recent_trades(limit=500)
+    risk.hydrate_session_trades(recent_trades, min_ts=baseline_ts)
+    dash_state.session_shutdown_active = risk.session_shutdown_active
+    dash_state.session_shutdown_reason = risk.session_shutdown_reason
+    dash_state.cooldown_until_ts = risk.cooldown_until_ts
+    dash_state.cooldown_reason = risk.cooldown_reason
+
+
+def _maybe_init_live_sprint(
+    *,
+    is_live: bool,
+    capital_mgr: Any,
+    dash_state: Any,
+    tg_alerter: Optional[Any] = None,
+    live_tg_label: str = "LIVE",
+    current_ts: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    if not is_live or not hasattr(capital_mgr, "ensure_sprint_initialized"):
+        return None
+    evt = capital_mgr.ensure_sprint_initialized(current_ts=current_ts)
+    if not evt:
+        return None
+    dash_state.add_log(
+        "CONTROL",
+        f"Sprint Bullet 1 started: Active=${evt['active_usd']:.2f} -> ${evt['target_usd']:.2f} (Protected=${evt['protected_usd']:.2f})",
+    )
+    if tg_alerter and hasattr(tg_alerter, "send_live_sprint_alert"):
+        tg_alerter.send_live_sprint_alert(
+            event=evt["event"],
+            bullet=int(evt["bullet"]),
+            active_usd=float(evt["active_usd"]),
+            protected_usd=float(evt["protected_usd"]),
+            total_usd=float(evt["total_usd"]),
+            target_usd=float(evt["target_usd"]),
+            label=live_tg_label,
+        )
+    return evt
+
+
+def _maybe_advance_live_sprint(
+    *,
+    is_live: bool,
+    capital_mgr: Any,
+    ledger: Any,
+    risk: Any,
+    dash_state: Any,
+    net_pnl_usd: float,
+    tg_alerter: Optional[Any] = None,
+    live_tg_label: str = "LIVE",
+    current_ts: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    if not is_live or not hasattr(capital_mgr, "evaluate_sprint_after_settlement"):
+        return None
+    evt = capital_mgr.evaluate_sprint_after_settlement(net_pnl_usd=net_pnl_usd, current_ts=current_ts)
+    if not evt:
+        return None
+    ev_name = evt["event"]
+    if ev_name in ("bullet2_started", "sprint_exhausted"):
+        _reset_risk_for_sprint_bullet(risk, ledger, evt.get("ts"), dash_state)
+    dash_state.add_log(
+        "CONTROL",
+        f"Sprint {ev_name}: Active=${evt['active_usd']:.2f}, Protected=${evt['protected_usd']:.2f}, Total=${evt['total_usd']:.2f}",
+    )
+    if tg_alerter and hasattr(tg_alerter, "send_live_sprint_alert"):
+        tg_alerter.send_live_sprint_alert(
+            event=ev_name,
+            bullet=int(evt["bullet"]),
+            active_usd=float(evt["active_usd"]),
+            protected_usd=float(evt["protected_usd"]),
+            total_usd=float(evt["total_usd"]),
+            target_usd=float(evt["target_usd"]),
+            label=live_tg_label,
+        )
+    return evt
 
 
 def _maybe_activate_equity_anchor(
@@ -510,6 +611,13 @@ async def run_paper(
         c10_floor_small_account_usd=config.risk.c10_floor_small_account_usd,
         c08_ema_trades=config.risk.c08_ema_trades,
         c08_min_multiplier=config.risk.c08_min_multiplier,
+        sprint_enabled=getattr(config.risk, "sprint_enabled", False),
+        sprint_id=getattr(config.risk, "sprint_id", "sprint_10_to_20"),
+        sprint_active_seed_usd=getattr(config.risk, "sprint_active_seed_usd", 10.0),
+        sprint_target_active_usd=getattr(config.risk, "sprint_target_active_usd", 20.0),
+        sprint_roll_fraction=getattr(config.risk, "sprint_roll_fraction", 0.985),
+        sprint_max_stake_usd=getattr(config.risk, "sprint_max_stake_usd", 20.50),
+        sprint_max_bullets=getattr(config.risk, "sprint_max_bullets", 2),
     )
     budget_calc = DynamicTradeBudgetCalculator(
         min_order_usd=1.0,
@@ -585,8 +693,9 @@ async def run_paper(
     health = FeedHealthTracker(config.feeds.max_feed_staleness_sec, max_divergence_pct=config.feeds.max_divergence_pct)
     risk = RiskManager(config.risk)
     reset_ts = capital_mgr.ledger.get_latest_equity_reset_ts()
+    risk_min_ts = _get_effective_risk_baseline_ts(capital_mgr, config.risk)
     recent_trades = ledger.get_recent_trades(limit=500)
-    risk.hydrate_session_trades(recent_trades, min_ts=reset_ts)
+    risk.hydrate_session_trades(recent_trades, min_ts=risk_min_ts)
     dash_state.session_baseline_ts = reset_ts
     dash_state.session_shutdown_active = risk.session_shutdown_active
     dash_state.session_shutdown_reason = risk.session_shutdown_reason
@@ -600,6 +709,18 @@ async def run_paper(
         is_live=is_live,
         demo=demo,
     )
+    if is_live and hydrated_open_trades == [] and capital_mgr.is_sprint_active():
+        _maybe_advance_live_sprint(
+            is_live=True,
+            capital_mgr=capital_mgr,
+            ledger=ledger,
+            risk=risk,
+            dash_state=dash_state,
+            net_pnl_usd=0.0,
+            tg_alerter=tg_alerter,
+            live_tg_label=live_tg_label,
+            current_ts=time.time(),
+        )
     risk.sync_open_exposure(engine.get_open_exposure())
 
     if is_live:
@@ -625,6 +746,14 @@ async def run_paper(
                 )
                 if anchored_seed is not None:
                     starting_equity_usd = anchored_seed
+                _maybe_init_live_sprint(
+                    is_live=True,
+                    capital_mgr=capital_mgr,
+                    dash_state=dash_state,
+                    tg_alerter=tg_alerter,
+                    live_tg_label=live_tg_label,
+                    current_ts=now_boot,
+                )
             else:
                 log.info(
                     "Startup live wallet sync deferred (open_trades=%d, since_settle=%.1fs) -> retaining CapitalManager Total=$%.2f",
@@ -993,6 +1122,14 @@ async def run_paper(
                         )
                         if anchored_seed is not None:
                             starting_equity_usd = anchored_seed
+                        _maybe_init_live_sprint(
+                            is_live=True,
+                            capital_mgr=capital_mgr,
+                            dash_state=dash_state,
+                            tg_alerter=tg_alerter,
+                            live_tg_label=live_tg_label,
+                            current_ts=now,
+                        )
                         dash_cap = _build_capital_dash_payload(
                             capital_mgr,
                             engine,
@@ -1402,6 +1539,8 @@ async def run_paper(
                         model_prob=getattr(strat, "last_model_prob", 0.94),
                     )
                     max_cap = float(config.live.micro_stake_cap_usd or 25.0) if is_live else float(capital_mgr.vault_max_stake_usd)
+                    if is_live and hasattr(capital_mgr, "is_sprint_active") and capital_mgr.is_sprint_active():
+                        max_cap = max(max_cap, float(getattr(capital_mgr, "sprint_max_stake_usd", 20.50)))
                     strat.set_dynamic_budgets(cur_edge_b, 0.0, max_cap_usd=max_cap)
                     if cur_edge_b >= 1.0:
                         dash_state.stake_usd = cur_edge_b
@@ -1453,7 +1592,10 @@ async def run_paper(
                             if live_edge_b < 1.0 or capital_mgr.state.active_capital < 1.0:
                                 skip_live_tick = not bool(strat.has_traded and strat.active_position)
                             else:
-                                strat.set_dynamic_budgets(live_edge_b, 0.0, max_cap_usd=float(config.live.micro_stake_cap_usd or 25.0))
+                                live_cap = float(config.live.micro_stake_cap_usd or 25.0)
+                                if hasattr(capital_mgr, "is_sprint_active") and capital_mgr.is_sprint_active():
+                                    live_cap = max(live_cap, float(getattr(capital_mgr, "sprint_max_stake_usd", 20.50)))
+                                strat.set_dynamic_budgets(live_edge_b, 0.0, max_cap_usd=live_cap)
                                 dash_state.stake_usd = live_edge_b
                         else:
                             strat.set_dynamic_budgets(float(config.strategy.stake_usd), 0.0)
@@ -1540,6 +1682,17 @@ async def run_paper(
                                         log.info("[LIVE_EARLY_EXIT_SETTLED] %s net_pnl=$%+.2f payout=$%.2f", settle_id, closed_pos.realized_pnl_usd, closed_pos.payout_usd)
                                     except Exception as e:
                                         log.error("Failed to process live early exit settlement %s: %s", settle_id, e)
+                                    _maybe_advance_live_sprint(
+                                        is_live=True,
+                                        capital_mgr=capital_mgr,
+                                        ledger=ledger,
+                                        risk=risk,
+                                        dash_state=dash_state,
+                                        net_pnl_usd=float(closed_pos.realized_pnl_usd),
+                                        tg_alerter=tg_alerter,
+                                        live_tg_label=live_tg_label,
+                                        current_ts=now,
+                                    )
                                     dash_cap = _build_capital_dash_payload(
                                         capital_mgr,
                                         engine,
@@ -1966,6 +2119,17 @@ async def run_paper(
                                 if cancelled_cnt > 0:
                                     log.info("Cancelled %d unfilled pending orders due to daily shutdown", cancelled_cnt)
 
+                            _maybe_advance_live_sprint(
+                                is_live=True,
+                                capital_mgr=capital_mgr,
+                                ledger=ledger,
+                                risk=risk,
+                                dash_state=dash_state,
+                                net_pnl_usd=float(settled_pos.realized_pnl_usd),
+                                tg_alerter=tg_alerter,
+                                live_tg_label=live_tg_label,
+                                current_ts=now,
+                            )
                             dash_cap = _build_capital_dash_payload(
                                 capital_mgr,
                                 engine,

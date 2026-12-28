@@ -343,6 +343,13 @@ class RiskConfig:
     session_profit_target_usd: Optional[float] = None
     trailing_arm_usd: Optional[float] = None
     trailing_drop_usd: Optional[float] = None
+    sprint_enabled: bool = False
+    sprint_id: str = "sprint_10_to_20"
+    sprint_active_seed_usd: float = 10.0
+    sprint_target_active_usd: float = 20.0
+    sprint_roll_fraction: float = 0.985
+    sprint_max_stake_usd: float = 20.50
+    sprint_max_bullets: int = 2
 
     @classmethod
     def from_env(cls) -> RiskConfig:
@@ -376,6 +383,13 @@ class RiskConfig:
             session_profit_target_usd=_get_opt_float("SESSION_PROFIT_TARGET_USD"),
             trailing_arm_usd=_get_opt_float("TRAILING_ARM_USD"),
             trailing_drop_usd=_get_opt_float("TRAILING_DROP_USD"),
+            sprint_enabled=_get_env_val("SPRINT_ENABLED", False, bool),
+            sprint_id=os.getenv("SPRINT_ID", "sprint_10_to_20"),
+            sprint_active_seed_usd=_get_env_val("SPRINT_ACTIVE_SEED_USD", 10.0, float),
+            sprint_target_active_usd=_get_env_val("SPRINT_TARGET_ACTIVE_USD", 20.0, float),
+            sprint_roll_fraction=_get_env_val("SPRINT_ROLL_FRACTION", 0.985, float),
+            sprint_max_stake_usd=_get_env_val("SPRINT_MAX_STAKE_USD", 20.50, float),
+            sprint_max_bullets=_get_env_val("SPRINT_MAX_BULLETS", 2, int),
         )
 
 

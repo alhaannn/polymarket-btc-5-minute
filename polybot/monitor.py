@@ -241,6 +241,38 @@ class TelegramAlerter:
         ])
         return self.send_html(msg)
 
+    def send_live_sprint_alert(
+        self,
+        event: str,
+        bullet: int,
+        active_usd: float,
+        protected_usd: float,
+        total_usd: float,
+        target_usd: float,
+        label: str = "M08·SPRINT",
+    ) -> bool:
+        if event == "bullet1_started":
+            title = "⚡ Sprint Bullet 1 Started"
+            detail = f"Rolling <code>Active ${active_usd:.2f} → ${target_usd:.2f}</code> · Reserve locked at <code>${protected_usd:.2f}</code>"
+        elif event == "bullet2_started":
+            title = "🔄 Bullet 1 Loss → Bullet 2 Activated"
+            detail = f"Reserve unlocked into <code>Active ${active_usd:.2f} → ${target_usd:.2f}</code> (Remnant <code>${protected_usd:.2f}</code>)"
+        elif event == "sprint_completed":
+            title = "🏁 Sprint Target Reached!"
+            detail = f"Target <b>${target_usd:.2f}</b> hit! Total <b>${total_usd:.2f}</b> → Reverted safely to <code>C11+C08</code>"
+        else:
+            title = "🛑 Sprint Exhausted (2 Bullets Used)"
+            detail = f"Total <code>${total_usd:.2f}</code> unlocked → Reverted cleanly to standard <code>C11+C08</code>"
+        msg = "\n".join([
+            f"<b>LIVE · {html.escape(label)}</b> · <i>{title}</i>",
+            "",
+            "<blockquote>"
+            f"{detail}\n"
+            f"Pool     Active <code>${active_usd:.2f}</code> · Prot <code>${protected_usd:.2f}</code> · Total <code>${total_usd:.2f}</code>"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
     def send_trade_alert(
         self,
         slug: str,
