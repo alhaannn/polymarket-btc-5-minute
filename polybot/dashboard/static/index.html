@@ -477,6 +477,45 @@
         </div>
       </div>
 
+      <!-- 2-Bullet Compounding Sprint Monitor (Shown when SPRINT_ENABLED=true) -->
+      <div class="sprint-strip sprint-strip--active" id="strip-sprint-progress" style="display: none;">
+        <div class="sprint-strip-header">
+          <div class="sprint-title-group">
+            <span class="sprint-live-badge" id="badge-sprint-bullet">
+              <span class="sprint-pulse-dot" id="dot-sprint-pulse"></span>
+              <span id="txt-sprint-badge">SPRINT BULLET 1 / 2 &bull; ACTIVE</span>
+            </span>
+            <span class="sprint-subtitle" id="val-sprint-title">98.5% ROLL COMPOUNDING ($10.00 &rarr; $20.00) &bull; AUTO-REVERTS TO C11+C08</span>
+          </div>
+          <div class="sprint-header-right">
+            <span class="sprint-pct-pill" id="val-sprint-pct">0.0%</span>
+            <span class="sprint-meta-text" id="val-sprint-meta">Active $10.00 / $20.00 ($10.00 left) &bull; Reserve $11.46</span>
+          </div>
+        </div>
+
+        <div class="sprint-track-wrap">
+          <div class="sprint-progress-track">
+            <div class="sprint-progress-fill" id="fill-sprint-progress" style="width: 0%;">
+              <div class="sprint-shimmer"></div>
+              <div class="sprint-spark"></div>
+            </div>
+          </div>
+          <div class="sprint-checkpoints" id="container-sprint-checkpoints">
+            <div class="sprint-cp is-reached" data-step="0" id="sprint-cp-0"><span class="sprint-cp-dot"></span><span class="sprint-cp-lbl">$10.00</span></div>
+            <div class="sprint-cp" data-step="25" id="sprint-cp-25"><span class="sprint-cp-dot"></span><span class="sprint-cp-lbl">$12.50</span></div>
+            <div class="sprint-cp" data-step="50" id="sprint-cp-50"><span class="sprint-cp-dot"></span><span class="sprint-cp-lbl">$15.00</span></div>
+            <div class="sprint-cp" data-step="75" id="sprint-cp-75"><span class="sprint-cp-dot"></span><span class="sprint-cp-lbl">$17.50</span></div>
+            <div class="sprint-cp" data-step="100" id="sprint-cp-100"><span class="sprint-cp-dot"></span><span class="sprint-cp-lbl">$20.00 C11+C08</span></div>
+          </div>
+        </div>
+
+        <div class="sprint-bullets-footer">
+          <span class="sprint-bullet-chip sprint-chip-active" id="chip-sprint-b1">Bullet 1: $10.00 Active (Rolling $9.85+)</span>
+          <span class="sprint-bullet-chip sprint-chip-locked" id="chip-sprint-b2">Bullet 2 Reserve: $11.46 Locked</span>
+          <span class="sprint-revert-note" id="txt-sprint-revert-note">Target >= $20.00 merges pools &amp; reverts to C11+C08</span>
+        </div>
+      </div>
+
       <!-- Dynamic Milestone & Tier Progression Gauge -->
       <div class="milestone-progression-panel" id="panel-milestone-progression">
         <div class="progression-header">

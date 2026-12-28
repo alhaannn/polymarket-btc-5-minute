@@ -1592,31 +1592,132 @@ function renderCapital(cap) {
     }
   }
 
+  const sp = cap.sprint_status || {};
+  const isSprintEnabled = Boolean(sp.enabled);
+  const isSprintActive = Boolean(sp.active);
+  const isSprintCompleted = Boolean(sp.completed);
+  const isSprintExhausted = Boolean(sp.exhausted);
+  const sprintBullet = Number(sp.bullet || 0);
+  const sprintMaxBullets = Number(sp.max_bullets || 2);
+  const sprintSeed = Number(sp.active_seed_usd || 10.0);
+  const sprintTarget = Number(sp.target_active_usd || 20.0);
+  const sprintRollPct = (Number(sp.roll_fraction || 0.985) * 100).toFixed(1);
+
   const protEl = document.getElementById('val-cap-protected');
   const protSubEl = document.getElementById('val-cap-protected-sub');
   const protLblEl = document.getElementById('lbl-cap-protected');
   if (protEl) {
     protEl.textContent = `$${protCap.toFixed(2)}`;
     if (protLblEl) {
-      protLblEl.textContent = isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital');
+      protLblEl.textContent = isSprintActive
+        ? (sprintBullet === 1 ? 'Protected Reserve (Bullet 2)' : 'Protected Remnant')
+        : (isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital'));
     }
     if (protSubEl) {
-      protSubEl.textContent = isVault10
-        ? '8.75% swept at each +$5 milestone (immune to losses)'
-        : (isRegimeKelly ? 'C11 Regime-Kelly: 100% active ($1 floor < $10)'
-          : (isInverseRisk ? 'C7 Inverse-Risk: 100% active ($1 floor < $10)'
-            : (isSmooth10 ? 'C2 Smooth 10%: 100% stays in Active pool'
-              : (isVolAdapt ? 'C5 Vol-Adapt: 100% stays in Active pool'
-                : (isEdge ? 'Flat-stake forward validation (no vault lock)' : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone'))))));
+      protSubEl.textContent = isSprintActive
+        ? (sprintBullet === 1
+          ? `Shielded from Bullet 1 losses (unlocks if Bullet 1 loses)`
+          : `Saved outside Bullet 2 (${sprintMaxBullets}/${sprintMaxBullets} active)`)
+        : (isVault10
+          ? '8.75% swept at each +$5 milestone (immune to losses)'
+          : (isRegimeKelly ? 'C11 Regime-Kelly: 100% active ($1 floor < $10)'
+            : (isInverseRisk ? 'C7 Inverse-Risk: 100% active ($1 floor < $10)'
+              : (isSmooth10 ? 'C2 Smooth 10%: 100% stays in Active pool'
+                : (isVolAdapt ? 'C5 Vol-Adapt: 100% stays in Active pool'
+                  : (isEdge ? 'Flat-stake forward validation (no vault lock)' : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone')))))));
     }
   }
 
   const edgeCapPanel = document.getElementById('panel-edge-capital');
   const msPanel = document.getElementById('panel-milestone-progression');
   const vaultStrip = document.getElementById('strip-vault-progress');
+  const sprintStrip = document.getElementById('strip-sprint-progress');
   if (edgeCapPanel) edgeCapPanel.style.display = isEdge ? '' : 'none';
   if (msPanel) msPanel.style.display = isEdge ? 'none' : '';
   if (vaultStrip) vaultStrip.style.display = (isEdge && isVault10) ? '' : 'none';
+  if (sprintStrip) {
+    sprintStrip.style.display = (isEdge && isSprintEnabled && (sprintBullet > 0 || isSprintCompleted || isSprintExhausted)) ? '' : 'none';
+    if (sprintStrip.style.display !== 'none') {
+      sprintStrip.className = 'sprint-strip ' + (
+        isSprintCompleted ? 'sprint-strip--completed'
+          : (isSprintExhausted ? 'sprint-strip--exhausted'
+            : (sprintBullet >= 2 ? 'sprint-strip--bullet2' : 'sprint-strip--active'))
+      );
+      const spRange = Math.max(1.0, sprintTarget - sprintSeed);
+      const rawPct = isSprintCompleted ? 100.0 : (((actCap - sprintSeed) / spRange) * 100.0);
+      const spPct = Math.min(100.0, Math.max(0.0, rawPct));
+      const spLeft = isSprintCompleted ? 0.0 : Math.max(0.0, sprintTarget - actCap);
+
+      const spBadgeTxt = document.getElementById('txt-sprint-badge');
+      const spTitleEl = document.getElementById('val-sprint-title');
+      const spPctEl = document.getElementById('val-sprint-pct');
+      const spMetaEl = document.getElementById('val-sprint-meta');
+      const spFillEl = document.getElementById('fill-sprint-progress');
+      const chipB1 = document.getElementById('chip-sprint-b1');
+      const chipB2 = document.getElementById('chip-sprint-b2');
+      const spNote = document.getElementById('txt-sprint-revert-note');
+
+      if (spBadgeTxt) {
+        spBadgeTxt.textContent = isSprintCompleted
+          ? `SPRINT COMPLETE • TARGET HIT`
+          : (isSprintExhausted
+            ? `SPRINT STOPPED • ${sprintMaxBullets}/${sprintMaxBullets} BULLETS USED`
+            : `SPRINT BULLET ${sprintBullet} / ${sprintMaxBullets} • ${sprintBullet >= 2 ? 'RECOVERY' : 'ACTIVE'}`);
+      }
+      if (spTitleEl) {
+        spTitleEl.textContent = isSprintCompleted
+          ? `TARGET $${sprintTarget.toFixed(2)} REACHED • MERGED POOLS & REVERTED TO C11+C08`
+          : (isSprintExhausted
+            ? `BOTH BULLETS ENDED • RELEASED REMAINDER & REVERTED TO C11+C08`
+            : `${sprintRollPct}% ROLL COMPOUNDING ($${sprintSeed.toFixed(0)} → $${sprintTarget.toFixed(0)}) • AUTO-REVERTS TO C11+C08`);
+      }
+      if (spPctEl) spPctEl.textContent = `${spPct.toFixed(1)}%`;
+      if (spMetaEl) {
+        spMetaEl.textContent = isSprintCompleted
+          ? `Total Equity $${totEq.toFixed(2)} • Back to safe C11+C08`
+          : `Active $${actCap.toFixed(2)} / $${sprintTarget.toFixed(2)} ($${spLeft.toFixed(2)} left) • Reserve $${protCap.toFixed(2)}`;
+      }
+      if (spFillEl) spFillEl.style.width = `${spPct.toFixed(1)}%`;
+
+      document.querySelectorAll('#container-sprint-checkpoints .sprint-cp').forEach((node) => {
+        const thresh = Number(node.getAttribute('data-step') || 0);
+        if (spPct + 0.05 >= thresh) node.classList.add('is-reached');
+        else node.classList.remove('is-reached');
+      });
+
+      const curStakeShown = Number(cap.current_initial_budget || 0);
+      if (chipB1 && chipB2) {
+        if (isSprintCompleted) {
+          chipB1.className = 'sprint-bullet-chip sprint-chip-done';
+          chipB1.textContent = (sprintBullet <= 1) ? `Bullet 1: Won Target ($${totEq.toFixed(2)})` : 'Bullet 1: Lost';
+          chipB2.className = 'sprint-bullet-chip sprint-chip-done';
+          chipB2.textContent = (sprintBullet >= 2) ? `Bullet 2: Recovered Target ($${totEq.toFixed(2)})` : 'Bullet 2: Preserved & Merged';
+        } else if (isSprintExhausted) {
+          chipB1.className = 'sprint-bullet-chip sprint-chip-spent';
+          chipB1.textContent = 'Bullet 1: Ended on Loss';
+          chipB2.className = 'sprint-bullet-chip sprint-chip-spent';
+          chipB2.textContent = `Bullet 2: Ended (Active $${actCap.toFixed(2)})`;
+        } else if (sprintBullet >= 2) {
+          chipB1.className = 'sprint-bullet-chip sprint-chip-spent';
+          chipB1.textContent = 'Bullet 1: Ended on Loss';
+          chipB2.className = 'sprint-bullet-chip sprint-chip-active';
+          chipB2.textContent = `Bullet 2 Recovery: $${actCap.toFixed(2)} Active (Next $${curStakeShown.toFixed(2)})`;
+        } else {
+          chipB1.className = 'sprint-bullet-chip sprint-chip-active';
+          chipB1.textContent = `Bullet 1: $${actCap.toFixed(2)} Active (Next $${curStakeShown.toFixed(2)})`;
+          chipB2.className = 'sprint-bullet-chip sprint-chip-locked';
+          chipB2.textContent = `Bullet 2 Reserve: $${protCap.toFixed(2)} Protected`;
+        }
+      }
+      if (spNote) {
+        spNote.textContent = isSprintCompleted
+          ? 'Sprint auto-disabled; running normal C11+C08'
+          : (isSprintExhausted
+            ? 'Hard-stopped after 2 bullets; reverted to C11+C08'
+            : (sprintBullet >= 2 ? 'Hard-stops after Bullet 2 & reverts to C11+C08' : `Target >= $${sprintTarget.toFixed(2)} merges pools & reverts to C11+C08`));
+      }
+    }
+  }
   const curVolReg = (typeof dashState !== 'undefined' && dashState && dashState.edge_telemetry && dashState.edge_telemetry.vol_regime) || 'low';
   const volAdaptPct = curVolReg === 'low' ? '12%' : (curVolReg === 'medium' ? '9%' : '5%');
   if (isEdge) {
@@ -1626,7 +1727,9 @@ function renderCapital(cap) {
     const stakeVal = Number(rawStake);
     const seedStakeEl = document.getElementById('val-edge-seed-stake');
     if (seedStakeEl) {
-      if (isVault10 || isSmooth10 || isRegimeKelly || isInverseRisk) {
+      if (isSprintActive) {
+        seedStakeEl.textContent = `Sprint B${sprintBullet}/${sprintMaxBullets} • $${stakeVal.toFixed(2)} Roll (${sprintRollPct}% Active)`;
+      } else if (isVault10 || isSmooth10 || isRegimeKelly || isInverseRisk) {
         const c10St = cap.c10_status || {};
         const modeTxt = isVault10 ? '10% Active' : (isRegimeKelly ? 'C11 Kelly' : (isInverseRisk ? 'C7 InvRisk' : '10% Smooth'));
         const stakeDesc = (isLive && actCap < 1.0)
@@ -1683,13 +1786,17 @@ function renderCapital(cap) {
     }
     const msPillEdge = document.getElementById('pill-cap-ms44');
     if (msPillEdge) {
-      msPillEdge.className = (stakeVal <= 0 && cap.c10_status && cap.c10_status.daily_paused) ? 'status-pill status-stopped' : 'status-pill status-running';
-      msPillEdge.textContent = isVault10
-        ? (rOv === 'c10_daily_cap' ? `C4+C10 STAKE: $${stakeVal.toFixed(2)}` : `C4 VAULT 10%: $${stakeVal.toFixed(2)}`)
-        : (isRegimeKelly ? `C11 KELLY: $${stakeVal.toFixed(2)}`
-          : (isInverseRisk ? `C7 INV-RISK: $${stakeVal.toFixed(2)}`
-            : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
-              : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`))));
+      msPillEdge.className = isSprintActive
+        ? 'status-pill status-running sprint-pill-active'
+        : ((stakeVal <= 0 && cap.c10_status && cap.c10_status.daily_paused) ? 'status-pill status-stopped' : 'status-pill status-running');
+      msPillEdge.textContent = isSprintActive
+        ? `SPRINT B${sprintBullet} ROLL: $${stakeVal.toFixed(2)}`
+        : (isVault10
+          ? (rOv === 'c10_daily_cap' ? `C4+C10 STAKE: $${stakeVal.toFixed(2)}` : `C4 VAULT 10%: $${stakeVal.toFixed(2)}`)
+          : (isRegimeKelly ? `C11 KELLY: $${stakeVal.toFixed(2)}`
+            : (isInverseRisk ? `C7 INV-RISK: $${stakeVal.toFixed(2)}`
+              : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
+                : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`)))));
     }
     if (isVault10) {
       const nextMs = Number(cap.vault_next_milestone_usd || (seedBase + 5.0));
@@ -1710,7 +1817,12 @@ function renderCapital(cap) {
   const optBEl = document.getElementById('val-cap-option-b');
   const optBSubEl = document.getElementById('val-cap-option-b-sub');
   if (optBEl) {
-    if (isVault10) {
+    if (isSprintActive) {
+      if (optBLblEl) optBLblEl.textContent = `Sprint Bullet ${sprintBullet}/${sprintMaxBullets}`;
+      optBEl.textContent = `${sprintRollPct}% ROLL`;
+      optBEl.className = sprintBullet >= 2 ? 'metric-large text-gold' : 'metric-large text-green';
+      if (optBSubEl) optBSubEl.textContent = `Target $${sprintTarget.toFixed(2)} • Reverts to C11+C08`;
+    } else if (isVault10) {
       const nextMs = Number(cap.vault_next_milestone_usd || (seedBase + 5.0));
       const away = Math.max(0, nextMs - actCap);
       if (optBLblEl) optBLblEl.textContent = 'Next Vault Sweep';

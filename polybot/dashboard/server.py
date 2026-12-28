@@ -286,6 +286,8 @@ def create_dashboard_app(
             cap_dict["unsettled_funds"] = round(open_exp, 2)
             if hasattr(capital_mgr, "get_c10_status"):
                 cap_dict["c10_status"] = capital_mgr.get_c10_status()
+            if hasattr(capital_mgr, "get_sprint_status"):
+                cap_dict["sprint_status"] = capital_mgr.get_sprint_status()
         cap_dict["execution_mode"] = getattr(state, "execution_mode", "paper")
         return secure_response(JSONResponse(cap_dict))
 

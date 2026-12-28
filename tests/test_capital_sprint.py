@@ -189,3 +189,35 @@ def test_sprint_budget_validator_accepts_full_roll_stakes(tmp_path):
     )
     assert res.allowed is True
     assert math.isclose(res.approved_budget_usd, stake, abs_tol=1e-6)
+
+
+def test_dashboard_capital_exposes_sprint_status_and_card(tmp_path):
+    from starlette.testclient import TestClient
+    from polybot.dashboard.server import create_dashboard_app
+    from polybot.dashboard.state import DashboardState
+
+    db, mgr = _make_sprint_mgr(tmp_path, total_usd=21.47, sprint_enabled=True)
+    mgr.ensure_sprint_initialized(current_ts=1_798_500_000.0)
+    ledger = TradeLedger(db)
+    state = DashboardState()
+    state.execution_mode = "live"
+    state.strategy_name = "edge"
+    state.sizing_mode = "regime_kelly"
+    app = create_dashboard_app(state, ledger, capital_mgr=mgr)
+    client = TestClient(app)
+
+    html_resp = client.get("/")
+    assert html_resp.status_code == 200
+    assert "strip-sprint-progress" in html_resp.text
+
+    cap_resp = client.get("/api/capital")
+    assert cap_resp.status_code == 200
+    data = cap_resp.json()
+    assert math.isclose(data["active_capital"], 10.00, abs_tol=1e-6)
+    assert math.isclose(data["protected_capital"], 11.47, abs_tol=1e-6)
+    assert math.isclose(data["current_initial_budget"], 9.85, abs_tol=1e-6)
+    sp = data["sprint_status"]
+    assert sp["enabled"] is True
+    assert sp["active"] is True
+    assert sp["bullet"] == 1
+    assert sp["max_bullets"] == 2
