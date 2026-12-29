@@ -65,7 +65,9 @@ Configure under Kaggle **Add-ons → Secrets** with **Internet = On**:
    - `FORCE_INCLUDE_SPECS` always includes legacy `R46` baselines (`M08__R46`, `M09__R22+R46`, `M09__R07+R46`) plus **`R54_PersistedBidStop`** contenders (`M08__R54`, `M09__R22+R54`, `M09__R07+R54`, `M10__R54`, `M32__R54`, `M33__R54`) head-to-head.
    - Note: Attach refreshed `polymarketbot` repo (or `git clone -b feature/new-5m-strategy` into `/kaggle/working/polymarketbot`) so Kaggle executes latest code.
 2. **Tournament / Custom Benchmark — `06_paper_vs_challengers_benchmark.ipynb`:** Compares EC2 incumbents vs challengers with overfitting diagnostics (`pf_retention_ratio`, `wr_decay_pct`).
-3. **Standalone Modular Notebooks (`00..04`):** `00_s3_etl_to_parquet.ipynb` (ETL only) and `01..04` (individual stage notebooks).
+3. **Live/Paper Exit & ER Ablation — `07_live_paper_exit_and_er_ablation.ipynb` (`exit_and_er_benchmark.py`):** Evaluates `Hold / BidStop / SpotAdv / R46` exits and `KAUFMAN_ER_120S` (`0.00..0.35`) across 4 rolling chronological sub-periods.
+4. **Six Capital-Splitting Bots & Withdrawal Benchmark — `08_six_bots_withdrawal_benchmark.ipynb` (`six_bots_withdrawal_benchmark.py`):** Zero-edit `weekend_incremental` S3 ETL + L2 extraction (`Live M08+ER20+R46P50` + `ER15/ER25/Bid30/SpotAdv50/Paper2`) replaying all **6 Bots** (`Bot 1..6` across `1L MidStop / 2L/d / NoStop`, `$25/$50/$250` caps, `$10/$20` seeds) × **5 Daily Profit-Skim Policies** (`0%`, `20%`, `35%`, `50%`, `Dynamic Milestone Ladder`) + **`$10 / $20 / $35 / $50 / $100 / $250` Daily Withdrawal Schedule** (`10,000`-path MC + `45s` heartbeats), exporting `six_bots_*.csv` pullable via `scripts/fetch_kaggle_results.py --light`.
+5. **Standalone Modular Notebooks (`00..04`):** `00_s3_etl_to_parquet.ipynb` (ETL only) and `01..04` (individual stage notebooks).
 
 ### Validation & Promotion Gates
 - **Two-Tier OOS Sample Standard (`oos_validator.py`):**

@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>6-Bot Worst-5% Survival Floor: 16.6-Day vs 30-Day</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper: #f8fafc;
+      --color-ink: #0f172a;
+      --color-muted: #475569;
+      --color-accent: #c2410c;
+      --font-sans: 'Inter', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', serif;
+      --font-mono: 'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 1.5rem;
+    }
+    .frame { max-width: 1000px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.45rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      margin-bottom: 1.25rem;
+    }
+    svg { width: 100%; min-width: 1000px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Worst-5% Capital Protection &middot; p05 Equity Progression</p>
+    <h1>Worst-5% Account Floor ($): 16.6-Day vs 30-Day Across All 6 Bots</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1000 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="db-6bots-title db-6bots-desc">
+        <title id="db-6bots-title">Worst-5% Account Floor ($): 16.6-Day vs 30-Day Across All 6 Bots</title>
+        <desc id="db-6bots-desc">Horizontal dumbbell chart comparing 5th-percentile worst-case equity at 16.6 days versus 30 days across all six bots on a $0 to $150 scale, ordered descending by 30-day floor.</desc>
+
+        <rect width="100%" height="100%" fill="#f8fafc"/>
+
+        <!-- Domain $0..$150 across x=200..960: x(v) = 200 + (v/150)*760 -->
+        <!-- Vertical gridlines: $0(200), $25(327), $50(453), $75(580), $100(707), $125(833), $150(960) -->
+        <line x1="200" y1="40" x2="200" y2="420" stroke="rgba(15,23,42,0.25)" stroke-width="1"/>
+        <line x1="327" y1="56" x2="327" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+        <line x1="453" y1="56" x2="453" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+        <line x1="580" y1="56" x2="580" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+        <line x1="707" y1="56" x2="707" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+        <line x1="833" y1="56" x2="833" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+        <line x1="960" y1="56" x2="960" y2="408" stroke="rgba(15,23,42,0.08)" stroke-width="0.8"/>
+
+        <text x="200" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$0</text>
+        <text x="327" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$25</text>
+        <text x="453" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$50</text>
+        <text x="580" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$75</text>
+        <text x="707" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$100</text>
+        <text x="833" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$125</text>
+        <text x="960" y="440" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">$150</text>
+        <text x="580" y="456" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" letter-spacing="0.14em" text-anchor="middle">WORST 5% (P05) EQUITY FLOOR IN USD (96.83% WR)</text>
+
+        <!-- 6 Rows, pitch=64 -> y = 76, 140, 204, 268, 332, 396 (ordered by 30d p05 desc) -->
+        <!-- Row 1 (y=76): Bot 5 Half-Kelly 30% + C08 | 16.6d=$26.98 (x=337), 30d=$133.18 (x=875) -->
+        <line x1="337" y1="76" x2="875" y2="76" stroke="rgba(15,23,42,0.55)" stroke-width="1"/>
+        <circle cx="337" cy="76" r="6" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <circle cx="875" cy="76" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="325" y="80" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">$26.98</text>
+        <text x="887" y="80" fill="#c2410c" font-size="8" font-weight="600" font-family="'Geist Mono', monospace">$133.18 (Top Floor)</text>
+        <text x="188" y="80" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 5 &middot; 30% Kelly+C08</text>
+
+        <!-- Row 2 (y=140): Bot 6 33/67 4w | 16.6d=$22.08 (x=312), 30d=$126.26 (x=840) -->
+        <line x1="312" y1="140" x2="840" y2="140" stroke="rgba(15,23,42,0.55)" stroke-width="1"/>
+        <circle cx="312" cy="140" r="6" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <circle cx="840" cy="140" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="300" y="144" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">$22.08</text>
+        <text x="852" y="144" fill="#475569" font-size="8" font-family="'Geist Mono', monospace">$126.26</text>
+        <text x="188" y="144" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 6 &middot; 33/67 4w</text>
+
+        <!-- Row 3 (y=204): Bot 3 25/75 8w | 16.6d=$22.09 (x=312), 30d=$92.71 (x=670) -->
+        <line x1="312" y1="204" x2="670" y2="204" stroke="rgba(15,23,42,0.55)" stroke-width="1"/>
+        <circle cx="312" cy="204" r="6" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <circle cx="670" cy="204" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="300" y="208" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">$22.09</text>
+        <text x="682" y="208" fill="#475569" font-size="8" font-family="'Geist Mono', monospace">$92.71</text>
+        <text x="188" y="208" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 3 &middot; 25/75 8w</text>
+
+        <!-- Row 4 (y=268): Bot 4 20/80 4w | 16.6d=$20.22 (x=302), 30d=$59.56 (x=502) -->
+        <line x1="302" y1="268" x2="502" y2="268" stroke="rgba(15,23,42,0.55)" stroke-width="1"/>
+        <circle cx="302" cy="268" r="6" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <circle cx="502" cy="268" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="290" y="272" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">$20.22</text>
+        <text x="514" y="272" fill="#475569" font-size="8" font-family="'Geist Mono', monospace">$59.56 (Stress $7.51)</text>
+        <text x="188" y="272" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 4 &middot; 20/80 4w</text>
+
+        <!-- Row 5 (y=332): Bot 1 Kelly 10.5% | 16.6d=$16.94 (x=286), 30d=$32.33 (x=364) -->
+        <line x1="286" y1="332" x2="364" y2="332" stroke="rgba(15,23,42,0.55)" stroke-width="1"/>
+        <circle cx="286" cy="332" r="6" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <circle cx="364" cy="332" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="274" y="336" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">$16.94</text>
+        <text x="376" y="336" fill="#475569" font-size="8" font-family="'Geist Mono', monospace">$32.33 (Lowest DD 36%)</text>
+        <text x="188" y="336" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 1 &middot; Kelly 10.5%</text>
+
+        <!-- Row 6 (y=396): Bot 2 50/50 8w | 16.6d=$1.99, 30d=$1.99 (coincident at x=210) -->
+        <circle cx="210" cy="396" r="6" fill="#c2410c" stroke="#0f172a" stroke-width="1.5"/>
+        <text x="224" y="400" fill="#c2410c" font-size="8" font-family="'Geist Mono', monospace">$1.99 (both 16.6d &amp; 30d &mdash; 90.5% p95 DD crash)</text>
+        <text x="188" y="400" fill="#0f172a" font-size="11" font-weight="600" font-family="'Inter', sans-serif" text-anchor="end">Bot 2 &middot; 50/50 8w</text>
+
+        <!-- Legend -->
+        <circle cx="206" cy="491" r="5" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
+        <text x="218" y="495" fill="#475569" font-size="9" font-family="'Geist Mono', monospace">16.6-DAY P05 FLOOR</text>
+        <circle cx="376" cy="491" r="5" fill="#c2410c" stroke="#0f172a" stroke-width="1"/>
+        <text x="388" y="495" fill="#475569" font-size="9" font-family="'Geist Mono', monospace">30-DAY P05 FLOOR</text>
+        <text x="960" y="495" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="end">ORDERED BY 30-DAY P05 DESC</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

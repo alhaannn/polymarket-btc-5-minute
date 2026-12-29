@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>6-Bot Capital Architecture & Risk Controls</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper: #f8fafc;
+      --color-ink: #0f172a;
+      --color-muted: #475569;
+      --color-accent: #c2410c;
+      --font-sans: 'Inter', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', serif;
+      --font-mono: 'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 1.5rem;
+    }
+    .frame { max-width: 1280px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.45rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2.1rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      margin-bottom: 1.25rem;
+    }
+    svg { width: 100%; min-width: 1280px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture &middot; 6 Capital Families</p>
+    <h1>How the 6 $10 Bots Differ: Kelly Scaling, Win-Loop Pyramids &amp; Guards</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="arch-6bots-title arch-6bots-desc">
+        <title id="arch-6bots-title">How the 6 $10 Bots Differ: Kelly Scaling, Win-Loop Pyramids &amp; Guards</title>
+        <desc id="arch-6bots-desc">Architecture flowchart comparing three strategy families across six bots: continuous fractional Kelly (Bots 1 and 5), 8-win double loops (Bots 2 and 3), and 4-win micro-ratchets (Bots 4 and 6).</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#475569"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#c2410c"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2563eb"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f8fafc"/>
+
+        <!-- Connectors drawn BEFORE nodes -->
+        <!-- Node 0 (x=200, y=316/360/404) -> Family 1, 2, 3 (x=296) -->
+        <path d="M 200 316 L 228 316 A 8 8 0 0 0 236 308 L 236 142 A 8 8 0 0 1 244 134 L 296 134" fill="none" stroke="#c2410c" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <line x1="200" y1="360" x2="296" y2="360" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <path d="M 200 404 L 228 404 A 8 8 0 0 1 236 412 L 236 574 A 8 8 0 0 0 244 582 L 296 582" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+        <!-- Family 1 (552, 134) -> Engine Continuous (664, 174) -->
+        <path d="M 552 134 L 600 134 A 8 8 0 0 1 608 142 L 608 166 A 8 8 0 0 0 616 174 L 664 174" fill="none" stroke="#c2410c" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+
+        <!-- Family 2 (552, 360) -> Engine Prop Loop (664, 480) -->
+        <path d="M 552 360 L 588 360 A 8 8 0 0 1 596 368 L 596 472 A 8 8 0 0 0 604 480 L 664 480" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+        <!-- Family 3 (552, 582) -> Engine Prop Loop (664, 524) -->
+        <path d="M 552 582 L 616 582 A 8 8 0 0 0 624 574 L 624 532 A 8 8 0 0 1 632 524 L 664 524" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+        <!-- Engine Continuous (904, 152) -> Profit Sweep (1012, 188) -->
+        <path d="M 904 152 L 952 152 A 8 8 0 0 1 960 160 L 960 180 A 8 8 0 0 0 968 188 L 1012 188" fill="none" stroke="#c2410c" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <!-- Engine Continuous (904, 196) -> Loss Guard (1012, 496) -->
+        <path d="M 904 196 L 972 196 A 8 8 0 0 1 980 204 L 980 488 A 8 8 0 0 0 988 496 L 1012 496" fill="none" stroke="#2563eb" stroke-width="1.3" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+
+        <!-- Engine Prop Loop (904, 480) -> Profit Sweep (1012, 236) with clean jump over y=480/196? It crosses vertical x=980 at y=236 horizontally with bridge arc! -->
+        <path d="M 904 480 L 932 480 A 8 8 0 0 0 940 472 L 940 244 A 8 8 0 0 1 948 236 L 974 236 A 6 6 0 0 1 986 236 L 1012 236" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+        <!-- Engine Prop Loop (904, 524) -> Loss Guard (1012, 540) -->
+        <path d="M 904 524 L 944 524 A 8 8 0 0 1 952 532 L 952 532 A 8 8 0 0 0 960 540 L 1012 540" fill="none" stroke="#475569" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+        <!-- Arrow Labels -->
+        <rect x="556" y="108" width="88" height="14" rx="2" fill="#f8fafc"/>
+        <text x="600" y="118" fill="#c2410c" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">NO PYRAMID</text>
+
+        <rect x="556" y="332" width="84" height="14" rx="2" fill="#f8fafc"/>
+        <text x="598" y="342" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">8W +100%</text>
+
+        <rect x="560" y="592" width="80" height="14" rx="2" fill="#f8fafc"/>
+        <text x="600" y="602" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">4W +40%</text>
+
+        <rect x="912" y="124" width="88" height="14" rx="2" fill="#f8fafc"/>
+        <text x="956" y="134" fill="#c2410c" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">EVERY TRADE</text>
+
+        <rect x="900" y="296" width="72" height="14" rx="2" fill="#f8fafc"/>
+        <text x="936" y="306" fill="#475569" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">TARGET HIT</text>
+
+        <rect x="912" y="552" width="84" height="14" rx="2" fill="#f8fafc"/>
+        <text x="954" y="562" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">1 LOSS HALT</text>
+
+        <!-- NODES (8 total <= 9) -->
+        <!-- Node 0: Seed -->
+        <rect x="40" y="288" width="160" height="144" rx="6" fill="#f8fafc"/>
+        <rect x="40" y="288" width="160" height="144" rx="6" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.2"/>
+        <rect x="52" y="296" width="44" height="14" rx="2" fill="transparent" stroke="rgba(15,23,42,0.35)" stroke-width="0.8"/>
+        <text x="74" y="306" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">INPUT</text>
+        <text x="120" y="352" fill="#0f172a" font-size="13" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">$10.00 Seed</text>
+        <text x="120" y="372" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">M08_ER20_R46_P50</text>
+        <text x="120" y="388" fill="#64748b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">96.83% WR &middot; $25 Cap</text>
+
+        <!-- Family 1: Kelly (FOCAL ACCENT: Bot 5) -->
+        <rect x="296" y="72" width="256" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="296" y="72" width="256" height="124" rx="6" fill="rgba(194,65,12,0.08)" stroke="#c2410c" stroke-width="1.5"/>
+        <rect x="308" y="80" width="80" height="14" rx="2" fill="transparent" stroke="rgba(194,65,12,0.45)" stroke-width="0.8"/>
+        <text x="348" y="90" fill="#c2410c" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">KELLY FAMILY</text>
+        <text x="424" y="122" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Bot 1 &amp; Bot 5 (Half-Kelly)</text>
+        <text x="424" y="142" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 1: 10.5% Continuous</text>
+        <text x="424" y="158" fill="#c2410c" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 5: 30.0% + C08 (2L/d)</text>
+
+        <!-- Family 2: 8-Win Loop -->
+        <rect x="296" y="296" width="256" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="296" y="296" width="256" height="124" rx="6" fill="#f8fafc" stroke="#475569" stroke-width="1"/>
+        <rect x="308" y="304" width="80" height="14" rx="2" fill="transparent" stroke="rgba(71,85,105,0.40)" stroke-width="0.8"/>
+        <text x="348" y="314" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">8-WIN LOOP</text>
+        <text x="424" y="346" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Bot 2 &amp; Bot 3 Prop Splits</text>
+        <text x="424" y="366" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 2: 50% Active / 50% Prot</text>
+        <text x="424" y="382" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 3: 25% Active / 75% Prot</text>
+
+        <!-- Family 3: 4-Win Ratchet -->
+        <rect x="296" y="520" width="256" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="296" y="520" width="256" height="124" rx="6" fill="#f8fafc" stroke="#475569" stroke-width="1"/>
+        <rect x="308" y="528" width="88" height="14" rx="2" fill="transparent" stroke="rgba(71,85,105,0.40)" stroke-width="0.8"/>
+        <text x="352" y="538" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">4-WIN RATCHET</text>
+        <text x="424" y="570" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Bot 4 &amp; Bot 6 Fast Sweeps</text>
+        <text x="424" y="590" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 4: 20% Active / 80% Vault</text>
+        <text x="424" y="606" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 6: 33% Active / 67% Vault</text>
+
+        <!-- Engine 4: Continuous Fractional Kelly -->
+        <rect x="664" y="112" width="240" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="664" y="112" width="240" height="124" rx="6" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.2"/>
+        <rect x="676" y="120" width="60" height="14" rx="2" fill="transparent" stroke="rgba(15,23,42,0.35)" stroke-width="0.8"/>
+        <text x="706" y="130" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ENGINE</text>
+        <text x="784" y="164" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Flat-% Kelly + C08 EMA</text>
+        <text x="784" y="184" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Cuts 0.5x Under 20-Trade EMA</text>
+        <text x="784" y="200" fill="#c2410c" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">No Midnight Halt on 1st Loss</text>
+
+        <!-- Engine 5: Proportional Roll Loop -->
+        <rect x="664" y="440" width="240" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="664" y="440" width="240" height="124" rx="6" fill="#f1f5f9" stroke="#0f172a" stroke-width="1.2"/>
+        <rect x="676" y="448" width="60" height="14" rx="2" fill="transparent" stroke="rgba(15,23,42,0.35)" stroke-width="0.8"/>
+        <text x="706" y="458" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ENGINE</text>
+        <text x="784" y="492" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">98.5% Active Compounder</text>
+        <text x="784" y="512" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Rescales Active % Every Sweep</text>
+        <text x="784" y="528" fill="#64748b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Min $1.00 &middot; Cap $25.00</text>
+
+        <!-- Outcome 6: Profit Sweep / Scale (FOCAL ACCENT) -->
+        <rect x="1012" y="152" width="228" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="1012" y="152" width="228" height="124" rx="6" fill="rgba(194,65,12,0.08)" stroke="#c2410c" stroke-width="1.4"/>
+        <rect x="1024" y="160" width="60" height="14" rx="2" fill="transparent" stroke="rgba(194,65,12,0.45)" stroke-width="0.8"/>
+        <text x="1054" y="170" fill="#c2410c" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GROWTH</text>
+        <text x="1126" y="202" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Compound &amp; Sweep</text>
+        <text x="1126" y="222" fill="#c2410c" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 5: $365 (30d) &middot; $133 p05</text>
+        <text x="1126" y="238" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 6: $385 (30d) &middot; $126 p05</text>
+
+        <!-- Outcome 7: Daily Loss Guard -->
+        <rect x="1012" y="456" width="228" height="124" rx="6" fill="#f8fafc"/>
+        <rect x="1012" y="456" width="228" height="124" rx="6" fill="#f1f5f9" stroke="#475569" stroke-width="1"/>
+        <rect x="1024" y="464" width="60" height="14" rx="2" fill="transparent" stroke="rgba(71,85,105,0.40)" stroke-width="0.8"/>
+        <text x="1054" y="474" fill="#475569" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GUARD</text>
+        <text x="1126" y="506" fill="#0f172a" font-size="12" font-weight="600" font-family="'Inter', sans-serif" text-anchor="middle">Downside Circuit Stop</text>
+        <text x="1126" y="526" fill="#475569" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bots 2/3/4/6: Stop -&gt; 00:00</text>
+        <text x="1126" y="542" fill="#2563eb" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bot 5: 2 Losses/Day Cap</text>
+
+        <!-- Legend -->
+        <line x1="40" y1="664" x2="1240" y2="664" stroke="rgba(15,23,42,0.12)" stroke-width="1"/>
+        <rect x="40" y="684" width="14" height="10" rx="2" fill="rgba(194,65,12,0.08)" stroke="#c2410c" stroke-width="1.2"/>
+        <text x="62" y="693" fill="#475569" font-size="9" font-family="'Geist Mono', monospace">BOT 5 TOP RISK-ADJUSTED PATH</text>
+        <line x1="276" y1="689" x2="308" y2="689" stroke="#475569" stroke-width="1.3"/>
+        <text x="316" y="693" fill="#475569" font-size="9" font-family="'Geist Mono', monospace">LOOP / SWEEP FLOW</text>
+        <line x1="468" y1="689" x2="500" y2="689" stroke="#2563eb" stroke-width="1.3" stroke-dasharray="5,4"/>
+        <text x="508" y="693" fill="#475569" font-size="9" font-family="'Geist Mono', monospace">C08 + 2-LOSS DAILY GUARD</text>
+        <text x="1240" y="693" fill="#64748b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">ALL 6 BOTS START AT $10.00</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

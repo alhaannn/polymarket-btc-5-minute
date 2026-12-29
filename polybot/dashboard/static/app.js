@@ -323,10 +323,27 @@ function renderState(state) {
   const isDyn = isVault10 || isSmooth10 || isVolAdapt || isRegimeKelly || isInverseRisk;
   const isC10 = rOverlay === 'c10_daily_cap';
   const isC08 = rOverlay === 'c08_equity_ema';
+  const lcStatus = (state.capital && state.capital.live_cell_status) || null;
   const nextStakeUsd = Number((state.capital && state.capital.current_initial_budget !== undefined) ? state.capital.current_initial_budget : (state.stake_usd !== undefined ? state.stake_usd : 1.0));
-  const seedUsd = Number(state.starting_equity_usd || (isDyn ? 10.0 : 50.0));
+  const seedUsd = Number((lcStatus && lcStatus.enabled) ? lcStatus.seed_usd : (state.starting_equity_usd || (isDyn ? 10.0 : 50.0)));
   if (modePill) {
-    if (state.execution_mode === 'live') {
+    if (lcStatus && lcStatus.enabled) {
+      modePill.className = 'status-pill mode-live';
+      modePill.innerHTML = `<span class="status-dot"></span> LIVE CELL • ${escapeHtml(lcStatus.label)}`;
+      modePill.title = `Isolated Real-Money Cell (${lcStatus.cell_id}): $${Number(lcStatus.seed_usd || 0).toFixed(2)} seed.`;
+      document.title = `Polymarket 5m Live Cell (${lcStatus.label})`;
+      if (titleEl) {
+        titleEl.textContent = `Polymarket 5m Live Cell (${lcStatus.label})`;
+      }
+      const fSys = document.getElementById('val-footer-system');
+      const fSafe = document.getElementById('val-footer-safety');
+      if (fSys) fSys.textContent = 'Polymarket 5-Minute Live Cell';
+      if (fSafe) fSafe.textContent = state.execution_mode === 'live'
+        ? '⚡ Live Atomic CLOB Coordinator (Cell Scoped)'
+        : '⚡ Live Cell Mirror (Synced to Live WAL Ledger)';
+      const ordersTab = document.getElementById('tab-orders');
+      if (ordersTab) ordersTab.textContent = 'Cell Live Orders';
+    } else if (state.execution_mode === 'live') {
       modePill.className = 'status-pill mode-live';
       const liveLbl = state.bot_label || (isEdge ? `LIVE • ${variantTag}` : 'LIVE TRADING');
       modePill.innerHTML = `<span class="status-dot"></span> ${escapeHtml(liveLbl)}`;
@@ -372,7 +389,14 @@ function renderState(state) {
       modePill.title = 'Paper trading mode only. No live keys or real orders.';
     }
   }
-  if (isEdge && subTitleEl && telem) {
+  if (isEdge && subTitleEl && lcStatus && lcStatus.enabled) {
+    const modeNote = lcStatus.mode === 'ratchet'
+      ? `${Math.round(Number(lcStatus.active_pct || 0) * 100)}/${Math.round((1 - Number(lcStatus.active_pct || 0)) * 100)} Split • +40% Ratchet C#${lcStatus.cycle_num || 1} • 1L_MidStop`
+      : 'M08 C11+C08 ($1+ Floor)';
+    const wStr = telem ? `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s` : '220–285s';
+    const bStr = telem ? `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}` : '0.87–0.95';
+    subTitleEl.innerHTML = `${escapeHtml(lcStatus.label)} &bull; M08_ER20_R46P50 &bull; ${wStr} [${bStr}] &bull; ${modeNote} ($${nextStakeUsd.toFixed(2)} Next / $${seedUsd.toFixed(2)} Seed)`;
+  } else if (isEdge && subTitleEl && telem) {
     const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
     const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
     const eStr = `${(telem.min_edge * 100).toFixed(1)}%`;
@@ -1557,11 +1581,17 @@ function renderCapital(cap) {
   const isVolAdapt = sMode === 'vol_adapt';
   const isRegimeKelly = sMode === 'regime_kelly';
   const isInverseRisk = sMode === 'inverse_risk';
-  const isDynComp = isVault10 || isSmooth10 || isVolAdapt || isRegimeKelly || isInverseRisk;
-  const seedBase = Number((dashState && dashState.starting_equity_usd) || (isDynComp ? 10.0 : (isEdge ? 50.0 : 11.0)));
+  const lc = cap.live_cell_status || null;
+  const hasLiveCell = Boolean(lc && lc.enabled);
+  const isDynComp = isVault10 || isSmooth10 || isVolAdapt || isRegimeKelly || isInverseRisk || hasLiveCell;
+  const seedBase = Number(hasLiveCell ? lc.seed_usd : ((dashState && dashState.starting_equity_usd) || (isDynComp ? 10.0 : (isEdge ? 50.0 : 11.0))));
   const totalSubEl = document.getElementById('val-cap-total-sub');
   if (totalSubEl) {
-    if (isLive && totEq < 1.0) {
+    if (hasLiveCell) {
+      const diff = totEq - seedBase;
+      const stTxt = lc.paused ? 'PAUSED' : (lc.stopped_today ? '1L STOP (00:00 IST)' : 'ACTIVE');
+      totalSubEl.textContent = `${lc.label} ($${seedBase.toFixed(2)} Seed • Net ${diff >= 0 ? '+' : ''}$${diff.toFixed(2)} • ${stTxt})`;
+    } else if (isLive && totEq < 1.0) {
       totalSubEl.textContent = 'Live Wallet (Awaiting Deposit, Min $1.00)';
     } else if (isLive && !isDynComp) {
       totalSubEl.textContent = 'Live Polymarket Collateral';
@@ -1584,7 +1614,16 @@ function renderCapital(cap) {
     activeEl.textContent = `$${spendable.toFixed(2)}`;
     if (activeSubEl) {
       const reserved = cap.active_funds_reserved !== undefined ? Number(cap.active_funds_reserved) : (Number(cap.open_exposure) || 0);
-      if (isLive) {
+      if (hasLiveCell) {
+        if (lc.paused) {
+          activeSubEl.textContent = `PAUSED • Active Pool $${actCap.toFixed(2)}`;
+        } else if (lc.stopped_today) {
+          activeSubEl.textContent = `1L MIDNIGHT STOP • Resets 00:00 IST`;
+        } else {
+          const pctStr = lc.mode === 'ratchet' ? `${Math.round(Number(lc.active_pct || 0) * 100)}% Active` : 'C11+C08 Active';
+          activeSubEl.textContent = `Next Stake $${Number(lc.next_stake_usd || 0).toFixed(2)} (${pctStr} • Open $${reserved.toFixed(2)})`;
+        }
+      } else if (isLive) {
         activeSubEl.textContent = `Reserved: $${reserved.toFixed(2)} | Live Available: $${spendable.toFixed(2)}`;
       } else {
         activeSubEl.textContent = `Reserved: $${reserved.toFixed(2)} | Total Active: $${actCap.toFixed(2)}`;
@@ -1609,12 +1648,20 @@ function renderCapital(cap) {
   if (protEl) {
     protEl.textContent = `$${protCap.toFixed(2)}`;
     if (protLblEl) {
-      protLblEl.textContent = isSprintActive
-        ? (sprintBullet === 1 ? 'Protected Reserve (Bullet 2)' : 'Protected Remnant')
-        : (isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital'));
+      protLblEl.textContent = hasLiveCell
+        ? (lc.mode === 'ratchet'
+          ? `Protected Profit Vault (${Math.round((1 - Number(lc.active_pct || 0)) * 100)}%)`
+          : 'Protected Vault (C11+C08)')
+        : (isSprintActive
+          ? (sprintBullet === 1 ? 'Protected Reserve (Bullet 2)' : 'Protected Remnant')
+          : (isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital')));
     }
     if (protSubEl) {
-      protSubEl.textContent = isSprintActive
+      protSubEl.textContent = hasLiveCell
+        ? (lc.mode === 'ratchet'
+          ? 'Shielded from active losses • Rebalances at +40% sweep or 00:00 IST'
+          : '100% Active Kelly ($1.00 min • $25.00 cap)')
+        : (isSprintActive
         ? (sprintBullet === 1
           ? `Shielded from Bullet 1 losses (unlocks if Bullet 1 loses)`
           : `Saved outside Bullet 2 (${sprintMaxBullets}/${sprintMaxBullets} active)`)
@@ -1636,8 +1683,64 @@ function renderCapital(cap) {
   if (msPanel) msPanel.style.display = isEdge ? 'none' : '';
   if (vaultStrip) vaultStrip.style.display = (isEdge && isVault10) ? '' : 'none';
   if (sprintStrip) {
-    sprintStrip.style.display = (isEdge && isSprintEnabled && (sprintBullet > 0 || isSprintCompleted || isSprintExhausted)) ? '' : 'none';
-    if (sprintStrip.style.display !== 'none') {
+    const showCellRatchet = Boolean(isEdge && hasLiveCell && lc.mode === 'ratchet');
+    sprintStrip.style.display = (showCellRatchet || (isEdge && isSprintEnabled && (sprintBullet > 0 || isSprintCompleted || isSprintExhausted))) ? '' : 'none';
+    if (showCellRatchet) {
+      const cycStart = Number(lc.cycle_start_active_usd || actCap);
+      const cycTarget = Number(lc.cycle_target_active_usd || (cycStart * 1.4));
+      const cycRange = Math.max(0.10, cycTarget - cycStart);
+      const cycPct = Math.min(100.0, Math.max(0.0, ((actCap - cycStart) / cycRange) * 100.0));
+      const cycLeft = Math.max(0.0, cycTarget - actCap);
+      const activePctInt = Math.round(Number(lc.active_pct || 0) * 100);
+      const vaultPctInt = Math.max(0, 100 - activePctInt);
+      sprintStrip.className = 'sprint-strip ' + (
+        lc.stopped_today ? 'sprint-strip--exhausted'
+          : (lc.paused ? 'sprint-strip--bullet2' : 'sprint-strip--active')
+      );
+      const spBadgeTxt = document.getElementById('txt-sprint-badge');
+      const spTitleEl = document.getElementById('val-sprint-title');
+      const spPctEl = document.getElementById('val-sprint-pct');
+      const spMetaEl = document.getElementById('val-sprint-meta');
+      const spFillEl = document.getElementById('fill-sprint-progress');
+      const chipB1 = document.getElementById('chip-sprint-b1');
+      const chipB2 = document.getElementById('chip-sprint-b2');
+      const spNote = document.getElementById('txt-sprint-revert-note');
+
+      if (spBadgeTxt) {
+        spBadgeTxt.textContent = `CELL CYCLE #${lc.cycle_num || 1} • ${lc.paused ? 'PAUSED' : (lc.stopped_today ? '1L STOP (00:00 IST)' : 'LIVE ACTIVE')}`;
+      }
+      if (spTitleEl) {
+        spTitleEl.textContent = `${lc.label} • +40% RATCHET SWEEP ($${cycStart.toFixed(2)} → $${cycTarget.toFixed(2)})`;
+      }
+      if (spPctEl) spPctEl.textContent = `${cycPct.toFixed(1)}%`;
+      if (spMetaEl) {
+        spMetaEl.textContent = `Active $${actCap.toFixed(2)} / $${cycTarget.toFixed(2)} ($${cycLeft.toFixed(2)} left) • Vault $${protCap.toFixed(2)}`;
+      }
+      if (spFillEl) spFillEl.style.width = `${cycPct.toFixed(1)}%`;
+      document.querySelectorAll('#container-sprint-checkpoints .sprint-cp').forEach((node) => {
+        const thresh = Number(node.getAttribute('data-step') || 0);
+        const stepVal = cycStart + (cycRange * (thresh / 100.0));
+        const lbl = node.querySelector('.sprint-cp-lbl');
+        if (lbl) {
+          lbl.textContent = thresh >= 100 ? `$${stepVal.toFixed(2)} Sweep` : `$${stepVal.toFixed(2)}`;
+        }
+        if (cycPct + 0.05 >= thresh) node.classList.add('is-reached');
+        else node.classList.remove('is-reached');
+      });
+      if (chipB1) {
+        chipB1.className = lc.stopped_today ? 'sprint-bullet-chip sprint-chip-spent' : 'sprint-bullet-chip sprint-chip-active';
+        chipB1.textContent = `Active Pool (${activePctInt}%): $${actCap.toFixed(2)} (Next $${Number(lc.next_stake_usd || 0).toFixed(2)})`;
+      }
+      if (chipB2) {
+        chipB2.className = 'sprint-bullet-chip sprint-chip-locked';
+        chipB2.textContent = `Protected Vault (${vaultPctInt}%): $${protCap.toFixed(2)} Shielded`;
+      }
+      if (spNote) {
+        spNote.textContent = lc.stopped_today
+          ? '1L_MidStop active — resumes automatically at 00:00 IST'
+          : `1L_MidStop Armed (${lc.daily_losses || 0}/${lc.max_daily_losses || 1}) • Roll ${(Number(lc.roll_fraction || 0.985) * 100).toFixed(1)}%`;
+      }
+    } else if (sprintStrip.style.display !== 'none') {
       sprintStrip.className = 'sprint-strip ' + (
         isSprintCompleted ? 'sprint-strip--completed'
           : (isSprintExhausted ? 'sprint-strip--exhausted'
@@ -1727,7 +1830,13 @@ function renderCapital(cap) {
     const stakeVal = Number(rawStake);
     const seedStakeEl = document.getElementById('val-edge-seed-stake');
     if (seedStakeEl) {
-      if (isSprintActive) {
+      if (hasLiveCell) {
+        seedStakeEl.textContent = lc.stopped_today
+          ? `$${seedBase.toFixed(2)} Cell • $0.00 (1L Midnight Stop)`
+          : (lc.paused
+            ? `$${seedBase.toFixed(2)} Cell • PAUSED (Next $${Number(lc.next_stake_usd || 0).toFixed(2)})`
+            : `$${seedBase.toFixed(2)} Cell • $${Number(lc.next_stake_usd || 0).toFixed(2)} Next Stake`);
+      } else if (isSprintActive) {
         seedStakeEl.textContent = `Sprint B${sprintBullet}/${sprintMaxBullets} • $${stakeVal.toFixed(2)} Roll (${sprintRollPct}% Active)`;
       } else if (isVault10 || isSmooth10 || isRegimeKelly || isInverseRisk) {
         const c10St = cap.c10_status || {};
@@ -1750,7 +1859,18 @@ function renderCapital(cap) {
     const vTag = (dashState && dashState.strategy_variant) || (dashState && dashState.execution_mode === 'paper2' ? 'B11' : (dashState && dashState.execution_mode === 'paper1' ? 'B9' : 'B0'));
     const rOv = cap.risk_overlay || 'none';
     if (oosEl) {
-      if (vTag.includes('M08')) {
+      if (hasLiveCell) {
+        if (lc.cell_id === 'bot6_ratchet33') {
+          if (oosLbl) oosLbl.textContent = 'BOT 6 • 22.6D AUDIT';
+          oosEl.textContent = '$121.37 Full (6,501w) | 18G:6R | 95.96% WR';
+        } else if (lc.cell_id === 'bot4_ratchet20') {
+          if (oosLbl) oosLbl.textContent = 'BOT 4 • 22.6D AUDIT';
+          oosEl.textContent = '$98.76 Full (6,501w) | 16G:8R | 95.96% WR';
+        } else {
+          if (oosLbl) oosLbl.textContent = 'INITIAL M08 • 22.6D AUDIT';
+          oosEl.textContent = 'M08 ER>=0.20 + R46 P<=0.50 | C11+C08 ($1+ Floor)';
+        }
+      } else if (vTag.includes('M08')) {
         if (oosLbl) oosLbl.textContent = `${vTag} 17D AUDIT`;
         oosEl.textContent = vTag.includes('Bid30')
           ? '95.8% WR | 2.42 OOS PF | $48.46 MC'
@@ -1786,17 +1906,28 @@ function renderCapital(cap) {
     }
     const msPillEdge = document.getElementById('pill-cap-ms44');
     if (msPillEdge) {
-      msPillEdge.className = isSprintActive
-        ? 'status-pill status-running sprint-pill-active'
-        : ((stakeVal <= 0 && cap.c10_status && cap.c10_status.daily_paused) ? 'status-pill status-stopped' : 'status-pill status-running');
-      msPillEdge.textContent = isSprintActive
-        ? `SPRINT B${sprintBullet} ROLL: $${stakeVal.toFixed(2)}`
-        : (isVault10
-          ? (rOv === 'c10_daily_cap' ? `C4+C10 STAKE: $${stakeVal.toFixed(2)}` : `C4 VAULT 10%: $${stakeVal.toFixed(2)}`)
-          : (isRegimeKelly ? `C11 KELLY: $${stakeVal.toFixed(2)}`
-            : (isInverseRisk ? `C7 INV-RISK: $${stakeVal.toFixed(2)}`
-              : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
-                : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`)))));
+      if (hasLiveCell) {
+        msPillEdge.className = lc.stopped_today
+          ? 'status-pill status-stopped'
+          : (lc.paused ? 'status-pill status-paused' : 'status-pill status-running sprint-pill-active');
+        msPillEdge.textContent = lc.stopped_today
+          ? '1L STOP: 00:00 IST'
+          : (lc.paused
+            ? `CELL PAUSED ($${Number(lc.next_stake_usd || 0).toFixed(2)})`
+            : (lc.mode === 'ratchet' ? `RATCHET C#${lc.cycle_num || 1}: $${stakeVal.toFixed(2)}` : `C11+C08: $${stakeVal.toFixed(2)}`));
+      } else {
+        msPillEdge.className = isSprintActive
+          ? 'status-pill status-running sprint-pill-active'
+          : ((stakeVal <= 0 && cap.c10_status && cap.c10_status.daily_paused) ? 'status-pill status-stopped' : 'status-pill status-running');
+        msPillEdge.textContent = isSprintActive
+          ? `SPRINT B${sprintBullet} ROLL: $${stakeVal.toFixed(2)}`
+          : (isVault10
+            ? (rOv === 'c10_daily_cap' ? `C4+C10 STAKE: $${stakeVal.toFixed(2)}` : `C4 VAULT 10%: $${stakeVal.toFixed(2)}`)
+            : (isRegimeKelly ? `C11 KELLY: $${stakeVal.toFixed(2)}`
+              : (isInverseRisk ? `C7 INV-RISK: $${stakeVal.toFixed(2)}`
+                : (isSmooth10 ? `C2 SMOOTH 10%: $${stakeVal.toFixed(2)}`
+                  : (isVolAdapt ? `C5 VOL-ADAPT ${volAdaptPct}: $${stakeVal.toFixed(2)}` : `FLAT STAKE: $${stakeVal.toFixed(2)}`)))));
+      }
     }
     if (isVault10) {
       const nextMs = Number(cap.vault_next_milestone_usd || (seedBase + 5.0));
@@ -1817,7 +1948,18 @@ function renderCapital(cap) {
   const optBEl = document.getElementById('val-cap-option-b');
   const optBSubEl = document.getElementById('val-cap-option-b-sub');
   if (optBEl) {
-    if (isSprintActive) {
+    if (hasLiveCell) {
+      if (optBLblEl) optBLblEl.textContent = lc.max_daily_losses > 0 ? '1L Midnight Guard' : 'Live Cell Mode';
+      optBEl.textContent = lc.max_daily_losses > 0
+        ? (lc.stopped_today ? 'HALTED (00:00 IST)' : `ARMED (${lc.daily_losses || 0}/${lc.max_daily_losses})`)
+        : 'C11 + C08';
+      optBEl.className = lc.stopped_today ? 'metric-large pnl-negative' : 'metric-large text-green';
+      if (optBSubEl) {
+        optBSubEl.textContent = lc.max_daily_losses > 0
+          ? `Resets 00:00 IST • Roll ${(Number(lc.roll_fraction || 0.985) * 100).toFixed(1)}%`
+          : 'Continuous Kelly • $1.00 min • $25 cap';
+      }
+    } else if (isSprintActive) {
       if (optBLblEl) optBLblEl.textContent = `Sprint Bullet ${sprintBullet}/${sprintMaxBullets}`;
       optBEl.textContent = `${sprintRollPct}% ROLL`;
       optBEl.className = sprintBullet >= 2 ? 'metric-large text-gold' : 'metric-large text-green';

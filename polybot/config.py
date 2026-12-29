@@ -405,6 +405,10 @@ class LiveConfig:
     live_entry_max_attempts: int = 3
     live_entry_retry_cooldown_sec: float = 2.0
     auto_anchor_target_usd: float = 0.0
+    live_cells_enabled: bool = False
+    live_cell_viewer_id: str = ""
+    live_cell_source_db: str = ""
+    live_cell_default_paused: bool = True
 
     @classmethod
     def from_env(cls) -> LiveConfig:
@@ -419,6 +423,10 @@ class LiveConfig:
             live_entry_max_attempts=_get_env_val("LIVE_ENTRY_MAX_ATTEMPTS", 3, int),
             live_entry_retry_cooldown_sec=_get_env_val("LIVE_ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
             auto_anchor_target_usd=_get_env_val("AUTO_ANCHOR_TARGET_USD", 0.0, float),
+            live_cells_enabled=_get_env_val("LIVE_CELLS_ENABLED", False, bool),
+            live_cell_viewer_id=os.getenv("LIVE_CELL_VIEWER_ID", "").strip(),
+            live_cell_source_db=os.getenv("LIVE_CELL_SOURCE_DB", "").strip(),
+            live_cell_default_paused=_get_env_val("LIVE_CELL_DEFAULT_PAUSED", True, bool),
         )
 
     def is_live_authorized(self) -> bool:

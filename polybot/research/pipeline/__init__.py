@@ -25,6 +25,23 @@ from polybot.research.pipeline.incumbent_benchmark import (
     load_cached_challengers,
 )
 from polybot.research.pipeline.progress_monitor import PipelineProgressTracker
+from polybot.research.pipeline.six_bots_withdrawal_benchmark import (
+    MILESTONE_EQUITIES_USD,
+    SIGNAL_TEMPLATES,
+    SIX_BOT_SPECS,
+    WITHDRAWAL_POLICIES,
+    BotStrategySpec,
+    CapitalReplayResult,
+    SignalTemplateSpec,
+    SixBotsBenchmarkConfig,
+    SixBotsBenchmarkResult,
+    SixBotsBenchmarkRunner,
+    TradeReturnEvent,
+    WithdrawalPolicySpec,
+    compute_milestone_withdrawal_schedule,
+    simulate_bot_monte_carlo,
+    simulate_bot_on_events,
+)
 from polybot.research.pipeline.unified_runner import (
     UnifiedPipelineConfig,
     UnifiedPipelineResult,
@@ -57,4 +74,19 @@ __all__ = [
     "CACHED_CHALLENGER_TRIPLES",
     "discover_incumbent_enhancements",
     "load_cached_challengers",
+    "SignalTemplateSpec",
+    "BotStrategySpec",
+    "WithdrawalPolicySpec",
+    "TradeReturnEvent",
+    "CapitalReplayResult",
+    "SIGNAL_TEMPLATES",
+    "SIX_BOT_SPECS",
+    "WITHDRAWAL_POLICIES",
+    "MILESTONE_EQUITIES_USD",
+    "SixBotsBenchmarkConfig",
+    "SixBotsBenchmarkResult",
+    "SixBotsBenchmarkRunner",
+    "simulate_bot_on_events",
+    "simulate_bot_monte_carlo",
+    "compute_milestone_withdrawal_schedule",
 ]

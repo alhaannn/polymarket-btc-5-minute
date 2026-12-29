@@ -20,6 +20,11 @@ from polybot.capital.simulation import (
     SimulationSummary,
     ReplayTradeResult,
 )
+from polybot.capital.live_cells import (
+    DEFAULT_THREE_LIVE_CELLS,
+    LiveCellCoordinator,
+    LiveCellSpec,
+)
 from polybot.capital.soak import (
     PaperTradingSoakRunner,
     SoakTestReport,
@@ -45,4 +50,7 @@ __all__ = [
     "PaperTradingSoakRunner",
     "SoakTestReport",
     "SoakEventLog",
+    "LiveCellSpec",
+    "LiveCellCoordinator",
+    "DEFAULT_THREE_LIVE_CELLS",
 ]

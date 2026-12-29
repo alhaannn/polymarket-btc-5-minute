@@ -38,6 +38,10 @@ LIGHT_ARTIFACTS = frozenset(
         "head_to_head_comparison.json",
         "exit_er_ablation_table.csv",
         "er_block_stability.csv",
+        "six_bots_signal_baselines.csv",
+        "six_bots_full_matrix.csv",
+        "six_bots_mc_summary.csv",
+        "six_bots_withdrawal_schedule.csv",
     }
 )
 

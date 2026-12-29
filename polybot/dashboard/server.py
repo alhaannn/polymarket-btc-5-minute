@@ -47,6 +47,9 @@ def create_dashboard_app(
     capital_mgr: Optional[Any] = None,
     reconciler: Optional[Any] = None,
     auth_mgr: Optional[AuthManager] = None,
+    cell_coord: Optional[Any] = None,
+    viewer_cell_id: Optional[str] = None,
+    snapshot_path: Optional[Path] = None,
 ) -> Starlette:
     """Builds Starlette application for the trading dashboard."""
 
@@ -168,11 +171,43 @@ def create_dashboard_app(
         if auth_err:
             return auth_err
         state_dict = state.to_dict()
-        session_sd = bool(getattr(state, "session_shutdown_active", False))
-        session_sd_reason = getattr(state, "session_shutdown_reason", "")
-        shutdown_active = capital_mgr.is_daily_shutdown_active() if capital_mgr else False
-        shutdown_until = capital_mgr.state.shutdown_until_ts if capital_mgr else None
-        recent_trades = ledger.get_recent_trades(limit=500) if ledger else None
+        if snapshot_path is not None and snapshot_path.exists():
+            try:
+                import json as _json
+                snap = _json.loads(snapshot_path.read_text(encoding="utf-8"))
+                if isinstance(snap, dict):
+                    state_dict.update(snap)
+            except Exception:
+                pass
+
+        if cell_coord is not None and viewer_cell_id:
+            cell = cell_coord.get_cell(viewer_cell_id)
+            recent_trades = cell_coord.get_cell_trades(viewer_cell_id, limit=500)
+            if cell:
+                state_dict["bot_status"] = "PAUSED" if int(cell.get("paused") or 0) else "RUNNING"
+                state_dict["bot_label"] = str(cell.get("label") or viewer_cell_id)
+                state_dict["starting_equity_usd"] = round(int(cell.get("seed_cents") or 0) / 100.0, 2)
+                state_dict["stake_usd"] = cell_coord.get_cell_next_stake_usd(viewer_cell_id)
+                state_dict["sizing_mode"] = "ratchet_split" if cell.get("mode") == "ratchet" else "regime_kelly"
+                state_dict["execution_mode"] = "live"
+                state_dict["session_shutdown_active"] = bool(cell.get("stopped_today"))
+                state_dict["session_shutdown_reason"] = (
+                    f"1L Daily Stop hit ({cell.get('daily_day_ist')}; unlocks 00:00 IST)"
+                    if cell.get("stopped_today") else ""
+                )
+            state_dict["capital"] = cell_coord.get_cell_capital_payload(
+                viewer_cell_id, execution_mode=str(state_dict.get("execution_mode", "live"))
+            )
+            shutdown_active = bool(cell and cell.get("stopped_today"))
+            shutdown_until = None
+            session_sd = shutdown_active
+            session_sd_reason = state_dict.get("session_shutdown_reason", "")
+        else:
+            session_sd = bool(getattr(state, "session_shutdown_active", False))
+            session_sd_reason = getattr(state, "session_shutdown_reason", "")
+            shutdown_active = capital_mgr.is_daily_shutdown_active() if capital_mgr else False
+            shutdown_until = capital_mgr.state.shutdown_until_ts if capital_mgr else None
+            recent_trades = ledger.get_recent_trades(limit=500) if ledger else None
         from polybot.tz import compute_schedule_state
         sched = compute_schedule_state(
             prime_hours_only=getattr(state, "prime_hours_only", True),
@@ -193,6 +228,8 @@ def create_dashboard_app(
         auth_err = check_auth(request)
         if auth_err:
             return auth_err
+        if cell_coord is not None and viewer_cell_id:
+            return secure_response(JSONResponse(cell_coord.get_cell_performance(viewer_cell_id)))
         baseline_ts = (
             capital_mgr.ledger.get_latest_equity_reset_ts()
             if (capital_mgr and hasattr(capital_mgr, "ledger"))
@@ -206,6 +243,8 @@ def create_dashboard_app(
         if auth_err:
             return auth_err
         limit = int(request.query_params.get("limit", 1000))
+        if cell_coord is not None and viewer_cell_id:
+            return secure_response(JSONResponse(cell_coord.get_cell_trades(viewer_cell_id, limit=limit)))
         trades = ledger.get_recent_trades(limit=limit)
         return secure_response(JSONResponse(trades))
 
@@ -220,7 +259,10 @@ def create_dashboard_app(
         auth_err = check_auth(request)
         if auth_err:
             return auth_err
-        trades = ledger.get_recent_trades(limit=1000)
+        if cell_coord is not None and viewer_cell_id:
+            trades = cell_coord.get_cell_trades(viewer_cell_id, limit=1000)
+        else:
+            trades = ledger.get_recent_trades(limit=1000)
         output = io.StringIO()
         if trades:
             writer = csv.DictWriter(output, fieldnames=list(trades[0].keys()))
@@ -240,6 +282,15 @@ def create_dashboard_app(
         auth_err = check_auth(request)
         if auth_err:
             return auth_err
+        if cell_coord is not None and viewer_cell_id:
+            return secure_response(
+                JSONResponse(
+                    cell_coord.get_cell_capital_payload(
+                        viewer_cell_id,
+                        execution_mode=getattr(state, "execution_mode", "live"),
+                    )
+                )
+            )
         cap_dict = dict(state.capital_state)
         if capital_mgr:
             cap_dict.update(capital_mgr.state.to_dict())
@@ -296,6 +347,8 @@ def create_dashboard_app(
         if auth_err:
             return auth_err
         limit = int(request.query_params.get("limit", 1000))
+        if cell_coord is not None and viewer_cell_id:
+            return secure_response(JSONResponse(cell_coord.get_cell_transactions(viewer_cell_id, limit=limit)))
         if capital_mgr and hasattr(capital_mgr, "ledger"):
             txs = capital_mgr.ledger.get_recent_transactions(limit=limit)
             return secure_response(JSONResponse(txs))
@@ -351,6 +404,19 @@ def create_dashboard_app(
                 if not auth_mgr.verify_pin(pin):
                     return secure_response(JSONResponse({"status": "error", "message": "Invalid Security PIN"}, status_code=403))
 
+            if cell_coord is not None and viewer_cell_id:
+                act_u = str(action).strip().upper()
+                if act_u == "PAUSE":
+                    cell_coord.set_cell_paused(viewer_cell_id, True)
+                    state.set_bot_status("PAUSED")
+                    state.add_log("CONTROL", f"Live Cell {viewer_cell_id} PAUSED via dashboard")
+                    return secure_response(JSONResponse({"status": "ok", "action": action, "cell_id": viewer_cell_id}))
+                if act_u in ("RESUME", "START", "UNHALT", "RESET_SHUTDOWN"):
+                    cell_coord.set_cell_paused(viewer_cell_id, False)
+                    state.set_bot_status("RUNNING")
+                    state.add_log("CONTROL", f"Live Cell {viewer_cell_id} RESUMED via dashboard")
+                    return secure_response(JSONResponse({"status": "ok", "action": action, "cell_id": viewer_cell_id}))
+
             state.request_control(action)
             return secure_response(JSONResponse({"status": "ok", "action": action}))
         except Exception as e:
@@ -399,6 +465,9 @@ class DashboardServer:
         auth_mgr: Optional[AuthManager] = None,
         host: str = "127.0.0.1",
         port: int = 8080,
+        cell_coord: Optional[Any] = None,
+        viewer_cell_id: Optional[str] = None,
+        snapshot_path: Optional[Path] = None,
     ):
         import threading
         self.state = state
@@ -414,6 +483,9 @@ class DashboardServer:
             capital_mgr=capital_mgr,
             reconciler=reconciler,
             auth_mgr=auth_mgr,
+            cell_coord=cell_coord,
+            viewer_cell_id=viewer_cell_id,
+            snapshot_path=snapshot_path,
         )
         self._server: Optional[uvicorn.Server] = None
         self._thread: Optional[threading.Thread] = None

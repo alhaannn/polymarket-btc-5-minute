@@ -321,6 +321,60 @@ def _short_exit_tag(env: Dict[str, str]) -> str:
     return "Hold"
 
 
+def _compute_live_cells_summary(db_path: Path, d_start: float, d_end: float) -> List[Dict[str, Any]]:
+    """Read-only summary of split Live Cells (`live_cells` + `live_cell_trade_allocations`)."""
+    if not db_path.exists():
+        return []
+    try:
+        cells = _ro_sqlite_query(db_path, "SELECT * FROM live_cells ORDER BY rowid ASC")
+    except Exception:
+        return []
+    if not cells:
+        return []
+    try:
+        allocs = _ro_sqlite_query(
+            db_path,
+            "SELECT cell_id, status, pnl_cents, exec_ts FROM live_cell_trade_allocations ORDER BY exec_ts ASC",
+        )
+    except Exception:
+        allocs = []
+
+    out: List[Dict[str, Any]] = []
+    for c in cells:
+        cid = str(c["cell_id"])
+        c_allocs = [a for a in allocs if str(a["cell_id"]) == cid and a["status"] == "SETTLED" and a["pnl_cents"] is not None]
+        day_allocs = [a for a in c_allocs if d_start <= float(a["exec_ts"] or 0.0) < d_end]
+        dw = sum(1 for a in day_allocs if int(a["pnl_cents"]) > 0)
+        dl = sum(1 for a in day_allocs if int(a["pnl_cents"]) < 0)
+        dp = sum(int(a["pnl_cents"]) for a in day_allocs) / 100.0
+        cw = sum(1 for a in c_allocs if int(a["pnl_cents"]) > 0)
+        cl = sum(1 for a in c_allocs if int(a["pnl_cents"]) < 0)
+        seed = int(c["seed_cents"]) / 100.0
+        tot = int(c["total_cents"]) / 100.0
+        roi = ((tot - seed) / seed * 100.0) if seed > 0 else 0.0
+        out.append({
+            "cell_id": cid,
+            "label": str(c["label"]),
+            "mode": str(c["mode"]),
+            "seed_usd": seed,
+            "total_usd": tot,
+            "active_usd": int(c["active_cents"]) / 100.0,
+            "protected_usd": int(c["protected_cents"]) / 100.0,
+            "cycle_num": int(c["cycle_num"]),
+            "paused": bool(c["paused"]),
+            "stopped_today": bool(c["stopped_today"]),
+            "daily_losses": int(c["daily_losses"]),
+            "max_daily_losses": int(c["max_daily_losses"]),
+            "roi_pct": roi,
+            "day_w": dw,
+            "day_l": dl,
+            "day_pnl": dp,
+            "cum_w": cw,
+            "cum_l": cl,
+        })
+    return out
+
+
 def _compute_rich_bot_stats(
     data_dir: Path,
     slot_key: str,
@@ -595,13 +649,29 @@ class TelegramCommander:
             lines.append("<blockquote><b>PM2 Fleet</b>\n<code>PM2 process list unavailable</code></blockquote>")
 
         ram_str = f"<code>{ram_free:.0f} MB free</code>" if ram_free is not None else "<code>--</code>"
+        _, d_start, d_end = _today_ist_bounds(now_ts)
+        live_cells = _compute_live_cells_summary(self.data_dir / "live_ledger.db", d_start, d_end)
+        cells_block = ""
+        if live_cells:
+            c_rows = []
+            for lc in live_cells:
+                st_s = "PAUSED" if lc["paused"] else ("1L STOP" if lc["stopped_today"] else "ACTIVE")
+                short_name = "Bot6 33/67" if lc["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if lc["cell_id"] == "bot4_ratchet20" else "Init M08")
+                c_rows.append(
+                    f"{short_name:<10}  ${lc['total_usd']:>5.2f}  Act ${lc['active_usd']:>4.2f}  Vlt ${lc['protected_usd']:>4.2f}  {st_s}"
+                )
+            cells_block = (
+                "\n\n<blockquote><b>Live Cells</b>\n<pre>"
+                + html.escape("\n".join(c_rows))
+                + "</pre></blockquote>"
+            )
         lines.extend([
             "",
             "<blockquote><b>Infrastructure &amp; Feeds</b>\n"
             f"{feed_dot} Feeds      <code>{html.escape(str(feed_txt))}</code>\n"
             f"{s3_dot} S3 Backup  <code>{html.escape(s3_st)}</code> · <code>{(s3 or {}).get('days_recorded', 0)}d</code> · <code>{(s3 or {}).get('verified_total_count', 0)} files</code>\n"
             f"Disk Free   <code>{free_gb:.2f} / {total_gb:.1f} GB</code>\n"
-            f"Memory Free {ram_str}</blockquote>",
+            f"Memory Free {ram_str}</blockquote>" + cells_block,
         ])
         return "\n".join(lines)
 
@@ -624,7 +694,35 @@ class TelegramCommander:
             "",
         ]
 
-        if live_bot:
+        live_cells = _compute_live_cells_summary(self.data_dir / "live_ledger.db", d_start, d_end)
+        if live_cells:
+            tot_cells_eq = sum(c["total_usd"] for c in live_cells)
+            tot_cells_seed = sum(c["seed_usd"] for c in live_cells)
+            tot_cells_roi = ((tot_cells_eq - tot_cells_seed) / tot_cells_seed * 100.0) if tot_cells_seed > 0 else 0.0
+            ctbl = [
+                "Cell        Total    Act    Vault  Today   ROI",
+                "─────────────────────────────────────────────────",
+            ]
+            c_sub: List[str] = []
+            for c in live_cells:
+                sname = "Bot6 33/67" if c["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if c["cell_id"] == "bot4_ratchet20" else "Init M08")
+                dp_s = f"{'+' if c['day_pnl'] >= 0 else '-'}${abs(c['day_pnl']):.2f}"
+                ctbl.append(
+                    f"{sname:<10}  ${c['total_usd']:<5.2f}  ${c['active_usd']:<4.2f}  ${c['protected_usd']:<5.2f}  {dp_s:<6}  {c['roi_pct']:+5.1f}%"
+                )
+                st_flag = "⏸ PAUSED" if c["paused"] else ("🛑 1L STOP" if c["stopped_today"] else "🟢 ACTIVE")
+                c_sub.append(
+                    f"{st_flag} <b>{sname}</b> · Seed <code>${c['seed_usd']:.2f}</code> · "
+                    f"<code>{c['cum_w']}W/{c['cum_l']}L</code> · C#<code>{c['cycle_num']}</code>"
+                )
+            lines.extend([
+                f"<blockquote><b>Live 3-Cell Portfolio (${tot_cells_eq:.2f} · {tot_cells_roi:+.1f}%)</b>\n"
+                f"<pre>{html.escape(chr(10).join(ctbl))}</pre>\n"
+                + "\n".join(c_sub)
+                + "</blockquote>",
+                "",
+            ])
+        elif live_bot:
             ld = live_bot["day"]
             lc = live_bot["cum"]
             env = live_bot["env"]
