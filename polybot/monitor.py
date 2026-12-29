@@ -273,6 +273,42 @@ class TelegramAlerter:
         ])
         return self.send_html(msg)
 
+    def send_live_withdrawal_alert(
+        self,
+        *,
+        ist_day: str,
+        status: str,
+        amount_usd: float,
+        est_output_usd: float,
+        to_address: str,
+        cell_splits: Dict[str, int],
+        relayer_tx_hash: str = "",
+        bridge_deposit_addr: str = "",
+        quote_impact_usd: float = 0.0,
+        note: str = "",
+    ) -> bool:
+        masked_addr = f"{to_address[:8]}...{to_address[-6:]}" if len(to_address) > 16 else to_address
+        splits_txt = " + ".join(
+            f"{'Bot6' if cid == 'bot6_ratchet33' else ('Bot4' if cid == 'bot4_ratchet20' else cid)} ${cents / 100:.2f}"
+            for cid, cents in cell_splits.items()
+        )
+        icon = "💸" if status in ("CONFIRMED", "SUBMITTED") else ("🧪" if status == "DRY_RUN" else "⚠️")
+        tx_line = f"\nTx       <code>{html.escape(relayer_tx_hash[:18])}...</code>" if relayer_tx_hash else ""
+        br_line = f"\nBridge   <code>{html.escape(bridge_deposit_addr[:14])}...</code>" if bridge_deposit_addr else ""
+        note_line = f"\nNote     <code>{html.escape(note)}</code>" if note else ""
+        msg = "\n".join([
+            f"{icon} <b>AUTO-WITHDRAW · BSC USDT</b> · <i>{html.escape(status)}</i>",
+            f"<code>IST Day {html.escape(ist_day)} · W35 Skim</code>",
+            "",
+            "<blockquote>"
+            f"Sent     <b>${amount_usd:.2f} pUSD</b> → <code>~${est_output_usd:.2f} USDT (BEP20)</code>\n"
+            f"Impact   <code>${quote_impact_usd:.3f}</code> · Dest <code>{html.escape(masked_addr)}</code>\n"
+            f"Cells    <code>{html.escape(splits_txt)}</code>"
+            f"{tx_line}{br_line}{note_line}"
+            "</blockquote>",
+        ])
+        return self.send_html(msg)
+
     def send_trade_alert(
         self,
         slug: str,

@@ -40,6 +40,7 @@
 ### Execution & Capital Accounting (`polybot/execution/`, `polybot/capital/`)
 - `polybot/execution/base.py`, `fees.py`, `ledger.py` — `Order`/`Fill`/`Position` dataclasses, exact `0.05 * p * (1 - p)` 5m fee formula, SQLite `TradeLedger`.
 - `polybot/execution/live.py` — Real Polymarket CLOB order execution, precision quantization, pre-submit adverse guard, `is_retryable_live_entry_miss`, 3-step `R46` SELL ladder, wallet & Polygon RPC balance check.
+- `polybot/execution/withdraw.py` — Automated `pUSD -> BSC BEP20 USDT` withdrawal engine (`PolymarketBridgeClient`, `DepositWalletRelayerClient` via `py-builder-relayer-client`, `AutoWithdrawExecutor`, `ensure_builder_api_creds`).
 - `polybot/execution/paper.py` — Realistic simulated fill engine (`latency_ms`, `reject_adverse_price_drop`, optional `enforce_post_latency_edge`, `price_min`/`price_max`, `is_retryable_entry_miss`).
 - `polybot/capital/live_cells.py`, `manager.py`, `ledger.py`, `reconciliation.py`, `cell.py`, `models.py`, `sizing.py`, `simulation.py`, `soak.py` — `LiveCellCoordinator` (multi-cell live WAL ledger, `+40%` ratchet sweeps, `1L_MidStop`), `CapitalManager` (`C04_Vault`, `C07_InverseRiskBudget`, `C11_RegimeFilteredKelly`, `C08_EquityEMAOverlay`, `C10_DailyRiskCapOverlay`), vault sweeps, wallet sync, reconciler.
 

@@ -417,7 +417,191 @@ def _send_live_cell_events_tg(
                 f"Total <code>${float(evt['total_usd']):.2f}</code> · "
                 f"Vault intact <code>${float(evt['protected_usd']):.2f}</code></blockquote>"
             )
-    return evt
+
+
+async def _maybe_run_daily_auto_withdraw(
+    *,
+    config: Any,
+    cell_coord: Any,
+    capital_mgr: Any,
+    engine: Any,
+    clob_client: Any,
+    ledger: Any,
+    open_trades_to_settle: Sequence[Any],
+    dash_state: Any,
+    tg_alerter: Optional[Any],
+    viewer_cell_id: Optional[str],
+    exec_mode: str,
+    now: float,
+    last_live_settlement_ts: float,
+    last_withdraw_day_checked: str,
+) -> Tuple[str, float]:
+    """At 00:00 IST rollover (when strictly flat), run W35 withdrawal for yesterday's realized Cell profit."""
+    import datetime as _dt
+    from polybot.tz import ist_today_str
+
+    wcfg = getattr(config, "withdraw", None)
+    if not wcfg or not getattr(wcfg, "enabled", False) or cell_coord is None:
+        return last_withdraw_day_checked, last_live_settlement_ts
+
+    today_ist = ist_today_str(now)
+    if today_ist == last_withdraw_day_checked:
+        return last_withdraw_day_checked, last_live_settlement_ts
+
+    # Safety gates: completely flat + 90s post-settlement CTF cooldown
+    if (
+        engine.get_open_exposure() > 0.0
+        or open_trades_to_settle
+        or ledger.get_open_trades()
+        or cell_coord.get_open_allocations()
+    ):
+        return last_withdraw_day_checked, last_live_settlement_ts
+    if last_live_settlement_ts > 0.0 and (now - last_live_settlement_ts) < 90.0:
+        return last_withdraw_day_checked, last_live_settlement_ts
+
+    prev_ist_day = (_dt.date.fromisoformat(today_ist) - _dt.timedelta(days=1)).isoformat()
+    cell_coord.check_ist_day_rollover(now)
+    plan = cell_coord.accrue_and_plan_daily_withdrawal(
+        prev_ist_day,
+        skim_pct=float(wcfg.skim_pct),
+        floor_usd=float(wcfg.cell_floor_usd),
+        min_withdraw_usd=float(wcfg.min_withdraw_usd),
+        max_daily_usd=float(wcfg.max_daily_usd),
+        current_ts=now,
+    )
+    if not plan.get("eligible"):
+        if int(plan.get("total_cents") or 0) > 0:
+            dash_state.add_log(
+                "WITHDRAW",
+                f"W35 skim accrued ${plan['total_usd']:.2f} (< ${wcfg.min_withdraw_usd:.2f} Bridge min; carried forward)",
+            )
+            log.info(
+                "[AUTO_WITHDRAW_CARRIED] %s accrued=$%.2f (< $%.2f min)",
+                prev_ist_day, float(plan["total_usd"]), float(wcfg.min_withdraw_usd),
+            )
+        return today_ist, last_live_settlement_ts
+
+    dry_run = bool(wcfg.dry_run)
+    wd_id = cell_coord.reserve_withdrawal_lock(
+        ist_day=prev_ist_day,
+        total_cents=int(plan["total_cents"]),
+        cell_splits=dict(plan["cell_splits"]),
+        to_chain_id=str(wcfg.to_chain_id),
+        to_token_address=str(wcfg.to_token_address),
+        to_address=str(wcfg.to_address),
+        dry_run=dry_run,
+        current_ts=now,
+    )
+    if wd_id is None:
+        return today_ist, last_live_settlement_ts
+
+    from polybot.execution.withdraw import (
+        AutoWithdrawExecutor,
+        DepositWalletRelayerClient,
+        PolymarketBridgeClient,
+        ensure_builder_api_creds,
+    )
+
+    relayer = None
+    if not dry_run:
+        if clob_client is None:
+            cell_coord.finalize_withdrawal(
+                wd_id, status="FAILED", error="Live CLOB client unavailable for Builder auth", current_ts=now
+            )
+            return today_ist, last_live_settlement_ts
+        try:
+            b_key, b_sec, b_pas = await asyncio.to_thread(
+                ensure_builder_api_creds, clob_client, Path(".env")
+            )
+            relayer = DepositWalletRelayerClient(
+                relayer_url=str(wcfg.relayer_url),
+                chain_id=int(getattr(config.live, "chain_id", 137) or 137),
+                private_key=os.getenv("POLY_PRIVATE_KEY", ""),
+                builder_key=b_key,
+                builder_secret=b_sec,
+                builder_passphrase=b_pas,
+                rpc_url=os.getenv("POLYGON_RPC_URL"),
+            )
+        except Exception as exc:
+            cell_coord.finalize_withdrawal(
+                wd_id, status="FAILED", error=f"Builder credential setup failed: {exc}", current_ts=now
+            )
+            log.error("[AUTO_WITHDRAW_FAILED] %s Builder auth error: %s", prev_ist_day, exc)
+            if tg_alerter and hasattr(tg_alerter, "send_live_withdrawal_alert"):
+                tg_alerter.send_live_withdrawal_alert(
+                    ist_day=prev_ist_day,
+                    status="FAILED",
+                    amount_usd=float(plan["total_usd"]),
+                    est_output_usd=0.0,
+                    to_address=str(wcfg.to_address),
+                    cell_splits=dict(plan["cell_splits"]),
+                    note=f"Builder auth failed: {exc}",
+                )
+            return today_ist, last_live_settlement_ts
+
+    bridge = PolymarketBridgeClient(base_url=str(wcfg.bridge_url))
+    executor = AutoWithdrawExecutor(
+        to_address=str(wcfg.to_address),
+        funder_address=os.getenv("POLY_FUNDER_ADDRESS", "") or str(getattr(config.live, "funder_address", "")),
+        to_chain_id=str(wcfg.to_chain_id),
+        to_token_address=str(wcfg.to_token_address),
+        min_withdraw_usd=float(wcfg.min_withdraw_usd),
+        max_daily_usd=float(wcfg.max_daily_usd),
+        dry_run=dry_run,
+        bridge=bridge,
+        relayer=relayer,
+    )
+    res = await asyncio.to_thread(executor.execute, float(plan["total_usd"]))
+    cell_coord.finalize_withdrawal(
+        wd_id,
+        status=res.status,
+        est_output_usd=res.est_output_usd,
+        quote_impact_usd=res.quote_impact_usd,
+        bridge_deposit_addr=res.bridge_deposit_addr,
+        relayer_tx_id=res.relayer_tx_id,
+        relayer_tx_hash=res.relayer_tx_hash,
+        error=res.error,
+        current_ts=now,
+    )
+    new_settle_ts = last_live_settlement_ts
+    if res.status in ("SUBMITTED", "CONFIRMED"):
+        new_settle_ts = now
+        _sync_capital_mgr_with_cells(capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode)
+        dash_state.add_log(
+            "WITHDRAW",
+            f"Auto-Withdraw BSC USDT {res.status}: ${res.amount_usd:.2f} -> ~${res.est_output_usd:.2f} USDT (tx={res.relayer_tx_hash[:12]})",
+        )
+        log.info(
+            "[AUTO_WITHDRAW_%s] %s sent=$%.2f est_usdt=$%.2f impact=$%.4f tx=%s",
+            res.status, prev_ist_day, res.amount_usd, res.est_output_usd, res.quote_impact_usd, res.relayer_tx_hash,
+        )
+    elif res.status == "DRY_RUN":
+        dash_state.add_log(
+            "WITHDRAW",
+            f"Auto-Withdraw DRY_RUN: ${res.amount_usd:.2f} pUSD -> ~${res.est_output_usd:.2f} BSC USDT (impact=${res.quote_impact_usd:.3f})",
+        )
+        log.info(
+            "[AUTO_WITHDRAW_DRY_RUN] %s would send $%.2f -> ~$%.2f USDT (impact=$%.4f)",
+            prev_ist_day, res.amount_usd, res.est_output_usd, res.quote_impact_usd,
+        )
+    else:
+        dash_state.add_log("WARNING", f"Auto-Withdraw FAILED ({prev_ist_day}): {res.error}")
+        log.error("[AUTO_WITHDRAW_FAILED] %s: %s", prev_ist_day, res.error)
+
+    if tg_alerter and hasattr(tg_alerter, "send_live_withdrawal_alert"):
+        tg_alerter.send_live_withdrawal_alert(
+            ist_day=prev_ist_day,
+            status=res.status,
+            amount_usd=res.amount_usd,
+            est_output_usd=res.est_output_usd,
+            to_address=str(wcfg.to_address),
+            cell_splits=dict(plan["cell_splits"]),
+            relayer_tx_hash=res.relayer_tx_hash,
+            bridge_deposit_addr=res.bridge_deposit_addr,
+            quote_impact_usd=res.quote_impact_usd,
+            note=res.error,
+        )
+    return today_ist, new_settle_ts
 
 
 def _maybe_activate_equity_anchor(
@@ -1199,6 +1383,7 @@ async def run_paper(
         dash_state.add_log("INFO", f"Bot initialized with {config.strategy.strategy_name} strategy")
 
     last_snap_write_ts = 0.0
+    last_withdraw_day_checked = ""
     try:
         while True:
             # Handle UI controls
@@ -1731,6 +1916,22 @@ async def run_paper(
                         _atomic_write_json(snapshot_path, _build_public_market_snapshot(dash_state, now))
                     except Exception:
                         pass
+                last_withdraw_day_checked, last_live_settlement_ts = await _maybe_run_daily_auto_withdraw(
+                    config=config,
+                    cell_coord=cell_coord,
+                    capital_mgr=capital_mgr,
+                    engine=engine,
+                    clob_client=clob_client,
+                    ledger=ledger,
+                    open_trades_to_settle=open_trades_to_settle,
+                    dash_state=dash_state,
+                    tg_alerter=tg_alerter,
+                    viewer_cell_id=viewer_cell_id,
+                    exec_mode=exec_mode,
+                    now=now,
+                    last_live_settlement_ts=last_live_settlement_ts,
+                    last_withdraw_day_checked=last_withdraw_day_checked,
+                )
                 dash_state.set_bot_status("RUNNING" if cell_coord.any_cell_unpaused() else "PAUSED")
                 _sync_capital_mgr_with_cells(capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode)
 

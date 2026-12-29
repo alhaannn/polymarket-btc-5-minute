@@ -11,6 +11,8 @@ inside `data/live_ledger.db` (SQLite WAL), enabling:
 """
 from __future__ import annotations
 
+import datetime
+import json
 import logging
 import math
 import sqlite3
@@ -21,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from polybot.tz import ist_today_str
+from polybot.tz import IST_TZ, ist_today_str
 
 log = logging.getLogger("polybot.capital.live_cells")
 
@@ -170,10 +172,47 @@ class LiveCellCoordinator:
                     paused INTEGER NOT NULL DEFAULT 1,
                     ema_equity_cents INTEGER NOT NULL DEFAULT 0,
                     trade_count_ema INTEGER NOT NULL DEFAULT 0,
+                    pending_withdraw_cents INTEGER NOT NULL DEFAULT 0,
+                    withdrawn_cents INTEGER NOT NULL DEFAULT 0,
+                    withdraw_enabled INTEGER NOT NULL DEFAULT 0,
                     created_at_ts REAL NOT NULL,
                     updated_at_ts REAL NOT NULL
                 )
             """)
+            # Idempotent schema migrations for pre-existing live_ledger.db files
+            existing_cols = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(live_cells)").fetchall()
+            }
+            if "pending_withdraw_cents" not in existing_cols:
+                conn.execute("ALTER TABLE live_cells ADD COLUMN pending_withdraw_cents INTEGER NOT NULL DEFAULT 0")
+            if "withdrawn_cents" not in existing_cols:
+                conn.execute("ALTER TABLE live_cells ADD COLUMN withdrawn_cents INTEGER NOT NULL DEFAULT 0")
+            if "withdraw_enabled" not in existing_cols:
+                conn.execute("ALTER TABLE live_cells ADD COLUMN withdraw_enabled INTEGER NOT NULL DEFAULT 0")
+                conn.execute("UPDATE live_cells SET withdraw_enabled = CASE WHEN mode = 'ratchet' THEN 1 ELSE 0 END")
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS live_withdrawals (
+                    withdrawal_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT UNIQUE NOT NULL,
+                    ist_day TEXT NOT NULL,
+                    total_cents INTEGER NOT NULL,
+                    cell_splits_json TEXT NOT NULL,
+                    to_chain_id TEXT NOT NULL,
+                    to_token_address TEXT NOT NULL,
+                    to_address TEXT NOT NULL,
+                    bridge_deposit_addr TEXT DEFAULT '',
+                    relayer_tx_id TEXT DEFAULT '',
+                    relayer_tx_hash TEXT DEFAULT '',
+                    quote_impact_usd REAL DEFAULT 0.0,
+                    est_output_usd REAL DEFAULT 0.0,
+                    status TEXT NOT NULL,
+                    error TEXT DEFAULT '',
+                    created_at_ts REAL NOT NULL,
+                    updated_at_ts REAL NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_lc_wd_day ON live_withdrawals(ist_day, created_at_ts)")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS live_cell_transactions (
                     tx_id TEXT PRIMARY KEY,
@@ -275,13 +314,16 @@ class LiveCellCoordinator:
                         cycle_start_active_cents, cycle_num, active_pct, target_mult, roll_fraction,
                         max_daily_losses, cap_cents, min_er_120s, min_bet_cents,
                         daily_day_ist, daily_losses, stopped_today, paused,
-                        ema_equity_cents, trade_count_ema, created_at_ts, updated_at_ts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?)
+                        ema_equity_cents, trade_count_ema,
+                        pending_withdraw_cents, withdrawn_cents, withdraw_enabled,
+                        created_at_ts, updated_at_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, 0, 0, ?, ?, ?)
                 """, (
                     s.cell_id, s.label, s.mode, seed_c, seed_c, act_c, prot_c,
                     cyc_start, float(s.active_pct), float(s.target_mult), float(s.roll_fraction),
                     int(s.max_daily_losses), cap_c, float(s.min_er_120s), min_c,
-                    today, 1 if default_paused else 0, seed_c, now, now,
+                    today, 1 if default_paused else 0, seed_c,
+                    1 if s.mode == "ratchet" else 0, now, now,
                 ))
                 conn.execute("""
                     INSERT INTO live_cell_transactions (
@@ -704,7 +746,10 @@ class LiveCellCoordinator:
                     SET total_cents = ?, active_cents = ?, protected_cents = ?,
                         cycle_start_active_cents = ?, cycle_num = ?,
                         daily_day_ist = ?, daily_losses = ?, stopped_today = ?,
-                        ema_equity_cents = ?, trade_count_ema = ?, updated_at_ts = ?
+                        ema_equity_cents = ?, trade_count_ema = ?,
+                        pending_withdraw_cents = COALESCE(pending_withdraw_cents, 0),
+                        withdrawn_cents = COALESCE(withdrawn_cents, 0),
+                        updated_at_ts = ?
                     WHERE cell_id = ?
                 """, (
                     new_tot, new_act, new_prot, cyc_start, cyc_num,
@@ -909,6 +954,276 @@ class LiveCellCoordinator:
                 "min_er_120s": float(cell["min_er_120s"]),
                 "cap_usd": round(int(cell["cap_cents"]) / 100.0, 2),
                 "next_stake_usd": next_stake,
+                "withdraw_enabled": bool(cell["withdraw_enabled"]) if "withdraw_enabled" in cell else False,
+                "pending_withdraw_usd": round(int(cell.get("pending_withdraw_cents") or 0) / 100.0, 2),
+                "withdrawn_usd": round(int(cell.get("withdrawn_cents") or 0) / 100.0, 2),
             },
         }
         return payload
+
+    def accrue_and_plan_daily_withdrawal(
+        self,
+        prev_ist_day: str,
+        *,
+        skim_pct: float = 0.35,
+        floor_usd: float = 10.00,
+        min_withdraw_usd: float = 2.00,
+        max_daily_usd: float = 250.00,
+        current_ts: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Accrue `prev_ist_day` positive W35 profit skim above cell floor & return merged payout plan."""
+        now = float(current_ts) if current_ts is not None else time.time()
+        day_dt = datetime.datetime.combine(
+            datetime.date.fromisoformat(prev_ist_day), datetime.time(0, 0), tzinfo=IST_TZ
+        )
+        d_start = day_dt.timestamp()
+        d_end = d_start + 86400.0
+        floor_cents = max(100, int(round(float(floor_usd) * 100.0)))
+        min_wd_cents = max(200, int(round(float(min_withdraw_usd) * 100.0)))
+        max_wd_cents = max(min_wd_cents, int(round(float(max_daily_usd) * 100.0)))
+
+        with self._conn() as conn:
+            cells = conn.execute("SELECT * FROM live_cells ORDER BY rowid ASC").fetchall()
+            if not cells:
+                return {"eligible": False, "reason": "no_cells", "total_cents": 0, "cell_splits": {}}
+
+            # Idempotently accrue yesterday's positive day PnL skim once per cell per IST day
+            for c in cells:
+                cid = str(c["cell_id"])
+                if not int(c["withdraw_enabled"] or 0):
+                    continue
+                acc_key = f"lc-accrue-{cid}-{prev_ist_day}"
+                already = conn.execute(
+                    "SELECT 1 FROM live_cell_transactions WHERE idempotency_key = ?", (acc_key,)
+                ).fetchone()
+                if already:
+                    continue
+
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(pnl_cents), 0) AS day_pnl
+                    FROM live_cell_trade_allocations
+                    WHERE cell_id = ? AND status = 'SETTLED' AND exec_ts >= ? AND exec_ts < ?
+                    """,
+                    (cid, d_start, d_end),
+                ).fetchone()
+                day_pnl_c = int(row["day_pnl"]) if row and row["day_pnl"] is not None else 0
+                tot_c = int(c["total_cents"])
+                cur_pend = int(c["pending_withdraw_cents"] or 0)
+                headroom = max(0, tot_c - floor_cents)
+                raw_skim = int(round(day_pnl_c * float(skim_pct))) if day_pnl_c > 0 else 0
+                add_skim = min(raw_skim, max(0, headroom - cur_pend))
+                new_pend = min(headroom, cur_pend + add_skim)
+
+                conn.execute(
+                    "UPDATE live_cells SET pending_withdraw_cents = ?, updated_at_ts = ? WHERE cell_id = ?",
+                    (new_pend, now, cid),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO live_cell_transactions (
+                        tx_id, cell_id, event_type, amount_cents, active_before_cents, active_after_cents,
+                        protected_before_cents, protected_after_cents, total_after_cents,
+                        trade_order_id, slug, reason, idempotency_key, created_at_ts
+                    ) VALUES (?, ?, 'WITHDRAWAL_ACCRUE', ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+                    """,
+                    (
+                        f"tx-lcacc-{cid}-{prev_ist_day}",
+                        cid,
+                        add_skim,
+                        int(c["active_cents"]),
+                        int(c["active_cents"]),
+                        int(c["protected_cents"]),
+                        int(c["protected_cents"]),
+                        tot_c,
+                        f"W{int(round(skim_pct*100))} accrue ({prev_ist_day}): dayPnL=${day_pnl_c/100:+.2f}, added=${add_skim/100:.2f}, pending=${new_pend/100:.2f}",
+                        acc_key,
+                        now,
+                    ),
+                )
+            conn.commit()
+
+            # Compute payout plan clamped against each cell's current headroom & daily max cap
+            refreshed = conn.execute("SELECT * FROM live_cells ORDER BY rowid ASC").fetchall()
+            splits: Dict[str, int] = {}
+            for c in refreshed:
+                cid = str(c["cell_id"])
+                if not int(c["withdraw_enabled"] or 0):
+                    continue
+                pend = int(c["pending_withdraw_cents"] or 0)
+                headroom = max(0, int(c["total_cents"]) - floor_cents)
+                take = min(pend, headroom)
+                if take > 0:
+                    splits[cid] = take
+
+            total_cents = sum(splits.values())
+            if total_cents > max_wd_cents:
+                splits = _split_pro_rata_cents(max_wd_cents, list(splits.items()))
+                splits = {k: v for k, v in splits.items() if v > 0}
+                total_cents = sum(splits.values())
+
+            eligible = total_cents >= min_wd_cents
+            return {
+                "eligible": eligible,
+                "reason": "ok" if eligible else ("below_min_checkout" if total_cents > 0 else "no_positive_skim"),
+                "ist_day": prev_ist_day,
+                "total_cents": total_cents,
+                "total_usd": round(total_cents / 100.0, 2),
+                "cell_splits": splits,
+            }
+
+    def reserve_withdrawal_lock(
+        self,
+        *,
+        ist_day: str,
+        total_cents: int,
+        cell_splits: Dict[str, int],
+        to_chain_id: str,
+        to_token_address: str,
+        to_address: str,
+        dry_run: bool = True,
+        current_ts: Optional[float] = None,
+    ) -> Optional[str]:
+        """Acquire two-phase idempotency lock before Bridge/Relayer call; returns `withdrawal_id` or `None`."""
+        now = float(current_ts) if current_ts is not None else time.time()
+        idem_key = f"autowd-{'dry-' if dry_run else ''}{ist_day}"
+        wd_id = f"wd-{ist_day}-{'dry-' if dry_run else ''}{uuid.uuid4().hex[:8]}"
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT withdrawal_id, status FROM live_withdrawals WHERE idempotency_key = ?",
+                (idem_key,),
+            ).fetchone()
+            if existing:
+                # Allow retrying only if previous attempt failed pre-broadcast
+                if str(existing["status"]) != "FAILED":
+                    return None
+                conn.execute("DELETE FROM live_withdrawals WHERE idempotency_key = ?", (idem_key,))
+            conn.execute(
+                """
+                INSERT INTO live_withdrawals (
+                    withdrawal_id, idempotency_key, ist_day, total_cents, cell_splits_json,
+                    to_chain_id, to_token_address, to_address, status, created_at_ts, updated_at_ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+                """,
+                (
+                    wd_id,
+                    idem_key,
+                    ist_day,
+                    int(total_cents),
+                    json.dumps(cell_splits, sort_keys=True),
+                    str(to_chain_id),
+                    str(to_token_address),
+                    str(to_address),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        return wd_id
+
+    def finalize_withdrawal(
+        self,
+        withdrawal_id: str,
+        *,
+        status: str,
+        est_output_usd: float = 0.0,
+        quote_impact_usd: float = 0.0,
+        bridge_deposit_addr: str = "",
+        relayer_tx_id: str = "",
+        relayer_tx_hash: str = "",
+        error: str = "",
+        current_ts: Optional[float] = None,
+    ) -> None:
+        """Finalize withdrawal lock; deduct balances & rebalance active/vault only for live broadcasts."""
+        now = float(current_ts) if current_ts is not None else time.time()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_withdrawals WHERE withdrawal_id = ?", (withdrawal_id,)
+            ).fetchone()
+            if not row:
+                return
+            conn.execute(
+                """
+                UPDATE live_withdrawals
+                SET status = ?, est_output_usd = ?, quote_impact_usd = ?,
+                    bridge_deposit_addr = ?, relayer_tx_id = ?, relayer_tx_hash = ?,
+                    error = ?, updated_at_ts = ?
+                WHERE withdrawal_id = ?
+                """,
+                (
+                    status,
+                    float(est_output_usd),
+                    float(quote_impact_usd),
+                    bridge_deposit_addr,
+                    relayer_tx_id,
+                    relayer_tx_hash,
+                    error,
+                    now,
+                    withdrawal_id,
+                ),
+            )
+            if status in ("SUBMITTED", "CONFIRMED"):
+                splits = json.loads(str(row["cell_splits_json"] or "{}"))
+                ist_day = str(row["ist_day"])
+                for cid, raw_amt in splits.items():
+                    amt_c = max(0, int(raw_amt))
+                    if amt_c <= 0:
+                        continue
+                    cell = conn.execute("SELECT * FROM live_cells WHERE cell_id = ?", (cid,)).fetchone()
+                    if not cell:
+                        continue
+                    tot_before = int(cell["total_cents"])
+                    act_before = int(cell["active_cents"])
+                    prot_before = int(cell["protected_cents"])
+                    new_tot = max(0, tot_before - amt_c)
+                    if str(cell["mode"]) == "ratchet":
+                        new_act, new_prot = _compute_ratchet_split_cents(
+                            new_tot, float(cell["active_pct"]), int(cell["cap_cents"]), int(cell["min_bet_cents"])
+                        )
+                        cyc_start = new_act
+                    else:
+                        new_act, new_prot = new_tot, 0
+                        cyc_start = int(cell["cycle_start_active_cents"])
+                    new_pend = max(0, int(cell["pending_withdraw_cents"] or 0) - amt_c)
+                    new_wd_tot = int(cell["withdrawn_cents"] or 0) + amt_c
+                    conn.execute(
+                        """
+                        UPDATE live_cells
+                        SET total_cents = ?, active_cents = ?, protected_cents = ?,
+                            cycle_start_active_cents = ?, pending_withdraw_cents = ?,
+                            withdrawn_cents = ?, updated_at_ts = ?
+                        WHERE cell_id = ?
+                        """,
+                        (new_tot, new_act, new_prot, cyc_start, new_pend, new_wd_tot, now, cid),
+                    )
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO live_cell_transactions (
+                            tx_id, cell_id, event_type, amount_cents, active_before_cents, active_after_cents,
+                            protected_before_cents, protected_after_cents, total_after_cents,
+                            trade_order_id, slug, reason, idempotency_key, created_at_ts
+                        ) VALUES (?, ?, 'WITHDRAWAL', ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+                        """,
+                        (
+                            f"tx-lcwd-{cid}-{uuid.uuid4().hex[:8]}",
+                            cid,
+                            -amt_c,
+                            act_before,
+                            new_act,
+                            prot_before,
+                            new_prot,
+                            new_tot,
+                            f"Auto-Withdraw BSC USDT (${amt_c / 100:.2f}, {ist_day}): rebalanced Active=${new_act / 100:.2f}, Vault=${new_prot / 100:.2f}",
+                            f"lc-wd-{withdrawal_id}-{cid}",
+                            now,
+                        ),
+                    )
+            conn.commit()
+
+    def get_withdrawals(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM live_withdrawals ORDER BY created_at_ts DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]

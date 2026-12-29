@@ -371,6 +371,8 @@ def _compute_live_cells_summary(db_path: Path, d_start: float, d_end: float) -> 
             "day_pnl": dp,
             "cum_w": cw,
             "cum_l": cl,
+            "withdrawn_usd": int(c.get("withdrawn_cents") or 0) / 100.0,
+            "pending_withdraw_usd": int(c.get("pending_withdraw_cents") or 0) / 100.0,
         })
     return out
 
@@ -571,6 +573,8 @@ class TelegramCommander:
             return self.cmd_config(now_ts=now_ts)
         if cmd in ("/audit", "/research"):
             return self.cmd_audit(now_ts=now_ts)
+        if cmd in ("/withdrawals", "/withdraw"):
+            return self.cmd_withdrawals(now_ts=now_ts)
 
         return (
             "<b>Alphora Quant</b> · <i>Unknown Command</i>\n\n"
@@ -584,8 +588,9 @@ class TelegramCommander:
             "<code>Whitelisted Read-Only Telemetry &amp; Diagnostics</code>",
             "",
             "<blockquote><b>Performance &amp; Trades</b>\n"
-            "<code>/pnl</code>       · Clean Live + Paper equity, W/L, PF &amp; DD\n"
-            "<code>/trades</code>    · Last fills &amp; early exits (<code>live|paper|paper1|paper2</code>)\n"
+            "<code>/pnl</code>         · Clean Live + Paper equity, W/L, PF &amp; DD\n"
+            "<code>/withdrawals</code> · BSC USDT auto-withdrawals &amp; W35 accrued skim\n"
+            "<code>/trades</code>      · Last fills &amp; early exits (<code>live|paper|paper1|paper2</code>)\n"
             "<code>/streak</code>    · Streaks, AvgWin/Loss, Break-Even WR &amp; PF\n"
             "<code>/losses</code>    · Today losing trades, exit price &amp; slippage\n"
             "<code>/compare</code>   · Rule ablation &amp; compounding replay today</blockquote>",
@@ -701,20 +706,22 @@ class TelegramCommander:
             tot_cells_seed = sum(c["seed_usd"] for c in live_cells)
             tot_cells_roi = ((tot_cells_eq - tot_cells_seed) / tot_cells_seed * 100.0) if tot_cells_seed > 0 else 0.0
             ctbl = [
-                "Cell        Total    Act    Vault  Today   ROI",
-                "─────────────────────────────────────────────────",
+                "Cell        Total   Act    Vault  Today   Out    ROI",
+                "───────────────────────────────────────────────────────",
             ]
             c_sub: List[str] = []
             for c in live_cells:
                 sname = "Bot6 33/67" if c["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if c["cell_id"] == "bot4_ratchet20" else "Init M08")
                 dp_s = f"{'+' if c['day_pnl'] >= 0 else '-'}${abs(c['day_pnl']):.2f}"
+                out_s = f"${c['withdrawn_usd']:.2f}"
                 ctbl.append(
-                    f"{sname:<10}  ${c['total_usd']:<5.2f}  ${c['active_usd']:<4.2f}  ${c['protected_usd']:<5.2f}  {dp_s:<6}  {c['roi_pct']:+5.1f}%"
+                    f"{sname:<10}  ${c['total_usd']:<5.2f}  ${c['active_usd']:<4.2f}  ${c['protected_usd']:<5.2f}  {dp_s:<6}  {out_s:<5}  {c['roi_pct']:+5.1f}%"
                 )
                 st_flag = "⏸ PAUSED" if c["paused"] else ("🛑 1L STOP" if c["stopped_today"] else "🟢 ACTIVE")
+                pend_s = f" · Pend <code>${c['pending_withdraw_usd']:.2f}</code>" if c["pending_withdraw_usd"] > 0 else ""
                 c_sub.append(
                     f"{st_flag} <b>{sname}</b> · Seed <code>${c['seed_usd']:.2f}</code> · "
-                    f"<code>{c['cum_w']}W/{c['cum_l']}L</code> · C#<code>{c['cycle_num']}</code>"
+                    f"<code>{c['cum_w']}W/{c['cum_l']}L</code> · C#<code>{c['cycle_num']}</code>{pend_s}"
                 )
             lines.extend([
                 f"<blockquote><b>Live 3-Cell Portfolio (${tot_cells_eq:.2f} · {tot_cells_roi:+.1f}%)</b>\n"
@@ -821,6 +828,44 @@ class TelegramCommander:
             )
         if not found_any:
             lines.append("<blockquote><i>No recorded trades since latest reset.</i></blockquote>")
+        return "\n".join(lines)
+
+    def cmd_withdrawals(self, now_ts: Optional[float] = None) -> str:
+        _, d_start, d_end = _today_ist_bounds(now_ts)
+        db_path = self.data_dir / "live_ledger.db"
+        cells = _compute_live_cells_summary(db_path, d_start, d_end)
+        try:
+            wds = _ro_sqlite_query(
+                db_path, "SELECT * FROM live_withdrawals ORDER BY created_at_ts DESC LIMIT 10"
+            )
+        except Exception:
+            wds = []
+
+        lines = [
+            "<b>Alphora Quant</b> · <i>Auto-Withdrawals (BSC USDT)</i>",
+            f"<code>{_now_ist_str(now_ts)}</code>",
+            "",
+        ]
+        if cells:
+            c_rows = []
+            for c in cells:
+                sname = "Bot6 33/67" if c["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if c["cell_id"] == "bot4_ratchet20" else "Init M08")
+                c_rows.append(
+                    f"{sname:<10}  Out ${c['withdrawn_usd']:>5.2f}  Pending ${c['pending_withdraw_usd']:>4.2f}  Eq ${c['total_usd']:>5.2f}"
+                )
+            lines.append("<blockquote><b>Cell Skim Balances (W35 · $10 Floor)</b>\n<pre>" + html.escape("\n".join(c_rows)) + "</pre></blockquote>")
+            lines.append("")
+
+        if wds:
+            w_rows = []
+            for w in wds:
+                amt = int(w["total_cents"]) / 100.0
+                est = float(w.get("est_output_usd") or 0.0)
+                st = str(w.get("status") or "?")[:9]
+                w_rows.append(f"{w['ist_day']}  ${amt:>5.2f} -> ${est:>5.2f}  {st}")
+            lines.append("<blockquote><b>Recent Payouts (Chain 56 USDT)</b>\n<pre>" + html.escape("\n".join(w_rows)) + "</pre></blockquote>")
+        else:
+            lines.append("<blockquote><i>No auto-withdrawals triggered yet (accrues at 00:00 IST, Bridge min $2.00).</i></blockquote>")
         return "\n".join(lines)
 
     def cmd_streak(self, now_ts: Optional[float] = None) -> str:

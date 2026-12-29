@@ -460,6 +460,37 @@ class DashboardConfig:
 
 
 @dataclass
+class AutoWithdrawConfig:
+    enabled: bool = False
+    dry_run: bool = True
+    to_address: str = ""
+    to_chain_id: str = "56"
+    to_token_address: str = "0x55d398326f99059fF775485246999027B3197955"
+    skim_pct: float = 0.35
+    cell_floor_usd: float = 10.00
+    min_withdraw_usd: float = 2.00
+    max_daily_usd: float = 250.00
+    bridge_url: str = "https://bridge.polymarket.com"
+    relayer_url: str = "https://relayer-v2.polymarket.com"
+
+    @classmethod
+    def from_env(cls) -> AutoWithdrawConfig:
+        return cls(
+            enabled=_get_env_val("AUTO_WITHDRAW_ENABLED", False, bool),
+            dry_run=_get_env_val("AUTO_WITHDRAW_DRY_RUN", True, bool),
+            to_address=os.getenv("AUTO_WITHDRAW_TO_ADDRESS", "").strip(),
+            to_chain_id=os.getenv("AUTO_WITHDRAW_CHAIN_ID", "56").strip() or "56",
+            to_token_address=os.getenv("AUTO_WITHDRAW_TOKEN_ADDRESS", "0x55d398326f99059fF775485246999027B3197955").strip(),
+            skim_pct=_get_env_val("AUTO_WITHDRAW_SKIM_PCT", 0.35, float),
+            cell_floor_usd=_get_env_val("AUTO_WITHDRAW_CELL_FLOOR_USD", 10.00, float),
+            min_withdraw_usd=_get_env_val("AUTO_WITHDRAW_MIN_USD", 2.00, float),
+            max_daily_usd=_get_env_val("AUTO_WITHDRAW_MAX_DAILY_USD", 250.00, float),
+            bridge_url=os.getenv("AUTO_WITHDRAW_BRIDGE_URL", "https://bridge.polymarket.com").strip(),
+            relayer_url=os.getenv("AUTO_WITHDRAW_RELAYER_URL", "https://relayer-v2.polymarket.com").strip(),
+        )
+
+
+@dataclass
 class PolybotConfig:
     feeds: FeedsConfig = field(default_factory=FeedsConfig.from_env)
     recorder: RecorderConfig = field(default_factory=RecorderConfig.from_env)
@@ -467,6 +498,7 @@ class PolybotConfig:
     risk: RiskConfig = field(default_factory=RiskConfig.from_env)
     live: LiveConfig = field(default_factory=LiveConfig.from_env)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig.from_env)
+    withdraw: AutoWithdrawConfig = field(default_factory=AutoWithdrawConfig.from_env)
 
     @classmethod
     def load(cls, config_path: Optional[str | Path] = None, env_file: Optional[str | Path] = None) -> PolybotConfig:

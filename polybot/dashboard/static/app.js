@@ -1589,8 +1589,10 @@ function renderCapital(cap) {
   if (totalSubEl) {
     if (hasLiveCell) {
       const diff = totEq - seedBase;
+      const wdUsd = Number(lc.withdrawn_usd || 0);
       const stTxt = lc.paused ? 'PAUSED' : (lc.stopped_today ? '1L STOP (00:00 IST)' : 'ACTIVE');
-      totalSubEl.textContent = `${lc.label} ($${seedBase.toFixed(2)} Seed • Net ${diff >= 0 ? '+' : ''}$${diff.toFixed(2)} • ${stTxt})`;
+      const wdStr = wdUsd > 0 ? ` • Out $${wdUsd.toFixed(2)} BSC` : (lc.withdraw_enabled ? ' • W35 BSC Auto' : '');
+      totalSubEl.textContent = `${lc.label} ($${seedBase.toFixed(2)} Seed • Net ${diff >= 0 ? '+' : ''}$${diff.toFixed(2)}${wdStr} • ${stTxt})`;
     } else if (isLive && totEq < 1.0) {
       totalSubEl.textContent = 'Live Wallet (Awaiting Deposit, Min $1.00)';
     } else if (isLive && !isDynComp) {
@@ -1744,9 +1746,11 @@ function renderCapital(cap) {
         chipB2.textContent = `Protected Vault (${vaultPctInt}%): $${protCap.toFixed(2)} Shielded`;
       }
       if (spNote) {
+        const pendW = Number(lc.pending_withdraw_usd || 0);
+        const wNote = lc.withdraw_enabled ? ` • W35 Pend $${pendW.toFixed(2)}` : '';
         spNote.textContent = lc.stopped_today
-          ? '1L_MidStop active — resumes automatically at 00:00 IST'
-          : `1L_MidStop Armed (${lc.daily_losses || 0}/${lc.max_daily_losses || 1}) • Roll ${(Number(lc.roll_fraction || 0.985) * 100).toFixed(1)}%`;
+          ? `1L_MidStop active — resumes automatically at 00:00 IST${wNote}`
+          : `1L_MidStop Armed (${lc.daily_losses || 0}/${lc.max_daily_losses || 1}) • Roll ${(Number(lc.roll_fraction || 0.985) * 100).toFixed(1)}%${wNote}`;
       }
     } else if (sprintStrip.style.display !== 'none') {
       sprintStrip.className = 'sprint-strip ' + (
