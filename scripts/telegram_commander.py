@@ -696,6 +696,7 @@ class TelegramCommander:
 
         live_cells = _compute_live_cells_summary(self.data_dir / "live_ledger.db", d_start, d_end)
         if live_cells:
+            paper_bots = [b for b in paper_bots if b["slot"] not in ("paper", "paper1")]
             tot_cells_eq = sum(c["total_usd"] for c in live_cells)
             tot_cells_seed = sum(c["seed_usd"] for c in live_cells)
             tot_cells_roi = ((tot_cells_eq - tot_cells_seed) / tot_cells_seed * 100.0) if tot_cells_seed > 0 else 0.0
