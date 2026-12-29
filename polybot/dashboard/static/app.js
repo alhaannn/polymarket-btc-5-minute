@@ -1657,21 +1657,29 @@ function renderCapital(cap) {
           : (isVault10 ? 'Protected Profit Vault (C4)' : (isDynComp ? 'Protected Vault (Disabled)' : 'Protected Reserve Capital')));
     }
     if (protSubEl) {
-      protSubEl.textContent = hasLiveCell
-        ? (lc.mode === 'ratchet'
+      if (hasLiveCell) {
+        protSubEl.textContent = (lc.mode === 'ratchet')
           ? 'Shielded from active losses • Rebalances at +40% sweep or 00:00 IST'
-          : '100% Active Kelly ($1.00 min • $25.00 cap)')
-        : (isSprintActive
-        ? (sprintBullet === 1
-          ? `Shielded from Bullet 1 losses (unlocks if Bullet 1 loses)`
-          : `Saved outside Bullet 2 (${sprintMaxBullets}/${sprintMaxBullets} active)`)
-        : (isVault10
-          ? '8.75% swept at each +$5 milestone (immune to losses)'
-          : (isRegimeKelly ? 'C11 Regime-Kelly: 100% active ($1 floor < $10)'
-            : (isInverseRisk ? 'C7 Inverse-Risk: 100% active ($1 floor < $10)'
-              : (isSmooth10 ? 'C2 Smooth 10%: 100% stays in Active pool'
-                : (isVolAdapt ? 'C5 Vol-Adapt: 100% stays in Active pool'
-                  : (isEdge ? 'Flat-stake forward validation (no vault lock)' : (cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone')))))));
+          : '100% Active Kelly ($1.00 min • $25.00 cap)';
+      } else if (isSprintActive) {
+        protSubEl.textContent = (sprintBullet === 1)
+          ? 'Shielded from Bullet 1 losses (unlocks if Bullet 1 loses)'
+          : `Saved outside Bullet 2 (${sprintMaxBullets}/${sprintMaxBullets} active)`;
+      } else if (isVault10) {
+        protSubEl.textContent = '8.75% swept at each +$5 milestone (immune to losses)';
+      } else if (isRegimeKelly) {
+        protSubEl.textContent = 'C11 Regime-Kelly: 100% active ($1 floor < $10)';
+      } else if (isInverseRisk) {
+        protSubEl.textContent = 'C7 Inverse-Risk: 100% active ($1 floor < $10)';
+      } else if (isSmooth10) {
+        protSubEl.textContent = 'C2 Smooth 10%: 100% stays in Active pool';
+      } else if (isVolAdapt) {
+        protSubEl.textContent = 'C5 Vol-Adapt: 100% stays in Active pool';
+      } else if (isEdge) {
+        protSubEl.textContent = 'Flat-stake forward validation (no vault lock)';
+      } else {
+        protSubEl.textContent = cap.milestone_44_activated ? 'Active 50/50 reserve compounding' : 'Accumulates after $44 milestone';
+      }
     }
   }
 
