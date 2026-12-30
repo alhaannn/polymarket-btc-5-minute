@@ -512,7 +512,7 @@ class SessionRunner:
         has_post_entry_exits = bool(
             self.config.model.early_exit
             or any(
-                r.rule_id in ("R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop")
+                r.rule_id in ("R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop", "R62_TwapGuardedR46Exit")
                 for r in self.config.rules
             )
         )

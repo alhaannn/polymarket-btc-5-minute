@@ -860,11 +860,12 @@ class HighWRUpgradeBenchmarkRunner:
             stage_a_dev_rows: List[Dict[str, Any]] = []
             for cid, rep in dev_reps_a.items():
                 spec = spec_a_by_cid[cid]
+                rep_tr = rep.trades if rep.trades else (rep.resume_state.trades if rep.resume_state is not None else [])
                 if spec.candidate_id == "M08_ER20_R46P50":
                     forensic_rows.extend(
-                        extract_forensic_rows(rep.trades, dev_panels_by_ws, split_tag_by_ws, win_sample_limit=15)
+                        extract_forensic_rows(rep_tr, dev_panels_by_ws, split_tag_by_ws, win_sample_limit=15)
                     )
-                dev_evs = extract_trade_events(rep.trades, split_tag="DEV")
+                dev_evs = extract_trade_events(rep_tr, split_tag="DEV")
                 row_d, _ = _summarize_signal_and_bots(
                     spec=spec,
                     cfg=cfg_a_by_cid[cid],
@@ -911,7 +912,13 @@ class HighWRUpgradeBenchmarkRunner:
 
             dev_reps_all = {**dev_reps_a, **dev_reps_b_new}
             dev_resume_all = {cid: rep.resume_state for cid, rep in dev_reps_all.items() if rep.resume_state is not None}
-            dev_trades_all = {cid: extract_trade_events(rep.trades, split_tag="DEV") for cid, rep in dev_reps_all.items()}
+            dev_trades_all = {
+                cid: extract_trade_events(
+                    rep.trades if rep.trades else (rep.resume_state.trades if rep.resume_state is not None else []),
+                    split_tag="DEV",
+                )
+                for cid, rep in dev_reps_all.items()
+            }
 
             dev_panels_by_ws.clear()
             del dev_panels, dev_reps_a, dev_reps_b_new, dev_reps_all

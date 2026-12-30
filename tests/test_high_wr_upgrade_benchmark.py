@@ -198,7 +198,14 @@ def test_r55_to_r62_tick_rules_and_twap_guarded_r46_exit():
     assert res_fires.rule_id == "R62_TwapGuardedR46Exit"
 
 
-def _write_synth_tar(dest: Path, ws: int, shift_usd: float, winner: str, ask_up: float) -> Path:
+def _write_synth_tar(
+    dest: Path,
+    ws: int,
+    shift_usd: float,
+    winner: str,
+    ask_up: float,
+    late_flip_usd: float | None = None,
+) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     up_tok, dn_tok = "tok_up", "tok_dn"
     k = 80000.0
@@ -223,22 +230,31 @@ def _write_synth_tar(dest: Path, ws: int, shift_usd: float, winner: str, ask_up:
     cl_rows, bn_rows, mkt_rows = [], [], []
     for dt in range(180, 290, 2):
         ts_ms = (ws + dt) * 1000
-        px = k + shift_usd * (0.6 + 0.4 * ((dt - 180) / 110.0))
+        if late_flip_usd is not None and dt >= 252:
+            px = k + late_flip_usd
+            twap_px = k + late_flip_usd
+            cur_ask_up = 0.38
+            cur_bid_up = 0.35
+        else:
+            px = k + shift_usd * (0.6 + 0.4 * ((dt - 180) / 110.0))
+            twap_px = k + shift_usd * 0.7
+            cur_ask_up = ask_up
+            cur_bid_up = round(ask_up - 0.01, 2)
         cl_rows.append(json.dumps({"timestamp_ms": ts_ms, "feed": "chainlink", "price": px - 1.0}))
-        cl_rows.append(json.dumps({"timestamp_ms": ts_ms + 50, "feed": "chainlink_twap", "price": k + shift_usd * 0.7}))
+        cl_rows.append(json.dumps({"timestamp_ms": ts_ms + 50, "feed": "chainlink_twap", "price": twap_px}))
         bn_rows.append(
             json.dumps(
                 {
                     "timestamp_ms": ts_ms + 10,
                     "price": px,
                     "qty": 1.2,
-                    "buy_qty": 0.9 if shift_usd >= 0 else 0.3,
-                    "sell_qty": 0.3 if shift_usd >= 0 else 0.9,
+                    "buy_qty": 0.9 if (px > k) else 0.3,
+                    "sell_qty": 0.3 if (px > k) else 0.9,
                     "n": 4,
                 }
             )
         )
-        if dt in (180, 220, 240, 260, 275):
+        if dt in (180, 220, 240, 252, 260, 275):
             mkt_rows.append(
                 json.dumps(
                     {
@@ -246,8 +262,8 @@ def _write_synth_tar(dest: Path, ws: int, shift_usd: float, winner: str, ask_up:
                         "raw": {
                             "event_type": "book",
                             "asset_id": up_tok,
-                            "bids": [{"price": f"{ask_up - 0.02:.2f}", "size": "80"}],
-                            "asks": [{"price": f"{ask_up:.2f}", "size": "80.0"}],
+                            "bids": [{"price": f"{cur_bid_up:.2f}", "size": "80"}],
+                            "asks": [{"price": f"{cur_ask_up:.2f}", "size": "80.0"}],
                         },
                     }
                 )
@@ -259,8 +275,8 @@ def _write_synth_tar(dest: Path, ws: int, shift_usd: float, winner: str, ask_up:
                         "raw": {
                             "event_type": "book",
                             "asset_id": dn_tok,
-                            "bids": [{"price": f"{max(0.01, 1.0 - ask_up - 0.01):.2f}", "size": "60"}],
-                            "asks": [{"price": f"{max(0.02, 1.0 - ask_up + 0.01):.2f}", "size": "70"}],
+                            "bids": [{"price": f"{max(0.01, 1.0 - cur_ask_up - 0.01):.2f}", "size": "60"}],
+                            "asks": [{"price": f"{max(0.02, 1.0 - cur_bid_up):.2f}", "size": "70"}],
                         },
                     }
                 )
@@ -360,8 +376,33 @@ def test_high_wr_benchmark_e2e_dry_parquet_run(tmp_path: Path):
     )
     res = HighWRUpgradeBenchmarkRunner(cfg).run()
     assert res.total_windows == 18
+    assert res.incumbent_full_trades >= 2
+    assert any(r["split"] == "DEV" for r in res.forensic_rows)
     assert len(res.stage_a_rows) == 33
     assert len(res.stage_b_rows) > 10
+
+    # Verify SessionRunner actually executes R62_TwapGuardedR46Exit post-entry exits (not silently ignored as Hold)
+    from polybot.research.engine import SessionRunner
+    from polybot.research.ingestion import parse_tar_gz_stream
+    rev_tar = _write_synth_tar(
+        tmp_path / "raw_rev" / "w_rev.tar.gz",
+        ws=1798090000,
+        shift_usd=70.0,
+        winner="Down",
+        ask_up=0.90,
+        late_flip_usd=-120.0,
+    )
+    pw_rev = parse_tar_gz_stream(rev_tar, sample_interval_ms=1000)
+    cfg_r62 = compose_configuration(
+        "M08_087_095",
+        ("R62_TwapGuardedR46Exit",),
+        ("C11_RegimeFilteredKelly", "C08_EquityEMAOverlay"),
+        rule_param_overrides={"R62": {"trailing_drop": 0.25, "min_exit_edge": 0.02, "max_exit_prob": 0.55, "persist_sec": 1.0}},
+    )
+    rep_sr = SessionRunner(cfg_r62, initial_equity_usd=100.0, flat_benchmark_stake_usd=2.0).run([pw_rev], capture_resume_state=False)
+    assert rep_sr.total_trades == 1
+    assert rep_sr.trades[0].status == "CLOSED_EARLY"
+    assert rep_sr.trades[0].exit_rule_id == "R62_TwapGuardedR46Exit"
     exp_dir = tmp_path / "exports" / "test_high_wr_e2e"
     assert (exp_dir / "PAPER2_SHADOW_RECOMMENDATION.md").exists()
     assert (exp_dir / "high_wr_leaderboard_tier_a.csv").exists()
