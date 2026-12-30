@@ -365,3 +365,9 @@ def test_high_wr_benchmark_e2e_dry_parquet_run(tmp_path: Path):
     assert (exp_dir / "high_wr_leaderboard_tier_a.csv").exists()
     assert (exp_dir / "high_wr_leaderboard_tier_b.csv").exists()
     assert (exp_dir / "m08_forensic_losses.csv").exists()
+
+    # Execute Notebook 09's exact final print cell against `res` to guarantee zero KeyError / column typos
+    nb_path = Path("kaggle/notebooks/09_high_wr_volume_upgrade.ipynb")
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    print_cell_src = "".join(nb["cells"][-1]["source"])
+    exec(print_cell_src, {"result": res, "__name__": "__main__"})
