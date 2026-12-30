@@ -1,6 +1,6 @@
 # Project State & Context Handoff
 
-> **Current Snapshot (`2026-12-30 IST`)** — Keep this file short and synced after deployments.
+> **Current Snapshot (`2026-12-31 IST`)** — Keep this file short and synced after deployments.
 > - Codebase map & agent rules: [AGENTS.md](./AGENTS.md)
 > - Research specs & Kaggle runbook: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - Hosting/SSH/S3 ops details: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, untouched)*
@@ -69,6 +69,7 @@
 8. **3-Cell Atomic Live Capital Architecture (`/`, `/paper/`, `/paper1/`, `2026-12-30 IST`):**
    - Replaced single-pool `Sprint` with **`LiveCellCoordinator`** (`polybot/capital/live_cells.py`, `data/live_ledger.db` WAL) splitting the `$21.16` live wallet across 3 isolated real-money Cells inside one atomic CLOB order coordinator (`polybot-live`): **Cell #1 (`bot6_ratchet33`, `/` `:8080`, `$10.00` → `$3.33` Active / `$6.67` Vault)**, **Cell #2 (`bot4_ratchet20`, `/paper/` `:8081`, `$10.00` → `$2.00` Active / `$8.00` Vault)**, and **Cell #3 (`baseline_m08`, `/paper1/` `:8082`, `$1.16` remainder `C11+C08`)**, while keeping `polybot-paper2` (`/paper2/` `:8083`) and `polybot-recorder` (`:8084`) untouched.
    - `polybot-paper` and `polybot-paper1` run lightweight `python main.py cell-viewer` dashboard servers reading WAL `live_ledger.db` + `data/live_market_snapshot.json`, with independent per-cell Run/Pause controls (starting `PAUSED=1` safely on deploy), `+40%` Ratchet Sweeps, persistent `1L_MidStop` (`00:00 IST`), pro-rata settlement/R46 splitting, and Telegram `/pnl` & `/status` Cell views (`tests/test_live_multi_cell.py`).
-9. **Automated `W35` BSC `USDT` Withdrawals (`polybot/execution/withdraw.py` + `live_cells.py`, `2026-12-30 IST`):**
+9. **Automated `W35` BSC `USDT` Withdrawals (`polybot/execution/withdraw.py` + `live_cells.py`, `2026-12-30` → Live Confirmed `2026-12-31 00:00 IST`):**
    - Implemented **`00:00 IST`** daily profit skim (**`35%` withdrawn / `65%` stays compounding**, **`$10.00` seed floor per Cell**) across **`bot6_ratchet33`** and **`bot4_ratchet20`** (leaving `baseline_m08` compounding untouched). Sub-`$2.00` skims carry in `pending_withdraw_cents` and merge into **1 atomic gasless Bridge + Relayer V2 (`type="WALLET"`) payout** into **BSC (`56`) BEP20 `USDT`** (`0x55d3...97955`) when combined `>= $2.00`, with two-phase `live_withdrawals` idempotency locking (`autowd-{ist_day}`), Dashboard `Withdrawn / Pending` indicators, and Telegram `/withdrawals`.
+   - **Verified Live End-to-End (`wd-2026-12-30-7b04a136`):** First `00:00 IST` payout of **`$2.23 pUSD`** (`bot6 $1.41 + bot4 $0.82`) → **`~$2.2028 BEP20 USDT`** (`relayer_tx_hash 0x3ea499...1a2b3`) executed cleanly with zero manual intervention and **confirmed received in user's Binance account**, leaving **`$26.26`** (`$12.61` `bot6` + `$11.53` `bot4` + `$2.12` `baseline_m08`) compounding cleanly into `2026-12-31`.
 10. **AWS Account Migration (Before March Expiry):** Sync `s3://alphora-polymarket-btc-archive` (`eu-west-1`) and migrate EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs (see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)).

@@ -1,6 +1,6 @@
-# Automated Polymarket Auto-Withdrawal Blueprint (`widhrawal.md`)
+# Automated Polymarket Auto-Withdrawal (`widhrawal.md`)
 
-> **Status:** Researched & verified on Polygon Mainnet (`Chain ID 137`), EC2 (`3.252.144.120`), and Polymarket V2 APIs (`2026-12-29`). **Not deployed yet** — preserved here as the complete zero-human-intervention implementation spec when we deploy the next Bot architecture.
+> **Status:** **LIVE & VERIFIED END-TO-END IN PRODUCTION (`2026-12-31 00:00 IST`)** — First automated `00:00 IST` `W35` payout (`$2.23 pUSD` → **`~$2.20 BSC BEP20 USDT`**) executed zero-touch via Bridge + Relayer V2 and **confirmed received in user's Binance account**.
 
 ---
 
@@ -63,9 +63,14 @@ Never let `sync_live_wallet_balance()` misinterpret an automated withdrawal as a
 
 ---
 
-## 4. Proposed Code Modules (When Ready to Build)
+## 4. Deployed Production Modules & First Verified Live Payout (`2026-12-31 00:00 IST`)
 
-- `polybot/config.py`: `AutoWithdrawConfig` (`enabled`, `to_address`, `to_chain_id`, `to_token_address`, `skim_pct`, `reserve_floor_usd`, `min_withdraw_usd=2.0`, `max_daily_usd`, `wait_for_sprint_done=True`).
-- `polybot/execution/withdraw.py`: `PolymarketBridgeClient` (`/quote`, `/withdraw`, `/status`) + `DepositWalletRelayerClient` (`py-builder-relayer-client` `type="WALLET"` wrapper) + full dry-run verification mode.
-- `polybot/capital/manager.py` & `polybot/capital/ledger.py`: `TransactionType.WITHDRAWAL`, `record_external_withdrawal(...)`, and daily skim scheduler integrated with Bot 6 / Bot 4 midnight rebalance.
-- `polybot/main.py` + `polybot/monitor.py` + Dashboard (`app.js`): `00:00 IST` zero-position withdrawal hook, Telegram withdrawal confirmation alert, and Workstation **Total Withdrawn** KPI pill.
+- **`polybot/config.py` (`AutoWithdrawConfig`):** `AUTO_WITHDRAW_ENABLED=true`, `AUTO_WITHDRAW_DRY_RUN=false`, `AUTO_WITHDRAW_SKIM_PCT=0.35`, `AUTO_WITHDRAW_CELL_FLOOR_USD=10.00`, `AUTO_WITHDRAW_MIN_USD=2.00`, `AUTO_WITHDRAW_CHAIN_ID=56` (`BSC`), `AUTO_WITHDRAW_TOKEN_ADDRESS=0x55d398326f99059fF775485246999027B3197955` (`BEP20 USDT`).
+- **`polybot/execution/withdraw.py`:** `PolymarketBridgeClient` (`/quote`, `/withdraw`, `/status`), `DepositWalletRelayerClient` (`py-builder-relayer-client` `type="WALLET"` wrapper using `ensure_builder_api_creds`), and `AutoWithdrawExecutor`.
+- **`polybot/capital/live_cells.py` & `polybot/main.py`:** `accrue_and_plan_daily_withdrawal()`, `reserve_withdrawal_lock()`, `mark_withdrawal_submitted()` / `mark_withdrawal_failed()`, `00:00 IST` flat rollover hook (`_maybe_run_midnight_withdrawal_rollover()`), Dashboard `Withdrawn / Pending` indicators, and Telegram `/withdrawals` + confirmation alerts.
+- **First Verified Production Payout Receipt (`autowd-2026-12-30`):**
+  - **Executed:** `2026-12-31 00:00:00 IST` (`withdrawal_id = wd-2026-12-30-7b04a136`)
+  - **Merged W35 Skim:** **`$2.23 pUSD`** (`bot6_ratchet33 = $1.41`, `bot4_ratchet20 = $0.82`; `baseline_m08` compounding untouched)
+  - **Bridge Quote / Output:** Impact `$0.0268`, Est Output **`$2.2028 BEP20 USDT`** on BSC (`56`) → `0x12d6...94ef` (**confirmed received in Binance**)
+  - **Gasless Relayer V2 Tx:** `0x3ea499e344998083eeef8b5a5ed941e75bd848d75d87e4a108a94074af61a2b3` (`relayer_tx_id = 01a2c837-6cdf-72d4-b3f4-24509bf2b722`, `0.00 POL` gas)
+  - **Post-Withdrawal Cell Balances:** `bot6_ratchet33` = **`$12.61`** (`$4.20` Active / `$8.41` Vault), `bot4_ratchet20` = **`$11.53`** (`$2.31` Active / `$9.22` Vault), `baseline_m08` = **`$2.12`** (combined **`$26.26`** retained compounding after `$2.23` pocketed).
