@@ -171,12 +171,15 @@ def create_dashboard_app(
         if auth_err:
             return auth_err
         state_dict = state.to_dict()
+        snap_prime_hours: Optional[bool] = None
         if snapshot_path is not None and snapshot_path.exists():
             try:
                 import json as _json
                 snap = _json.loads(snapshot_path.read_text(encoding="utf-8"))
                 if isinstance(snap, dict):
                     state_dict.update(snap)
+                    if "prime_hours_only" in snap:
+                        snap_prime_hours = bool(snap["prime_hours_only"])
             except Exception:
                 pass
 
@@ -210,7 +213,7 @@ def create_dashboard_app(
             recent_trades = ledger.get_recent_trades(limit=500) if ledger else None
         from polybot.tz import compute_schedule_state
         sched = compute_schedule_state(
-            prime_hours_only=getattr(state, "prime_hours_only", True),
+            prime_hours_only=(snap_prime_hours if snap_prime_hours is not None else getattr(state, "prime_hours_only", True)),
             shutdown_active=shutdown_active,
             shutdown_until_ts=shutdown_until,
             trades=recent_trades,
@@ -354,6 +357,15 @@ def create_dashboard_app(
             return secure_response(JSONResponse(txs))
         return secure_response(JSONResponse([]))
 
+    async def get_capital_withdrawals(request: Request) -> Response:
+        auth_err = check_auth(request)
+        if auth_err:
+            return auth_err
+        limit = int(request.query_params.get("limit", 100))
+        if cell_coord is not None and hasattr(cell_coord, "get_withdrawals"):
+            return secure_response(JSONResponse(cell_coord.get_withdrawals(limit=limit)))
+        return secure_response(JSONResponse([]))
+
     async def get_capital_reconciliations(request: Request) -> Response:
         auth_err = check_auth(request)
         if auth_err:
@@ -444,6 +456,7 @@ def create_dashboard_app(
         Route("/api/trades/csv", endpoint=export_trades_csv, methods=["GET"]),
         Route("/api/capital", endpoint=get_capital, methods=["GET"]),
         Route("/api/capital/transactions", endpoint=get_capital_transactions, methods=["GET"]),
+        Route("/api/capital/withdrawals", endpoint=get_capital_withdrawals, methods=["GET"]),
         Route("/api/capital/reconciliations", endpoint=get_capital_reconciliations, methods=["GET"]),
         Route("/api/capital/reconcile", endpoint=post_capital_reconcile, methods=["POST"]),
         Route("/api/control", endpoint=post_control, methods=["POST"]),

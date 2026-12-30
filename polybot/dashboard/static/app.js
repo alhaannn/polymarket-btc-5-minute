@@ -51,10 +51,12 @@ let currentArchiveTab = 'orders';
 let allTrades = [];
 let sessionTradesOnly = false;
 let allCapitalTxs = [];
+let allWithdrawals = [];
 let allArchiveLogs = [];
 const archivePages = {
   orders: 1,
   'capital-tx': 1,
+  withdrawals: 1,
   logs: 1,
 };
 
@@ -107,6 +109,7 @@ function initPolling() {
   fetchPerformance();
   fetchTrades();
   fetchCapitalTransactions();
+  fetchWithdrawals();
   fetchArchiveLogs();
 
   // Rapid refresh cycle for smooth market timer & probability gauges (500ms)
@@ -117,6 +120,7 @@ function initPolling() {
     fetchPerformance();
     fetchTrades();
     fetchCapitalTransactions();
+    fetchWithdrawals();
     fetchArchiveLogs();
   }, 2000);
 }
@@ -1686,10 +1690,55 @@ function renderCapital(cap) {
   }
 
   const edgeCapPanel = document.getElementById('panel-edge-capital');
+  const wdPanel = document.getElementById('panel-live-withdraw');
   const msPanel = document.getElementById('panel-milestone-progression');
   const vaultStrip = document.getElementById('strip-vault-progress');
   const sprintStrip = document.getElementById('strip-sprint-progress');
   if (edgeCapPanel) edgeCapPanel.style.display = isEdge ? '' : 'none';
+  if (wdPanel) {
+    wdPanel.style.display = (isEdge && hasLiveCell) ? '' : 'none';
+    if (isEdge && hasLiveCell) {
+      const wdPolEl = document.getElementById('val-wd-policy');
+      const wdTodayEl = document.getElementById('val-wd-today-est');
+      const wdQueueEl = document.getElementById('val-wd-queue');
+      const wdSentEl = document.getElementById('val-wd-sent');
+      const skimPctNum = Math.round(Number(lc.skim_pct || 0.35) * 100);
+      const floorNum = Number(lc.withdraw_floor_usd || 10.0);
+      const minWd = Number(lc.min_withdraw_usd || 2.0);
+      const todayPnl = Number(lc.today_realized_pnl_usd || 0.0);
+      const todayEst = Number(lc.today_est_skim_usd || 0.0);
+      const pendThis = Number(lc.pending_withdraw_usd || 0.0);
+      const fleetQ = Number(lc.fleet_pending_plus_est_usd || 0.0);
+      const cellOut = Number(lc.withdrawn_usd || 0.0);
+      const fleetOut = Number(lc.fleet_withdrawn_usd || 0.0);
+      const wdCnt = Number(lc.withdrawals_count || 0);
+      const destM = lc.withdraw_dest_masked || 'BSC';
+      const autoSt = lc.withdraw_auto_live ? 'LIVE AUTO' : 'DRY-RUN';
+
+      if (wdPolEl) {
+        wdPolEl.textContent = lc.withdraw_enabled
+          ? `${autoSt} • W${skimPctNum} (>$${floorNum.toFixed(0)}) → ${destM}`
+          : '100% Compounding (Exempt from Skim)';
+      }
+      if (wdTodayEl) {
+        if (!lc.withdraw_enabled) {
+          wdTodayEl.textContent = `Today ${todayPnl >= 0 ? '+' : ''}$${todayPnl.toFixed(2)} (Stays Compounding)`;
+        } else {
+          wdTodayEl.textContent = `Today ${todayPnl >= 0 ? '+' : ''}$${todayPnl.toFixed(2)} → Est. $${todayEst.toFixed(2)} (Pend $${pendThis.toFixed(2)})`;
+        }
+      }
+      if (wdQueueEl) {
+        const readyTag = fleetQ >= minWd ? 'READY @ 00:00 IST' : 'Carries Over';
+        wdQueueEl.textContent = `Fleet $${fleetQ.toFixed(2)} / $${minWd.toFixed(2)} (${readyTag})`;
+        wdQueueEl.style.color = fleetQ >= minWd ? 'var(--color-green)' : '';
+      }
+      if (wdSentEl) {
+        wdSentEl.textContent = lc.withdraw_enabled
+          ? `$${cellOut.toFixed(2)} Cell • $${fleetOut.toFixed(2)} Fleet (${wdCnt} Tx)`
+          : `$${fleetOut.toFixed(2)} Fleet Sent (${wdCnt} Tx)`;
+      }
+    }
+  }
   if (msPanel) msPanel.style.display = isEdge ? 'none' : '';
   if (vaultStrip) vaultStrip.style.display = (isEdge && isVault10) ? '' : 'none';
   if (sprintStrip) {
@@ -2337,6 +2386,79 @@ function renderCapitalTransactions(txs) {
   }
 }
 
+async function fetchWithdrawals() {
+  try {
+    const res = await authFetch('/api/capital/withdrawals?limit=100');
+    if (!res.ok) return;
+    const rows = await res.json();
+    allWithdrawals = rows || [];
+    if (currentArchiveTab === 'withdrawals') {
+      renderWithdrawals();
+    }
+  } catch (err) {
+    console.debug('Withdrawals poll error:', err);
+  }
+}
+
+function renderWithdrawals(rows) {
+  if (rows !== undefined) {
+    allWithdrawals = rows || [];
+  }
+  const tbody = document.getElementById('tbody-withdrawals');
+  if (!tbody) return;
+
+  const total = allWithdrawals.length;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (archivePages.withdrawals > totalPages) archivePages.withdrawals = totalPages;
+  if (archivePages.withdrawals < 1) archivePages.withdrawals = 1;
+
+  const page = archivePages.withdrawals;
+  const start = (page - 1) * PAGE_SIZE;
+  const pageItems = allWithdrawals.slice(start, start + PAGE_SIZE);
+
+  if (total === 0) {
+    tbody.innerHTML = `
+      <tr class="table-row-empty">
+        <td colspan="9">No BSC USDT auto-withdrawals triggered yet (accrues at 00:00 IST, Bridge min $2.00).</td>
+      </tr>
+    `;
+  } else {
+    tbody.innerHTML = pageItems.map(w => {
+      const amt = (Number(w.total_cents || 0) / 100.0).toFixed(2);
+      const est = Number(w.est_output_usd || 0).toFixed(2);
+      const imp = Number(w.quote_impact_usd || 0).toFixed(3);
+      let splitsTxt = '--';
+      try {
+        const sp = JSON.parse(w.cell_splits_json || '{}');
+        splitsTxt = Object.entries(sp).map(([k, v]) => `${k === 'bot6_ratchet33' ? 'Bot6' : (k === 'bot4_ratchet20' ? 'Bot4' : k)} $${(Number(v) / 100).toFixed(2)}`).join(' + ') || '--';
+      } catch (e) {}
+      const dest = String(w.to_address || '');
+      const destM = dest.length > 14 ? `${dest.slice(0, 6)}...${dest.slice(-4)}` : (dest || '--');
+      const txH = String(w.relayer_tx_hash || w.relayer_tx_id || '--');
+      const txShort = txH.length > 16 ? `${txH.slice(0, 12)}...` : txH;
+      const st = String(w.status || '?');
+      const stClass = (st === 'CONFIRMED' || st === 'SUBMITTED') ? 'status-pill status-running' : (st === 'DRY_RUN' ? 'status-pill mode-paper' : 'status-pill status-stopped');
+      return `
+        <tr>
+          <td><code>${escapeHtml(w.ist_day || '--')}</code></td>
+          <td><span class="${stClass}">${escapeHtml(st)}</span></td>
+          <td><strong>$${amt}</strong></td>
+          <td>~$${est}</td>
+          <td>$${imp}</td>
+          <td>${escapeHtml(splitsTxt)}</td>
+          <td><code>${escapeHtml(destM)}</code></td>
+          <td><code>${escapeHtml(txShort)}</code></td>
+          <td>${formatISTTime(w.created_at_ts)}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  if (currentArchiveTab === 'withdrawals') {
+    updatePaginationControls(total, page, totalPages, 'withdrawals');
+  }
+}
+
 function renderArchiveLogs(logs) {
   if (logs !== undefined) {
     allArchiveLogs = logs || [];
@@ -2403,6 +2525,7 @@ function goToPage(action) {
   let totalItems = 0;
   if (tab === 'orders') totalItems = allTrades.length;
   else if (tab === 'capital-tx') totalItems = allCapitalTxs.length;
+  else if (tab === 'withdrawals') totalItems = allWithdrawals.length;
   else if (tab === 'logs') totalItems = allArchiveLogs.length;
 
   const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
@@ -2421,6 +2544,7 @@ function goToPage(action) {
   archivePages[tab] = curr;
   if (tab === 'orders') renderTradesTable();
   else if (tab === 'capital-tx') renderCapitalTransactions();
+  else if (tab === 'withdrawals') renderWithdrawals();
   else if (tab === 'logs') renderArchiveLogs();
 }
 
@@ -2428,17 +2552,21 @@ function switchArchiveTab(tabName) {
   currentArchiveTab = tabName;
   const ordersTab = document.getElementById('tab-orders');
   const capTxTab = document.getElementById('tab-capital-tx');
+  const wdTab = document.getElementById('tab-withdrawals');
   const logsTab = document.getElementById('tab-archive-logs');
   const ordersView = document.getElementById('view-orders-table');
   const capView = document.getElementById('view-capital-table');
+  const wdView = document.getElementById('view-withdrawals-table');
   const logsView = document.getElementById('view-archive-logs');
 
   if (ordersTab) ordersTab.classList.toggle('active', tabName === 'orders');
   if (capTxTab) capTxTab.classList.toggle('active', tabName === 'capital-tx');
+  if (wdTab) wdTab.classList.toggle('active', tabName === 'withdrawals');
   if (logsTab) logsTab.classList.toggle('active', tabName === 'logs');
 
   if (ordersView) ordersView.style.display = (tabName === 'orders' ? 'block' : 'none');
   if (capView) capView.style.display = (tabName === 'capital-tx' ? 'block' : 'none');
+  if (wdView) wdView.style.display = (tabName === 'withdrawals' ? 'block' : 'none');
   if (logsView) logsView.style.display = (tabName === 'logs' ? 'block' : 'none');
 
   if (tabName === 'orders') {
@@ -2446,6 +2574,9 @@ function switchArchiveTab(tabName) {
   } else if (tabName === 'capital-tx') {
     if (allCapitalTxs.length === 0) fetchCapitalTransactions();
     else renderCapitalTransactions();
+  } else if (tabName === 'withdrawals') {
+    if (allWithdrawals.length === 0) fetchWithdrawals();
+    else renderWithdrawals();
   } else if (tabName === 'logs') {
     if (allArchiveLogs.length === 0) fetchArchiveLogs();
     else renderArchiveLogs();

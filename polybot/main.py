@@ -365,6 +365,7 @@ def _build_public_market_snapshot(dash_state: Any, now_ts: float) -> Dict[str, A
     snap = dash_state.to_dict()
     snap.pop("capital", None)
     snap.pop("multi_market", None)
+    snap["prime_hours_only"] = bool(getattr(dash_state, "prime_hours_only", True))
     snap["written_at_ts"] = float(now_ts)
     return snap
 

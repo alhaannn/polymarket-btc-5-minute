@@ -217,3 +217,71 @@ def test_executor_guards_dry_run_and_live_execution():
     assert res_live.relayer_tx_hash == "0xdeadbeef"
     assert res_live.bridge_deposit_addr == "0x3259f1aBc4aE0dc223F68cB9567D07122141bAC9"
     relayer.transfer_pusd.assert_called_once()
+
+
+def test_dashboard_live_withdraw_preview_and_schedule_sync(tmp_path: Path, monkeypatch):
+    import json
+    from starlette.testclient import TestClient
+    from polybot.dashboard.server import create_dashboard_app
+    from polybot.dashboard.state import DashboardState
+    from polybot.execution.ledger import TradeLedger
+    from polybot.tz import now_ist
+
+    monkeypatch.setenv("AUTO_WITHDRAW_ENABLED", "true")
+    monkeypatch.setenv("AUTO_WITHDRAW_DRY_RUN", "false")
+    monkeypatch.setenv("AUTO_WITHDRAW_TO_ADDRESS", "0x12d67784764df96b4db9e7d5e55149e5c12a94ef")
+
+    now_ts = now_ist().timestamp()
+    db_path = tmp_path / "live_ledger.db"
+    snap_path = tmp_path / "live_market_snapshot.json"
+    snap_path.write_text(
+        json.dumps({"current_slug": "btc-updown-5m-1000", "prime_hours_only": False, "written_at_ts": now_ts}),
+        encoding="utf-8",
+    )
+
+    coord = LiveCellCoordinator(db_path)
+    coord.ensure_initialized(total_wallet_usd=21.16, default_paused=False, current_ts=now_ts - 60.0)
+    _, planned = coord.compute_combined_entry(er_120s=0.40, current_ts=now_ts - 50.0)
+    coord.record_entry_placed(
+        order_id="ord-live-today",
+        slug="btc-updown-5m-1000",
+        side="Up",
+        signal_type="INITIAL",
+        actual_cost_usd=6.25,
+        total_shares=8.25,
+        avg_price=0.76,
+        total_fee_usd=0.04,
+        planned_alloc_cents=planned,
+        exec_ts=now_ts - 30.0,
+    )
+    coord.settle_order(
+        order_id="ord-live-today",
+        slug="btc-updown-5m-1000",
+        winner="Up",
+        total_payout_usd=8.25,
+        total_pnl_usd=2.00,
+        total_fee_usd=0.04,
+        current_ts=now_ts - 5.0,
+    )
+
+    ledger = TradeLedger(db_path)
+    st = DashboardState()
+    st.execution_mode = "paper"
+    st.prime_hours_only = True  # Should be overridden cleanly by snapshot's prime_hours_only=False
+    app = create_dashboard_app(st, ledger, cell_coord=coord, viewer_cell_id="bot4_ratchet20", snapshot_path=snap_path)
+    c = TestClient(app)
+
+    state_res = c.get("/api/state").json()
+    assert state_res["schedule"]["prime_hours_only"] is False
+    assert state_res["schedule"]["is_working"] is True
+
+    cap_res = c.get("/api/capital").json()
+    lc = cap_res["live_cell_status"]
+    assert lc["today_realized_pnl_usd"] > 0.0
+    assert lc["today_est_skim_usd"] > 0.0
+    assert lc["fleet_pending_plus_est_usd"] >= lc["today_est_skim_usd"]
+    assert lc["withdraw_auto_live"] is True
+    assert lc["withdraw_dest_masked"] == "0x12d6...94ef"
+
+    wd_rows = c.get("/api/capital/withdrawals").json()
+    assert isinstance(wd_rows, list)

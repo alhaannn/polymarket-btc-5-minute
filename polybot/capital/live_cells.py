@@ -897,9 +897,23 @@ class LiveCellCoordinator:
 
     def get_cell_capital_payload(self, cell_id: str, execution_mode: str = "live") -> Dict[str, Any]:
         """Build Dashboard `/api/capital` payload scoped to a single Live Cell."""
+        import os
+        from polybot.tz import now_ist
+
         cell = self.get_cell(cell_id)
         if not cell:
             return {"execution_mode": execution_mode, "total_equity": 0.0, "active_capital": 0.0, "protected_capital": 0.0}
+
+        now_dt = now_ist()
+        day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        day_end = day_start + 86400.0
+        skim_pct = float(os.getenv("AUTO_WITHDRAW_SKIM_PCT", "0.35") or 0.35)
+        floor_cents = max(100, int(round(float(os.getenv("AUTO_WITHDRAW_CELL_FLOOR_USD", "10.00") or 10.00) * 100.0)))
+        min_wd_usd = float(os.getenv("AUTO_WITHDRAW_MIN_USD", "2.00") or 2.00)
+        wd_enabled_env = os.getenv("AUTO_WITHDRAW_ENABLED", "false").lower() in ("true", "1", "yes")
+        wd_dry_env = os.getenv("AUTO_WITHDRAW_DRY_RUN", "true").lower() in ("true", "1", "yes")
+        dest_addr = os.getenv("AUTO_WITHDRAW_TO_ADDRESS", "").strip()
+        dest_masked = (f"{dest_addr[:6]}...{dest_addr[-4:]}" if len(dest_addr) > 12 else dest_addr)
 
         with self._conn() as conn:
             row = conn.execute(
@@ -907,6 +921,44 @@ class LiveCellCoordinator:
                 (cell_id,),
             ).fetchone()
             open_cents = int(row[0]) if row else 0
+
+            # Compute live today's IST realized PnL & preview W35 skim across all eligible cells
+            all_cells = conn.execute("SELECT * FROM live_cells ORDER BY rowid ASC").fetchall()
+            day_rows = conn.execute(
+                """
+                SELECT cell_id, COALESCE(SUM(pnl_cents), 0) AS dp
+                FROM live_cell_trade_allocations
+                WHERE status = 'SETTLED' AND exec_ts >= ? AND exec_ts < ?
+                GROUP BY cell_id
+                """,
+                (day_start, day_end),
+            ).fetchall()
+            day_pnl_map = {str(r["cell_id"]): int(r["dp"] or 0) for r in day_rows}
+            wd_count = int(conn.execute(
+                "SELECT COUNT(*) FROM live_withdrawals WHERE status IN ('SUBMITTED', 'CONFIRMED')"
+            ).fetchone()[0] or 0)
+
+        this_day_pnl_c = day_pnl_map.get(cell_id, 0)
+        this_tot_c = int(cell["total_cents"])
+        this_pend_c = int(cell.get("pending_withdraw_cents") or 0)
+        this_headroom = max(0, this_tot_c - floor_cents)
+        this_raw_skim = int(round(this_day_pnl_c * skim_pct)) if (this_day_pnl_c > 0 and int(cell.get("withdraw_enabled") or 0)) else 0
+        this_est_skim_c = min(this_raw_skim, max(0, this_headroom - this_pend_c))
+
+        fleet_queue_c = 0
+        fleet_withdrawn_c = 0
+        for c in all_cells:
+            cid_i = str(c["cell_id"])
+            fleet_withdrawn_c += int(c["withdrawn_cents"] or 0)
+            if not int(c["withdraw_enabled"] or 0):
+                continue
+            pend_i = int(c["pending_withdraw_cents"] or 0)
+            tot_i = int(c["total_cents"])
+            hr_i = max(0, tot_i - floor_cents)
+            dp_i = day_pnl_map.get(cid_i, 0)
+            raw_i = int(round(dp_i * skim_pct)) if dp_i > 0 else 0
+            est_i = min(raw_i, max(0, hr_i - pend_i))
+            fleet_queue_c += min(hr_i, pend_i + est_i)
 
         tot = int(cell["total_cents"]) / 100.0
         act = int(cell["active_cents"]) / 100.0
@@ -955,8 +1007,18 @@ class LiveCellCoordinator:
                 "cap_usd": round(int(cell["cap_cents"]) / 100.0, 2),
                 "next_stake_usd": next_stake,
                 "withdraw_enabled": bool(cell["withdraw_enabled"]) if "withdraw_enabled" in cell else False,
-                "pending_withdraw_usd": round(int(cell.get("pending_withdraw_cents") or 0) / 100.0, 2),
+                "pending_withdraw_usd": round(this_pend_c / 100.0, 2),
                 "withdrawn_usd": round(int(cell.get("withdrawn_cents") or 0) / 100.0, 2),
+                "today_realized_pnl_usd": round(this_day_pnl_c / 100.0, 2),
+                "today_est_skim_usd": round(this_est_skim_c / 100.0, 2),
+                "fleet_pending_plus_est_usd": round(fleet_queue_c / 100.0, 2),
+                "fleet_withdrawn_usd": round(fleet_withdrawn_c / 100.0, 2),
+                "min_withdraw_usd": round(min_wd_usd, 2),
+                "skim_pct": round(skim_pct, 4),
+                "withdraw_floor_usd": round(floor_cents / 100.0, 2),
+                "withdraw_auto_live": bool(wd_enabled_env and not wd_dry_env),
+                "withdraw_dest_masked": dest_masked,
+                "withdrawals_count": wd_count,
             },
         }
         return payload

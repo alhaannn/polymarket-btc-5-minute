@@ -516,6 +516,26 @@
         </div>
       </div>
 
+      <!-- Live W35 BSC Auto-Withdrawal Monitor (Shown in Live Cell Mode) -->
+      <div class="edge-capital-panel" id="panel-live-withdraw" style="display: none; margin-top: 10px; border-color: rgba(16, 185, 129, 0.35);">
+        <div class="edge-cap-item">
+          <span class="edge-cap-lbl" id="lbl-wd-policy">AUTO-WITHDRAW (00:00 IST)</span>
+          <strong class="edge-cap-val" id="val-wd-policy">W35 Skim &bull; BSC USDT</strong>
+        </div>
+        <div class="edge-cap-item">
+          <span class="edge-cap-lbl" id="lbl-wd-today-est">TODAY W35 ESTIMATE (35%)</span>
+          <strong class="edge-cap-val" id="val-wd-today-est">+$0.00 Day &rarr; Est. $0.00</strong>
+        </div>
+        <div class="edge-cap-item">
+          <span class="edge-cap-lbl" id="lbl-wd-queue">MERGED QUEUE ($2.00 MIN)</span>
+          <strong class="edge-cap-val" id="val-wd-queue">Fleet $0.00 / $2.00</strong>
+        </div>
+        <div class="edge-cap-item">
+          <span class="edge-cap-lbl" id="lbl-wd-sent">TOTAL WITHDRAWN (BSC)</span>
+          <strong class="edge-cap-val" id="val-wd-sent">$0.00 USDT (0 Payouts)</strong>
+        </div>
+      </div>
+
       <!-- Dynamic Milestone & Tier Progression Gauge -->
       <div class="milestone-progression-panel" id="panel-milestone-progression">
         <div class="progression-header">
@@ -653,6 +673,7 @@
         <div class="time-tabs" id="archive-tabs" style="margin-right: 12px;">
           <button class="tab-btn active" data-tab="orders" id="tab-orders" onclick="switchArchiveTab('orders')">Simulated Orders</button>
           <button class="tab-btn" data-tab="capital-tx" id="tab-capital-tx" onclick="switchArchiveTab('capital-tx')">Capital Transactions</button>
+          <button class="tab-btn" data-tab="withdrawals" id="tab-withdrawals" onclick="switchArchiveTab('withdrawals')">BSC Withdrawals</button>
           <button class="tab-btn" data-tab="logs" id="tab-archive-logs" onclick="switchArchiveTab('logs')">Execution &amp; Trade Logs</button>
         </div>
         <div style="display: flex; gap: 8px; align-items: center;">
@@ -720,6 +741,30 @@
         </div>
       </div>
 
+      <!-- Tab 4: BSC BEP20 Auto-Withdrawals Audit Table -->
+      <div class="table-responsive" id="view-withdrawals-table" style="display: none;">
+        <table class="trades-table" id="table-withdrawals">
+          <thead>
+            <tr>
+              <th>IST Day</th>
+              <th>Status</th>
+              <th>Sent (pUSD)</th>
+              <th>Est. USDT</th>
+              <th>Impact</th>
+              <th>Cell Splits</th>
+              <th>BSC Address</th>
+              <th>Relayer TX / Bridge</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-withdrawals">
+            <tr class="table-row-empty">
+              <td colspan="9">No BSC USDT auto-withdrawals triggered yet (accrues at 00:00 IST, Bridge min $2.00).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
       <!-- Pagination Controls (50 items per page with First / Prev / Next / Last) -->
       <div class="pagination-bar" id="archive-pagination">
         <div class="pagination-info" id="pagination-info">Showing 1–0 of 0 entries</div>
@@ -770,6 +815,6 @@
     </div>
   </div>
 
-  <script src="static/app.js?v=4.5"></script>
+  <script src="static/app.js?v=4.6"></script>
 </body>
 </html>
