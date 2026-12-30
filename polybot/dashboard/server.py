@@ -82,7 +82,11 @@ def create_dashboard_app(
         if auth_err:
             return auth_err
         index_file = STATIC_DIR / "index.html"
-        return secure_response(FileResponse(index_file))
+        resp = secure_response(FileResponse(index_file))
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+        return resp
 
     async def get_login(request: Request) -> Response:
         if auth_mgr and auth_mgr.enabled:
