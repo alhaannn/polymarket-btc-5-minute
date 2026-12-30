@@ -179,7 +179,7 @@ class HighWRBenchmarkConfig:
     train_ratio: float = 0.50
     val_ratio: float = 0.20  # Dev = 70%, Held-Out OOS = 30%
     warmup_windows: int = 36
-    precompute_workers: int = 2
+    precompute_workers: int = 1
     replay_workers: int = 1
     flat_extract_stake_usd: float = 2.00
     allow_partial_fills: bool = False
@@ -779,182 +779,15 @@ class HighWRUpgradeBenchmarkRunner:
         manifest, all_windows = load_windows_from_parquet_cache(active_cache)
         return active_cache, manifest, all_windows, new_etl_windows
 
-    def _run_dev_oos_candidates(
-        self,
-        candidates: Sequence[CandidateSpec],
-        all_windows: Sequence[Any],
-        dev_windows: Sequence[Any],
-        oos_windows: Sequence[Any],
-        active_cache: Path,
-        has_disk_cache: bool,
-        stage_label: str,
-        progress: PipelineProgressTracker,
-        capture_forensics_for_cid: Optional[str] = None,
-    ) -> Tuple[List[Dict[str, Any]], List[CommitteeCandidate], Dict[str, Tuple[List[TradeReturnEvent], List[TradeReturnEvent], ResearchConfiguration]], List[Dict[str, Any]]]:
-        """Low-RAM Dev -> OOS L2 replay for a candidate list; optionally extracts forensic M08 snapshots."""
-        cfgs = [
-            compose_configuration(
-                model_id=c.model_id,
-                rule_ids=c.rule_ids,
-                compounding_ids=("C11_RegimeFilteredKelly", "C08_EquityEMAOverlay"),
-                rule_param_overrides=c.rule_overrides,
-                config_id_suffix=c.candidate_id,
-            )
-            for c in candidates
-        ]
-        spec_by_cid = {cfg.config_id: spec for cfg, spec in zip(cfgs, candidates)}
-        cfg_by_cid = {cfg.config_id: cfg for cfg in cfgs}
-        split_tag_by_ws = {int(pw.manifest.window_start): "DEV" for pw in dev_windows}
-        for pw in oos_windows:
-            split_tag_by_ws[int(pw.manifest.window_start)] = "OOS"
-
-        progress.set_stage(f"{stage_label} · Dev Precompute", total=len(dev_windows), unit="windows", reset_best=True)
-        # Ensure Dev raw columns exist if we are in Stage B with disk cache
-        if has_disk_cache and dev_windows and not getattr(dev_windows[0], "columns", None):
-            _, disk_windows = load_windows_from_parquet_cache(active_cache)
-            by_ws = {pw.manifest.window_start: pw for pw in disk_windows}
-            dev_src = [by_ws[pw.manifest.window_start] for pw in dev_windows if pw.manifest.window_start in by_ws]
-            del disk_windows, by_ws
-        else:
-            dev_src = list(dev_windows)
-
-        dev_panels = precompute_window_feature_panels(
-            dev_src,
-            default_stake_usd=self.cfg.flat_extract_stake_usd,
-            max_workers=self.cfg.precompute_workers,
-            warmup_windows=self.cfg.warmup_windows,
-            progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
+    @staticmethod
+    def _compose_candidate_cfg(spec: CandidateSpec) -> ResearchConfiguration:
+        return compose_configuration(
+            model_id=spec.model_id,
+            rule_ids=spec.rule_ids,
+            compounding_ids=("C11_RegimeFilteredKelly", "C08_EquityEMAOverlay"),
+            rule_param_overrides=spec.rule_overrides,
+            config_id_suffix=spec.candidate_id,
         )
-        forensic_rows: List[Dict[str, Any]] = []
-        dev_panels_by_ws = {int(p.manifest.window_start): p for p in dev_panels} if capture_forensics_for_cid else {}
-        if has_disk_cache:
-            strip_raw_ticks(dev_src)
-        trim_process_heap()
-
-        progress.set_substep(f"{stage_label} · Dev L2 Replay", total=len(cfgs), completed=0, unit="cands")
-        dev_reps = run_configurations_parallel(
-            cfgs,
-            dev_src,
-            precomputed_panels=dev_panels,
-            max_workers=self.cfg.replay_workers,
-            initial_equity_usd=100.0,
-            flat_benchmark_stake_usd=self.cfg.flat_extract_stake_usd,
-            allow_partial_fills=self.cfg.allow_partial_fills,
-            slim_reports=False,
-            capture_resume_states=True,
-            progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
-        )
-        dev_resume = {cid: rep.resume_state for cid, rep in dev_reps.items() if rep.resume_state is not None}
-        dev_trades_by_cid = {cid: extract_trade_events(rep.trades, split_tag="DEV") for cid, rep in dev_reps.items()}
-
-        if capture_forensics_for_cid:
-            for cid, spec in spec_by_cid.items():
-                if spec.candidate_id == capture_forensics_for_cid and cid in dev_reps:
-                    forensic_rows.extend(
-                        extract_forensic_rows(dev_reps[cid].trades, dev_panels_by_ws, split_tag_by_ws, win_sample_limit=15)
-                    )
-        dev_panels_by_ws.clear()
-        del dev_panels
-        clear_worker_panels()
-        trim_process_heap()
-
-        # OOS precompute
-        tail_n = min(len(dev_windows), int(self.cfg.warmup_windows))
-        tail_ws = [pw.manifest.window_start for pw in dev_windows[-tail_n:]] if tail_n > 0 else []
-        oos_elig_ws = [
-            pw.manifest.window_start
-            for pw in oos_windows
-            if pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
-        ]
-        if has_disk_cache:
-            _, disk_windows = load_windows_from_parquet_cache(active_cache)
-            by_ws = {pw.manifest.window_start: pw for pw in disk_windows}
-            tail_warm = [by_ws[ws] for ws in tail_ws if ws in by_ws and by_ws[ws].columns]
-            oos_eligible = [by_ws[ws] for ws in oos_elig_ws if ws in by_ws and by_ws[ws].columns]
-            del disk_windows, by_ws
-        else:
-            tail_warm = [pw for pw in dev_windows[-tail_n:] if pw.columns] if tail_n > 0 else []
-            oos_eligible = [
-                pw
-                for pw in oos_windows
-                if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
-            ]
-
-        progress.set_substep(f"{stage_label} · OOS Precompute", total=len(tail_warm) + len(oos_eligible), completed=0, unit="windows")
-        oos_with_tail = precompute_window_feature_panels(
-            tail_warm + oos_eligible,
-            default_stake_usd=self.cfg.flat_extract_stake_usd,
-            max_workers=self.cfg.precompute_workers,
-            warmup_windows=self.cfg.warmup_windows,
-            progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
-        )
-        oos_panel_map = {p.manifest.window_start: p for p in oos_with_tail}
-        oos_panels = tuple(oos_panel_map[pw.manifest.window_start] for pw in oos_eligible if pw.manifest.window_start in oos_panel_map)
-        if has_disk_cache:
-            strip_raw_ticks(tail_warm + oos_eligible)
-        del oos_with_tail, tail_warm, oos_eligible
-        trim_process_heap()
-
-        progress.set_substep(f"{stage_label} · OOS L2 Replay", total=len(cfgs), completed=0, unit="cands")
-        full_reps = run_configurations_parallel(
-            cfgs,
-            oos_windows,
-            precomputed_panels=oos_panels,
-            max_workers=self.cfg.replay_workers,
-            initial_equity_usd=100.0,
-            flat_benchmark_stake_usd=self.cfg.flat_extract_stake_usd,
-            allow_partial_fills=self.cfg.allow_partial_fills,
-            slim_reports=False,
-            resume_states=dev_resume,
-            progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
-        )
-
-        if capture_forensics_for_cid:
-            for cid, spec in spec_by_cid.items():
-                if spec.candidate_id == capture_forensics_for_cid and cid in full_reps:
-                    oos_only_trades = [t for t in full_reps[cid].trades if split_tag_by_ws.get(int(t.window_start)) == "OOS"]
-                    forensic_rows.extend(
-                        extract_forensic_rows(oos_only_trades, {int(k): v for k, v in oos_panel_map.items()}, split_tag_by_ws, win_sample_limit=10)
-                    )
-
-        oos_panel_map.clear()
-        del dev_resume, oos_panels
-        clear_worker_panels()
-        trim_process_heap()
-
-        oos_start_ws = min((pw.manifest.window_start for pw in oos_windows), default=0)
-        rows: List[Dict[str, Any]] = []
-        committee_cands: List[CommitteeCandidate] = []
-        streams_by_id: Dict[str, Tuple[List[TradeReturnEvent], List[TradeReturnEvent], ResearchConfiguration]] = {}
-
-        for cid, full_rep in full_reps.items():
-            spec = spec_by_cid[cid]
-            cfg = cfg_by_cid[cid]
-            all_evs: List[TradeReturnEvent] = []
-            oos_evs: List[TradeReturnEvent] = []
-            for pos in sorted(full_rep.trades, key=lambda t: (t.window_start, t.opened_at_ts)):
-                tag = "OOS" if (oos_start_ws > 0 and int(pos.window_start) >= int(oos_start_ws)) else "DEV"
-                evs = extract_trade_events([pos], split_tag=tag)
-                all_evs.extend(evs)
-                if tag == "OOS":
-                    oos_evs.extend(evs)
-            if not all_evs and cid in dev_trades_by_cid:
-                all_evs = list(dev_trades_by_cid[cid])
-
-            row, cc = _summarize_signal_and_bots(
-                spec=spec,
-                cfg=cfg,
-                full_events=all_evs,
-                oos_events=oos_evs,
-                flat2_net_usd=full_rep.net_pnl_usd,
-                seed_usd=self.cfg.seed_equity_usd,
-                cap_usd=self.cfg.active_cap_usd,
-            )
-            rows.append(row)
-            committee_cands.append(cc)
-            streams_by_id[spec.candidate_id] = (all_evs, oos_evs, cfg)
-
-        return rows, committee_cands, streams_by_id, forensic_rows
 
     def run(self) -> HighWRBenchmarkResult:
         working_dir = Path(self.cfg.working_dir)
@@ -977,53 +810,219 @@ class HighWRUpgradeBenchmarkRunner:
             if has_disk_cache:
                 strip_raw_ticks(oos_windows)
                 trim_process_heap()
+            split_tag_by_ws = {int(pw.manifest.window_start): "DEV" for pw in dev_windows}
+            for pw in oos_windows:
+                split_tag_by_ws[int(pw.manifest.window_start)] = "OOS"
             progress.update(completed=1, total=1, substep="done")
             self._log(f"[2/6] Dataset Split: total={len(all_windows)}w -> Dev={len(dev_windows)}w, OOS={len(oos_windows)}w")
 
-            # Stage A + Forensic M08 Losses
+            # Stage 3: Single-pass Dev Precompute -> Stage A Screen -> Dev-only Top-6 Selection -> Stage B Dev Replay
             stage_a_cands = build_stage_a_candidates()
-            stage_a_rows, _, _, forensic_rows = self._run_dev_oos_candidates(
-                candidates=stage_a_cands,
-                all_windows=all_windows,
-                dev_windows=dev_windows,
-                oos_windows=oos_windows,
-                active_cache=active_cache,
-                has_disk_cache=has_disk_cache,
-                stage_label="[3/6] Stage A & M08 Forensics",
-                progress=progress,
-                capture_forensics_for_cid="M08_ER20_R46P50",
-            )
-            inc_a = next((r for r in stage_a_rows if r["candidate_id"] == "M08_ER20_R46P50"), None)
-            inc_trades = max(1, int(inc_a["full_trades"])) if inc_a else 1
-            for r in stage_a_rows:
-                r["vol_ratio_vs_m08_pct"] = round(int(r["full_trades"]) / inc_trades * 100.0, 2)
+            cfgs_a = [self._compose_candidate_cfg(c) for c in stage_a_cands]
+            spec_a_by_cid = {cfg.config_id: spec for cfg, spec in zip(cfgs_a, stage_a_cands)}
+            cfg_a_by_cid = {cfg.config_id: cfg for cfg in cfgs_a}
 
+            progress.set_stage("[3/6] Stage A & M08 Forensics · Dev Precompute", total=len(dev_windows), unit="windows", reset_best=True)
+            dev_panels = precompute_window_feature_panels(
+                dev_windows,
+                default_stake_usd=self.cfg.flat_extract_stake_usd,
+                max_workers=self.cfg.precompute_workers,
+                warmup_windows=self.cfg.warmup_windows,
+                progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
+            )
+            dev_panels_by_ws = {int(p.manifest.window_start): p for p in dev_panels}
+            tail_n = min(len(dev_windows), int(self.cfg.warmup_windows))
+            tail_ws = [pw.manifest.window_start for pw in dev_windows[-tail_n:]] if tail_n > 0 else []
+            oos_elig_ws = [
+                pw.manifest.window_start
+                for pw in oos_windows
+                if pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+            ]
+            if has_disk_cache:
+                strip_raw_ticks(dev_windows)
+                trim_process_heap()
+
+            progress.set_substep("[3/6] Stage A · Dev L2 Replay", total=len(cfgs_a), completed=0, unit="cands")
+            dev_reps_a = run_configurations_parallel(
+                cfgs_a,
+                dev_windows,
+                precomputed_panels=dev_panels,
+                max_workers=self.cfg.replay_workers,
+                initial_equity_usd=100.0,
+                flat_benchmark_stake_usd=self.cfg.flat_extract_stake_usd,
+                allow_partial_fills=self.cfg.allow_partial_fills,
+                slim_reports=False,
+                capture_resume_states=True,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
+            )
+
+            forensic_rows: List[Dict[str, Any]] = []
+            stage_a_dev_rows: List[Dict[str, Any]] = []
+            for cid, rep in dev_reps_a.items():
+                spec = spec_a_by_cid[cid]
+                if spec.candidate_id == "M08_ER20_R46P50":
+                    forensic_rows.extend(
+                        extract_forensic_rows(rep.trades, dev_panels_by_ws, split_tag_by_ws, win_sample_limit=15)
+                    )
+                dev_evs = extract_trade_events(rep.trades, split_tag="DEV")
+                row_d, _ = _summarize_signal_and_bots(
+                    spec=spec,
+                    cfg=cfg_a_by_cid[cid],
+                    full_events=dev_evs,
+                    oos_events=(),
+                    flat2_net_usd=rep.net_pnl_usd,
+                    seed_usd=self.cfg.seed_equity_usd,
+                    cap_usd=self.cfg.active_cap_usd,
+                )
+                stage_a_dev_rows.append(row_d)
+
+            inc_dev = next((r for r in stage_a_dev_rows if r["candidate_id"] == "M08_ER20_R46P50"), None)
+            inc_dev_trades = max(1, int(inc_dev["full_trades"])) if inc_dev else 1
             top_models = select_top_stage_a_models(
-                stage_a_rows,
-                incumbent_trades=inc_trades,
+                stage_a_dev_rows,
+                incumbent_trades=inc_dev_trades,
                 top_k=self.cfg.stage_b_top_models,
                 tier_a_ratio=self.cfg.tier_a_min_volume_ratio,
                 tier_b_ratio=self.cfg.tier_b_min_volume_ratio,
             )
-            self._log(f"[3/6] Stage A complete. Incumbent M08 trades={inc_trades}. Selected top models for Stage B: {top_models}")
+            self._log(f"[3/6] Stage A Dev screen complete (M08 Dev trades={inc_dev_trades}). Top models for Stage B: {top_models}")
 
-            # Stage B Matrix
+            # Stage 4: Stage B Dev Replay reusing the exact same `dev_panels` already in RAM!
             stage_b_cands = build_stage_b_candidates(top_models)
-            stage_b_rows, committee_cands, streams_by_id, _ = self._run_dev_oos_candidates(
-                candidates=stage_b_cands,
-                all_windows=all_windows,
-                dev_windows=dev_windows,
-                oos_windows=oos_windows,
-                active_cache=active_cache,
-                has_disk_cache=has_disk_cache,
-                stage_label="[4/6] Stage B Rule Matrix",
-                progress=progress,
+            cfgs_b_all = [self._compose_candidate_cfg(c) for c in stage_b_cands]
+            cfgs_b_new = [cfg for cfg in cfgs_b_all if cfg.config_id not in dev_reps_a]
+            progress.set_stage("[4/6] Stage B · Dev L2 Replay (Reusing Panels)", total=len(cfgs_b_new), unit="cands", reset_best=True)
+            dev_reps_b_new = (
+                run_configurations_parallel(
+                    cfgs_b_new,
+                    dev_windows,
+                    precomputed_panels=dev_panels,
+                    max_workers=self.cfg.replay_workers,
+                    initial_equity_usd=100.0,
+                    flat_benchmark_stake_usd=self.cfg.flat_extract_stake_usd,
+                    allow_partial_fills=self.cfg.allow_partial_fills,
+                    slim_reports=False,
+                    capture_resume_states=True,
+                    progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
+                )
+                if cfgs_b_new
+                else {}
             )
-            if has_disk_cache:
-                strip_raw_ticks(all_windows)
-                trim_process_heap()
 
-            for r in stage_b_rows:
+            dev_reps_all = {**dev_reps_a, **dev_reps_b_new}
+            dev_resume_all = {cid: rep.resume_state for cid, rep in dev_reps_all.items() if rep.resume_state is not None}
+            dev_trades_all = {cid: extract_trade_events(rep.trades, split_tag="DEV") for cid, rep in dev_reps_all.items()}
+
+            dev_panels_by_ws.clear()
+            del dev_panels, dev_reps_a, dev_reps_b_new, dev_reps_all
+            clear_worker_panels()
+            trim_process_heap()
+
+            # Stage 4B: Single-pass OOS Precompute -> Union (Stage A + Stage B) OOS L2 Replay
+            if has_disk_cache:
+                _, disk_windows = load_windows_from_parquet_cache(active_cache)
+                by_ws = {pw.manifest.window_start: pw for pw in disk_windows}
+                tail_warm = [by_ws[ws] for ws in tail_ws if ws in by_ws and by_ws[ws].columns]
+                oos_eligible = [by_ws[ws] for ws in oos_elig_ws if ws in by_ws and by_ws[ws].columns]
+                del disk_windows, by_ws
+            else:
+                tail_warm = [pw for pw in dev_windows[-tail_n:] if pw.columns] if tail_n > 0 else []
+                oos_eligible = [
+                    pw
+                    for pw in oos_windows
+                    if pw.columns and pw.manifest.rows_emitted > 0 and pw.manifest.strike_price_k > 0 and pw.manifest.winner in ("Up", "Down")
+                ]
+
+            progress.set_substep("[4/6] Stage A+B · OOS Precompute", total=len(tail_warm) + len(oos_eligible), completed=0, unit="windows")
+            oos_with_tail = precompute_window_feature_panels(
+                tail_warm + oos_eligible,
+                default_stake_usd=self.cfg.flat_extract_stake_usd,
+                max_workers=self.cfg.precompute_workers,
+                warmup_windows=self.cfg.warmup_windows,
+                progress_callback=lambda done, tot: progress.update(completed=done, total=tot),
+            )
+            oos_panel_map = {p.manifest.window_start: p for p in oos_with_tail}
+            oos_panels = tuple(oos_panel_map[pw.manifest.window_start] for pw in oos_eligible if pw.manifest.window_start in oos_panel_map)
+            if has_disk_cache:
+                strip_raw_ticks(tail_warm + oos_eligible)
+                strip_raw_ticks(all_windows)
+            del oos_with_tail, tail_warm, oos_eligible
+            trim_process_heap()
+
+            unique_cfg_map: Dict[str, ResearchConfiguration] = {}
+            for cfg in cfgs_a + cfgs_b_all:
+                unique_cfg_map[cfg.config_id] = cfg
+            unique_cfgs = list(unique_cfg_map.values())
+
+            progress.set_substep("[4/6] Stage A+B · OOS L2 Replay", total=len(unique_cfgs), completed=0, unit="cands")
+            full_reps_all = run_configurations_parallel(
+                unique_cfgs,
+                oos_windows,
+                precomputed_panels=oos_panels,
+                max_workers=self.cfg.replay_workers,
+                initial_equity_usd=100.0,
+                flat_benchmark_stake_usd=self.cfg.flat_extract_stake_usd,
+                allow_partial_fills=self.cfg.allow_partial_fills,
+                slim_reports=False,
+                resume_states=dev_resume_all,
+                progress_callback=lambda cid, rep: progress.record_candidate(cid, rep.net_pnl_usd, increment=True),
+            )
+
+            m08_cid = next((cfg.config_id for cfg, spec in zip(cfgs_a, stage_a_cands) if spec.candidate_id == "M08_ER20_R46P50"), None)
+            if m08_cid and m08_cid in full_reps_all:
+                oos_only_trades = [t for t in full_reps_all[m08_cid].trades if split_tag_by_ws.get(int(t.window_start)) == "OOS"]
+                forensic_rows.extend(
+                    extract_forensic_rows(oos_only_trades, {int(k): v for k, v in oos_panel_map.items()}, split_tag_by_ws, win_sample_limit=10)
+                )
+
+            oos_panel_map.clear()
+            del dev_resume_all, oos_panels
+            clear_worker_panels()
+            trim_process_heap()
+
+            oos_start_ws = min((pw.manifest.window_start for pw in oos_windows), default=0)
+
+            def _collect_group(
+                cands_seq: Sequence[CandidateSpec],
+                cfgs_seq: Sequence[ResearchConfiguration],
+            ) -> Tuple[List[Dict[str, Any]], List[CommitteeCandidate], Dict[str, Tuple[List[TradeReturnEvent], List[TradeReturnEvent], ResearchConfiguration]]]:
+                g_rows: List[Dict[str, Any]] = []
+                g_cc: List[CommitteeCandidate] = []
+                g_streams: Dict[str, Tuple[List[TradeReturnEvent], List[TradeReturnEvent], ResearchConfiguration]] = {}
+                for spec, cfg in zip(cands_seq, cfgs_seq):
+                    cid = cfg.config_id
+                    full_rep = full_reps_all[cid]
+                    all_evs: List[TradeReturnEvent] = []
+                    oos_evs: List[TradeReturnEvent] = []
+                    for pos in sorted(full_rep.trades, key=lambda t: (t.window_start, t.opened_at_ts)):
+                        tag = "OOS" if (oos_start_ws > 0 and int(pos.window_start) >= int(oos_start_ws)) else "DEV"
+                        evs = extract_trade_events([pos], split_tag=tag)
+                        all_evs.extend(evs)
+                        if tag == "OOS":
+                            oos_evs.extend(evs)
+                    if not all_evs and cid in dev_trades_all:
+                        all_evs = list(dev_trades_all[cid])
+                    row, cc = _summarize_signal_and_bots(
+                        spec=spec,
+                        cfg=cfg,
+                        full_events=all_evs,
+                        oos_events=oos_evs,
+                        flat2_net_usd=full_rep.net_pnl_usd,
+                        seed_usd=self.cfg.seed_equity_usd,
+                        cap_usd=self.cfg.active_cap_usd,
+                    )
+                    g_rows.append(row)
+                    g_cc.append(cc)
+                    g_streams[spec.candidate_id] = (all_evs, oos_evs, cfg)
+                return g_rows, g_cc, g_streams
+
+            stage_a_rows, _, _ = _collect_group(stage_a_cands, cfgs_a)
+            stage_b_rows, committee_cands, streams_by_id = _collect_group(stage_b_cands, cfgs_b_all)
+            del full_reps_all, dev_trades_all
+
+            inc_full = next((r for r in stage_a_rows if r["candidate_id"] == "M08_ER20_R46P50"), None)
+            inc_trades = max(1, int(inc_full["full_trades"])) if inc_full else 1
+            for r in stage_a_rows + stage_b_rows:
                 r["vol_ratio_vs_m08_pct"] = round(int(r["full_trades"]) / inc_trades * 100.0, 2)
 
             # Stage 5: Bot 6 & Bot 4 Block-Bootstrap MC on shortlisted survivors + anchors

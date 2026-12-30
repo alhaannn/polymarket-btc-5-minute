@@ -16,6 +16,7 @@ import gc
 import math
 import multiprocessing
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -276,7 +277,7 @@ def precompute_window_feature_panels(
     workers = max(1, min(int(max_workers), cpu_cap)) if max_workers is not None else cpu_cap
     warmup = max(0, int(warmup_windows))
 
-    if workers <= 1 or n <= max(warmup, workers * 2):
+    if workers <= 1 or n <= max(warmup, workers * 2) or threading.active_count() > 1:
         seq_done = 0
 
         def _on_seq_win(inc: int) -> None:
