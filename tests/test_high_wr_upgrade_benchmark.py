@@ -282,6 +282,7 @@ def _write_synth_tar(dest: Path, ws: int, shift_usd: float, winner: str, ask_up:
 
 
 def test_stage_selection_and_notebook_09_json():
+    assert HighWRBenchmarkConfig(run_id="x").raw_prefix == "raw/"
     stage_a = build_stage_a_candidates()
     assert len(stage_a) == 33  # 3 anchors + 10 models x 3 exits
     chosen = select_top_stage_a_models(

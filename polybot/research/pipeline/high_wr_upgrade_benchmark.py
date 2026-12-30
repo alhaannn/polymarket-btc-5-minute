@@ -171,7 +171,7 @@ class HighWRBenchmarkConfig:
     working_dir: Path = Path("data/research_high_wr")
     working_cache_dir: Optional[Path] = None
     export_root: Optional[Path] = None
-    raw_prefix: str = "raw/btc-5m/"
+    raw_prefix: str = "raw/"
     runs_prefix: str = "research/runs/"
     target_s3_window_count: Optional[int] = None
     etl_batch_size: int = 250
