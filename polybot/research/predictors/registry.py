@@ -10,10 +10,12 @@ from polybot.research.predictors.advanced_models import (
     BetaBinomialPredictor,
     ChangepointVolPredictor,
     CornishFisherPredictor,
+    DualTwapAnchorPredictor,
     HawkesOrderflowPredictor,
     KalmanBasisPredictor,
     KalmanStudentTPredictor,
     M31ConfluencePredictor,
+    MicroBookConservativePredictor,
     MomentumDriftPredictor,
     NetUtilitySpreadPredictor,
     OUMeanRevPredictor,
@@ -22,8 +24,12 @@ from polybot.research.predictors.advanced_models import (
     ParkinsonRangePredictor,
     RegimeMixturePredictor,
     StackedMetaPredictor,
+    StrictConsensusPredictor,
+    StudentTConsPredictor,
     StudentTPredictor,
     TWAPBridgeVolPredictor,
+    TwapLockLatePredictor,
+    WorstCaseVolPredictor,
 )
 from polybot.research.predictors.base import BasePredictor
 from polybot.research.predictors.baseline_models import BrownianPlattPredictor, PlattWFPredictor
@@ -65,6 +71,16 @@ PREDICTOR_CLASS_MAP: Dict[str, Type[BasePredictor]] = {
     "M34_KalmanStudentT": KalmanStudentTPredictor,
     "M35_LateZ16TWAP": BrownianPlattPredictor,
     "M36_HawkesTight230": HawkesOrderflowPredictor,
+    "M37_TwapLockLate88": TwapLockLatePredictor,
+    "M38_StrictConsensus88": StrictConsensusPredictor,
+    "M39_HighConv90_96": BrownianPlattPredictor,
+    "M40_UltraSafe91_97": BrownianPlattPredictor,
+    "M41_ChanVolBridge87": WorstCaseVolPredictor,
+    "M42_StudentT_Cons88": StudentTConsPredictor,
+    "M43_WideVolTrend86": TwapLockLatePredictor,
+    "M44_DualTwapAnchor87": DualTwapAnchorPredictor,
+    "M45_MicroBook88": MicroBookConservativePredictor,
+    "M46_M08_Refined88": TwapLockLatePredictor,
 }
 
 

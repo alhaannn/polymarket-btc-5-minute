@@ -524,3 +524,198 @@ class KalmanStudentTPredictor(BasePredictor):
             z_std,
             details={"kalman_x": latent_spot, "kalman_b": snapshot.kalman_basis, "nu": nu, "z_t": z_t},
         )
+
+
+def _locked_partial_twap(snapshot: FeatureSnapshot) -> float | None:
+    if (
+        snapshot.twap_locked_alpha > 0.0
+        and snapshot.twap_partial_mean is not None
+        and math.isfinite(snapshot.twap_partial_mean)
+        and snapshot.twap_partial_mean > 0.0
+    ):
+        return float(snapshot.twap_partial_mean)
+    return None
+
+
+class TwapLockLatePredictor(BasePredictor):
+    """M37 / M43 / M46: Exact partial [240s, t] Chainlink TWAP Brownian-Platt bridge."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        spot = pick_spot_for_model(snapshot, self.spec.prefer_binance_spot)
+        vol = max(snapshot.vol_30s, 1e-6)
+        out = self._prob_model.compute_twap_probability(
+            current_price=spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=_locked_partial_twap(snapshot),
+        )
+        min_alpha = float(self.spec.parameters.get("min_alpha", 0.0))
+        pred = self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=out.p_raw,
+            p_cal=out.p_calibrated,
+            z_score=out.z_score,
+            details={"twap_alpha": round(snapshot.twap_locked_alpha, 4), "spot": spot},
+        )
+        if min_alpha > 0.0 and snapshot.twap_locked_alpha < min_alpha and pred.passes_model_band:
+            return dataclasses.replace(pred, passes_model_band=False)
+        return pred
+
+
+class StrictConsensusPredictor(BasePredictor):
+    """M38_StrictConsensus88: Conservative min(Chainlink, Kalman latent) probability & z."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        cl_spot = pick_spot_for_model(snapshot, False)
+        kf_spot = snapshot.kalman_cl_latent if snapshot.kalman_cl_latent > 0 else cl_spot
+        vol = max(snapshot.vol_30s, 1e-6)
+        locked = _locked_partial_twap(snapshot)
+        out_cl = self._prob_model.compute_twap_probability(
+            current_price=cl_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        out_kf = self._prob_model.compute_twap_probability(
+            current_price=kf_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        p_raw = min(out_cl.p_raw, out_kf.p_raw)
+        p_cal = min(out_cl.p_calibrated, out_kf.p_calibrated)
+        z_cons = min(out_cl.z_score, out_kf.z_score)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_cons,
+            details={"z_cl": round(out_cl.z_score, 4), "z_kf": round(out_kf.z_score, 4)},
+        )
+
+
+class WorstCaseVolPredictor(BasePredictor):
+    """M41_ChanVolBridge87: Uses worst-case max(vol_30s, vol_changepoint, vol_parkinson)."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        spot = pick_spot_for_model(snapshot, False)
+        vols = [v for v in (snapshot.vol_30s, snapshot.vol_changepoint, snapshot.vol_parkinson) if math.isfinite(v) and v > 0.0]
+        vol = max(vols) if vols else 1e-6
+        out = self._prob_model.compute_twap_probability(
+            current_price=spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=_locked_partial_twap(snapshot),
+        )
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=out.p_raw,
+            p_cal=out.p_calibrated,
+            z_score=out.z_score,
+            details={"vol_max": vol},
+        )
+
+
+class StudentTConsPredictor(BasePredictor):
+    """M42_StudentT_Cons88: Heavy-tail Student-t (nu=5) with worst-case fast changepoint vol + TWAP lock."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        nu = float(self.spec.parameters.get("nu", 5.0))
+        spot = pick_spot_for_model(snapshot, False)
+        locked = _locked_partial_twap(snapshot)
+        alpha = max(0.0, min(1.0, float(snapshot.twap_locked_alpha)))
+        if locked is not None and alpha > 0.0:
+            s_eff = alpha * locked + (1.0 - alpha) * spot
+        else:
+            s_eff = spot
+        vol = max(snapshot.vol_30s, snapshot.vol_changepoint, 1e-6)
+        tau_eff = effective_twap_tau(snapshot.tau_sec)
+        z_std = _signed_log_dist(s_eff, snapshot.strike_price_k, side) / max(1.10 * vol * math.sqrt(tau_eff), 1e-9)
+        z_t = math.sqrt(nu / max(nu - 2.0, 0.5)) * z_std
+        p_raw = clamp_prob(_fast_student_t_cdf(z_t, nu))
+        p_cal = platt_calibrate(p_raw, self.spec.platt_a, self.spec.platt_b)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_std,
+            details={"vol_cons": vol, "alpha": alpha, "nu": nu},
+        )
+
+
+class DualTwapAnchorPredictor(BasePredictor):
+    """M44_DualTwapAnchor87: Blends partial locked TWAP and Kalman latent spot by twap_locked_alpha."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        cl_spot = pick_spot_for_model(snapshot, False)
+        kf_spot = snapshot.kalman_cl_latent if snapshot.kalman_cl_latent > 0 else cl_spot
+        alpha = max(0.0, min(1.0, float(snapshot.twap_locked_alpha)))
+        spot_blend = (1.0 - 0.5 * alpha) * kf_spot + (0.5 * alpha) * cl_spot
+        vol = max(snapshot.vol_30s, 1e-6)
+        out = self._prob_model.compute_twap_probability(
+            current_price=spot_blend,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=_locked_partial_twap(snapshot),
+        )
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=out.p_raw,
+            p_cal=out.p_calibrated,
+            z_score=out.z_score,
+            details={"spot_blend": spot_blend, "alpha": alpha},
+        )
+
+
+class MicroBookConservativePredictor(BasePredictor):
+    """M45_MicroBook88: Brownian TWAP p_cal penalized for wide spreads and negative book skew."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        spot = pick_spot_for_model(snapshot, False)
+        vol = max(snapshot.vol_30s, 1e-6)
+        out = self._prob_model.compute_twap_probability(
+            current_price=spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=_locked_partial_twap(snapshot),
+        )
+        sb = snapshot.side_book(side)
+        sp = sb.get("spread", 0.01)
+        imb = sb.get("imbalance", 0.0)
+        sp_pen_k = float(self.spec.parameters.get("spread_penalty", 0.35))
+        imb_pen_k = float(self.spec.parameters.get("imbalance_penalty", 0.015))
+        sp_excess = max(0.0, (sp if math.isfinite(sp) else 0.04) - 0.02)
+        imb_neg = max(0.0, -(imb if math.isfinite(imb) else 0.0))
+        penalty = sp_pen_k * sp_excess + imb_pen_k * imb_neg
+        p_cal = clamp_prob(out.p_calibrated - penalty)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=out.p_raw,
+            p_cal=p_cal,
+            z_score=out.z_score,
+            details={"book_penalty": round(penalty, 5), "spread": sp, "imbalance": imb},
+        )

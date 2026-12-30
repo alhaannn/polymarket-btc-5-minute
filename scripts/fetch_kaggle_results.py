@@ -42,6 +42,13 @@ LIGHT_ARTIFACTS = frozenset(
         "six_bots_full_matrix.csv",
         "six_bots_mc_summary.csv",
         "six_bots_withdrawal_schedule.csv",
+        "m08_forensic_losses.csv",
+        "high_wr_stage_a_models.csv",
+        "high_wr_stage_b_matrix.csv",
+        "high_wr_leaderboard_tier_a.csv",
+        "high_wr_leaderboard_tier_b.csv",
+        "high_wr_mc_summary.csv",
+        "PAPER2_SHADOW_RECOMMENDATION.md",
     }
 )
 
