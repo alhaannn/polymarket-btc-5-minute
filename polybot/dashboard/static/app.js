@@ -405,13 +405,15 @@ function renderState(state) {
     }
   }
   if (isEdge && subTitleEl && lcStatus && lcStatus.enabled) {
+    const capUsd = Number(lcStatus.cap_usd || (telem && telem.max_stake_cap_usd) || 25);
     const modeNote = lcStatus.mode === 'ratchet'
-      ? `${Math.round(Number(lcStatus.active_pct || 0) * 100)}/${Math.round((1 - Number(lcStatus.active_pct || 0)) * 100)} Split • +40% Ratchet C#${lcStatus.cycle_num || 1} • 1L_MidStop`
+      ? `${Math.round(Number(lcStatus.active_pct || 0) * 100)}/${Math.round((1 - Number(lcStatus.active_pct || 0)) * 100)} Split • +40% Ratchet C#${lcStatus.cycle_num || 1} • 1L_MidStop • $${capUsd.toFixed(0)} Cap`
       : 'M08 C11+C08 ($1+ Floor)';
     const wStr = telem ? `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s` : '220–285s';
-    const bStr = telem ? `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}` : '0.87–0.95';
-    const vLbl = state.strategy_variant || 'M08_ER20_R46P50';
-    subTitleEl.innerHTML = `${escapeHtml(lcStatus.label)} &bull; ${escapeHtml(vLbl)} &bull; ${wStr} [${bStr}] &bull; ${modeNote} ($${nextStakeUsd.toFixed(2)} Next / $${seedUsd.toFixed(2)} Seed)`;
+    const bStr = telem ? `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}` : '0.90–0.96';
+    const exitLbl = (telem && !telem.trailing_prob_stop && !telem.early_exit) ? 'Hold' : 'R46';
+    const vLbl = state.strategy_variant || 'M39_R55_VR_DeepBook';
+    subTitleEl.innerHTML = `${escapeHtml(lcStatus.label)} &bull; ${escapeHtml(vLbl)} &bull; ${wStr} [${bStr}] &bull; ${exitLbl} &bull; ${modeNote} ($${nextStakeUsd.toFixed(2)} Next / $${seedUsd.toFixed(2)} Seed)`;
   } else if (isEdge && subTitleEl && telem) {
     const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
     const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
@@ -736,8 +738,16 @@ function renderState(state) {
         : (telem.trailing_prob_max_exit_prob
           ? `${r46Prefix} P&le;${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPersistStrRule}`
           : 'R46 Trailing Stop');
-      const r46Text = telem.trailing_prob_stop ? ` | <span class="rule-highlight">${r46LabelRule}</span>` : '';
-      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${ofiText}${erText}${vrText}${r7Text}${r46Text}`;
+      const r46Text = telem.trailing_prob_stop
+        ? ` | <span class="rule-highlight">${r46LabelRule}</span>`
+        : (!telem.early_exit ? ' | <span class="rule-highlight">Pure Hold</span>' : '');
+      const r66Text = telem.enable_r66_deep_book
+        ? ` | <span class="rule-highlight">R66 DeepBook (&ge;$${Number(telem.r66_min_top2_usd || 25).toFixed(0)} / OBI &ge;${Number(telem.r66_min_obi_top3 || 0.42).toFixed(2)})</span>`
+        : '';
+      const r65Text = telem.enable_r65_basis_block
+        ? ` | <span class="rule-highlight">R65 Basis (&le;$${Number(telem.r65_close_lead_usd || 20).toFixed(0)})</span>`
+        : '';
+      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${ofiText}${erText}${vrText}${r66Text}${r65Text}${r7Text}${r46Text}`;
     }
   } else {
     const stepInit = document.getElementById('step-initial');
@@ -1542,7 +1552,8 @@ function renderEdgeTelemetry(state, telem) {
     const volOk = (telem.vol_spike_ratio || 1.0) <= 2.5;
     setGate('gate-vol', volOk, `4. Vol ${(telem.vol_spike_ratio || 1.0).toFixed(2)}x`);
     const bandOk = (up.best_ask >= telem.price_min && up.best_ask <= telem.price_max) || (dn.best_ask >= telem.price_min && dn.best_ask <= telem.price_max);
-    setGate('gate-band', bandOk, `5. Band ${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`);
+    const bandSuffix = telem.edge_predictor_mode === 'm49_dual_band' ? ' (Dual)' : '';
+    setGate('gate-band', bandOk, `5. Band ${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}${bandSuffix}`);
     const edgeOk = Boolean(up.qualified || dn.qualified);
     const bestEdge = Math.max(up.net_edge ?? -1, dn.net_edge ?? -1);
     setGate('gate-edge', edgeOk, bestEdge > -0.5 ? `6. Edge ${(bestEdge * 100).toFixed(2)}% / ${(telem.min_edge * 100).toFixed(1)}%` : '6. Edge + Drop Guard');
@@ -1550,12 +1561,17 @@ function renderEdgeTelemetry(state, telem) {
     const gatesPanel = document.getElementById('panel-edge-gates');
     const twapGateEl = document.getElementById('gate-twap-lead');
     const vrGateEl = document.getElementById('gate-vr-q4');
+    const deepBookEl = document.getElementById('gate-deep-book');
+    const basisDivEl = document.getElementById('gate-basis-div');
     if (twapGateEl && gatesPanel) {
       const hasGate7 = Boolean(telem.require_twap_lead || (telem.min_er_120s && Number(telem.min_er_120s) > 0));
       const hasGate8 = Boolean(vrGateEl && telem.min_vr_q4 && Number(telem.min_vr_q4) > 0);
-      gatesPanel.classList.remove('gates-7', 'gates-8');
-      if (hasGate7 && hasGate8) gatesPanel.classList.add('gates-8');
-      else if (hasGate7 || hasGate8) gatesPanel.classList.add('gates-7');
+      const hasR66 = Boolean(deepBookEl && telem.enable_r66_deep_book);
+      const hasR65 = Boolean(basisDivEl && telem.enable_r65_basis_block);
+      const extraCount = (hasGate7 ? 1 : 0) + (hasGate8 ? 1 : 0) + (hasR66 ? 1 : 0) + (hasR65 ? 1 : 0);
+      const totalCols = Math.min(9, 6 + extraCount);
+      gatesPanel.classList.remove('gates-7', 'gates-8', 'gates-9');
+      if (totalCols >= 7) gatesPanel.classList.add(`gates-${totalCols}`);
 
       if (telem.require_twap_lead) {
         twapGateEl.style.display = '';
@@ -1583,6 +1599,26 @@ function renderEdgeTelemetry(state, telem) {
           setGate('gate-vr-q4', Boolean(telem.vr_ok !== false), `8. VR ${vrVal.toFixed(2)} / ${vrReq.toFixed(2)}`);
         } else {
           vrGateEl.style.display = 'none';
+        }
+      }
+
+      if (deepBookEl) {
+        if (hasR66) {
+          deepBookEl.style.display = '';
+          const top2 = Number(telem.r66_top2_ask_usd || 0);
+          const obi = Number(telem.r66_obi_top3 ?? 0.5);
+          setGate('gate-deep-book', Boolean(telem.r66_ok), `9. Book $${top2.toFixed(0)} | OBI ${obi.toFixed(2)}`);
+        } else {
+          deepBookEl.style.display = 'none';
+        }
+      }
+
+      if (basisDivEl) {
+        if (hasR65) {
+          basisDivEl.style.display = '';
+          setGate('gate-basis-div', Boolean(telem.r65_ok !== false), telem.r65_ok !== false ? '9. R65 Basis OK' : '9. R65 Basis Block');
+        } else {
+          basisDivEl.style.display = 'none';
         }
       }
     }

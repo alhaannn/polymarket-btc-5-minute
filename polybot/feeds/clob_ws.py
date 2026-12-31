@@ -106,6 +106,26 @@ class TokenOrderBook:
             return ba - bb
         return None
 
+    def get_r66_metrics(self) -> Dict[str, float]:
+        """Return R66/extract_side_book_metrics parity values: spread, top2_ask_usd, obi_top3."""
+        bids = [(float(p), float(s)) for p, s in self.get_sorted_bids() if s > 0]
+        asks = [(float(p), float(s)) for p, s in self.get_sorted_asks() if s > 0]
+        bb = bids[0][0] if bids else float("nan")
+        ba = asks[0][0] if asks else float("nan")
+        sp = (ba - bb) if (bids and asks) else float("nan")
+        top2_ask_usd = sum(p * s for p, s in asks[:2])
+        top3_bid_usd = sum(p * s for p, s in bids[:3])
+        top3_ask_usd = sum(p * s for p, s in asks[:3])
+        denom = top3_bid_usd + top3_ask_usd
+        obi_top3 = (top3_bid_usd / denom) if denom > 0.0 else 0.5
+        return {
+            "best_bid": bb,
+            "best_ask": ba,
+            "spread": sp,
+            "top2_ask_usd": top2_ask_usd,
+            "obi_top3": obi_top3,
+        }
+
     def simulate_buy(
         self,
         usd: float,

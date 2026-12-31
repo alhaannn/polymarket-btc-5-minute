@@ -219,6 +219,18 @@ class StrategyConfig:
     enable_r48_conf_tier: bool = False
     enable_r50_wr_throttle: bool = False
     r48_max_stake_usd: float = 25.0
+    enable_r66_deep_book: bool = False
+    r66_max_spread: float = 0.02
+    r66_min_top2_usd: float = 25.0
+    r66_min_obi_top3: float = 0.42
+    enable_r65_basis_block: bool = False
+    r65_close_lead_usd: float = 15.0
+    edge_predictor_mode: str = "brownian"  # "brownian", "m38_strict_consensus", "m49_dual_band"
+    m49_early_price_min: float = 0.90
+    m49_early_z_min: float = 1.55
+    m49_unlock_elapsed: float = 255.0
+    m49_unlock_alpha: float = 0.25
+    m49_unlock_twap_z: float = 0.70
     strategy_variant: str = ""
     bot_label: str = ""
 
@@ -325,6 +337,18 @@ class StrategyConfig:
             enable_r48_conf_tier=_get_env_val("ENABLE_R48_CONF_TIER", False, bool),
             enable_r50_wr_throttle=_get_env_val("ENABLE_R50_WR_THROTTLE", False, bool),
             r48_max_stake_usd=_get_env_val("R48_MAX_STAKE_USD", 25.0, float),
+            enable_r66_deep_book=_get_env_val("ENABLE_R66_DEEP_BOOK", False, bool),
+            r66_max_spread=_get_env_val("R66_MAX_SPREAD", 0.02, float),
+            r66_min_top2_usd=_get_env_val("R66_MIN_TOP2_USD", 25.0, float),
+            r66_min_obi_top3=_get_env_val("R66_MIN_OBI_TOP3", 0.42, float),
+            enable_r65_basis_block=_get_env_val("ENABLE_R65_BASIS_BLOCK", False, bool),
+            r65_close_lead_usd=_get_env_val("R65_CLOSE_LEAD_USD", 15.0, float),
+            edge_predictor_mode=os.getenv("EDGE_PREDICTOR_MODE", "brownian").strip().lower() or "brownian",
+            m49_early_price_min=_get_env_val("M49_EARLY_PRICE_MIN", 0.90, float),
+            m49_early_z_min=_get_env_val("M49_EARLY_Z_MIN", 1.55, float),
+            m49_unlock_elapsed=_get_env_val("M49_UNLOCK_ELAPSED", 255.0, float),
+            m49_unlock_alpha=_get_env_val("M49_UNLOCK_ALPHA", 0.25, float),
+            m49_unlock_twap_z=_get_env_val("M49_UNLOCK_TWAP_Z", 0.70, float),
             strategy_variant=os.getenv("STRATEGY_VARIANT", ""),
             bot_label=os.getenv("BOT_LABEL", ""),
         )

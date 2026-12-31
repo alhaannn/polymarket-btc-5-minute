@@ -99,11 +99,63 @@ PAPER2_BOT6_20_CELLS: Tuple[LiveCellSpec, ...] = (
     ),
 )
 
+LIVE_BOT6_20_CELLS: Tuple[LiveCellSpec, ...] = (
+    LiveCellSpec(
+        cell_id="live_bot6_20",
+        label="Bot 6 · M39 R55+VR+DeepBook ($20 Live)",
+        mode="ratchet",
+        alloc_usd=20.00,
+        active_pct=1.0 / 3.0,
+        target_mult=1.40,
+        roll_fraction=0.985,
+        max_daily_losses=1,
+        cap_usd=50.00,
+        min_er_120s=0.0,
+    ),
+)
+
+PAPER_BOT6_20_CELLS: Tuple[LiveCellSpec, ...] = (
+    LiveCellSpec(
+        cell_id="paper_bot6_20",
+        label="Bot 6 · M49 DualBand+R55+VR ($20 Paper)",
+        mode="ratchet",
+        alloc_usd=20.00,
+        active_pct=1.0 / 3.0,
+        target_mult=1.40,
+        roll_fraction=0.985,
+        max_daily_losses=1,
+        cap_usd=50.00,
+        min_er_120s=0.0,
+    ),
+)
+
+PAPER1_BOT6_20_CELLS: Tuple[LiveCellSpec, ...] = (
+    LiveCellSpec(
+        cell_id="paper1_bot6_20",
+        label="Bot 6 · M38 R55+VR+Basis ($20 Paper 1)",
+        mode="ratchet",
+        alloc_usd=20.00,
+        active_pct=1.0 / 3.0,
+        target_mult=1.40,
+        roll_fraction=0.985,
+        max_daily_losses=1,
+        cap_usd=50.00,
+        min_er_120s=0.0,
+    ),
+)
+
 
 def resolve_cell_specs_for_profile(profile: str = "") -> Tuple[LiveCellSpec, ...]:
     """Return configured cell template list for Live or Paper shadow profiles."""
-    if str(profile or "").strip().lower() == "paper2_bot6_20":
+    key = str(profile or "").strip().lower()
+    if key == "paper2_bot6_20":
         return PAPER2_BOT6_20_CELLS
+    if key == "live_bot6_20":
+        return LIVE_BOT6_20_CELLS
+    if key == "paper_bot6_20":
+        return PAPER_BOT6_20_CELLS
+    if key == "paper1_bot6_20":
+        return PAPER1_BOT6_20_CELLS
     return DEFAULT_THREE_LIVE_CELLS
 
 

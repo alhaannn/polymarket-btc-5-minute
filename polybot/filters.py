@@ -230,6 +230,57 @@ class FilterEngine:
             return f"R56 VR gate: VR_q4 {vr_val:.3f} < {min_vr:.2f}"
         return None
 
+    def check_deep_book(self, book: Optional[TokenOrderBook]) -> Optional[str]:
+        """R66_DeepBookSupport: require tight spread (<=2c), top-2 ask depth >= $25, OBI_top3 >= 0.42."""
+        if not bool(getattr(self.config, "enable_r66_deep_book", False)):
+            return None
+        if book is None or not hasattr(book, "get_r66_metrics"):
+            return "R66 DeepBook: book unavailable"
+        m = book.get_r66_metrics()
+        bb = m["best_bid"]
+        ba = m["best_ask"]
+        sp = m["spread"]
+        top2 = m["top2_ask_usd"]
+        obi = m["obi_top3"]
+        max_sp = float(getattr(self.config, "r66_max_spread", 0.02) or 0.02)
+        min_top2 = float(getattr(self.config, "r66_min_top2_usd", 25.0) or 25.0)
+        min_obi = float(getattr(self.config, "r66_min_obi_top3", 0.42) or 0.42)
+        if not (math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba > bb):
+            return "R66 DeepBook: empty bid/ask"
+        if not math.isfinite(sp) or sp > max_sp + 1e-9:
+            return f"R66 DeepBook: spread {sp:.3f} > {max_sp:.2f}"
+        if not math.isfinite(top2) or top2 < min_top2:
+            return f"R66 DeepBook: top2_ask ${top2:.2f} < ${min_top2:.2f}"
+        if not math.isfinite(obi) or obi < min_obi:
+            return f"R66 DeepBook: OBI {obi:.3f} < {min_obi:.2f}"
+        return None
+
+    def check_basis_divergence(
+        self,
+        side: str,
+        cl_spot: Optional[float],
+        bn_spot: Optional[float],
+        strike_k: Optional[float],
+    ) -> Optional[str]:
+        """R65_BasisDivergenceBlock: block weak Chainlink leads (< $15) when Binance spot flipped <= K."""
+        if not bool(getattr(self.config, "enable_r65_basis_block", False)):
+            return None
+        if strike_k is None or float(strike_k) <= 0.0:
+            return "R65 Basis: awaiting strike K"
+        if cl_spot is None or bn_spot is None:
+            return None
+        cl_v = float(cl_spot)
+        bn_v = float(bn_spot)
+        if not (math.isfinite(cl_v) and cl_v > 0.0 and math.isfinite(bn_v) and bn_v > 0.0):
+            return None
+        sign = 1.0 if side == "Up" else -1.0
+        close_lead = float(getattr(self.config, "r65_close_lead_usd", 15.0) or 15.0)
+        cl_lead = (cl_v - float(strike_k)) * sign
+        bn_lead = (bn_v - float(strike_k)) * sign
+        if 0.0 < cl_lead < close_lead and bn_lead <= 0.0:
+            return f"R65 Basis block: CL lead ${cl_lead:+.2f} < ${close_lead:.0f} while BN ${bn_lead:+.2f}"
+        return None
+
     def evaluate_entry(
         self,
         side: str,
@@ -292,6 +343,18 @@ class FilterEngine:
         f_vr = self.check_vr_q4(vr_q4)
         if f_vr:
             res.add_failure(f_vr)
+
+        # 2f. R65 Binance-Chainlink Basis Divergence Block
+        cl_sp = getattr(health.chainlink, "last_price", None) if health is not None and hasattr(health, "chainlink") else None
+        bn_sp = getattr(health.binance, "last_price", None) if health is not None and hasattr(health, "binance") else None
+        f_basis = self.check_basis_divergence(side, cl_sp, bn_sp, strike_k)
+        if f_basis:
+            res.add_failure(f_basis)
+
+        # 2g. R66 Deep Book Support
+        f_r66 = self.check_deep_book(book)
+        if f_r66:
+            res.add_failure(f_r66)
 
         # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)

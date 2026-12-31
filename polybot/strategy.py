@@ -305,6 +305,20 @@ class EdgeStrategy(BaseStrategy):
         self._entry_retry_until_ts: float = 0.0
         self._max_entry_attempts: int = 1
         self._default_retry_cooldown_sec: float = 2.0
+        # Causal 2-state Kalman [latent_cl, basis] & CUSUM changepoint variance state (M38/M49)
+        self._kf_x0: float = 0.0
+        self._kf_x1: float = 0.0
+        self._kf_init: bool = False
+        self._kf_p00: float = 25.0
+        self._kf_p01: float = 0.0
+        self._kf_p10: float = 0.0
+        self._kf_p11: float = 25.0
+        self._kf_last_ts: Optional[float] = None
+        self._cp_cusum_stat: float = 0.0
+        self._cp_fast_var: float = 1e-8
+        self._cp_fast_mode_rem: float = 0.0
+        self._cp_last_ts: Optional[float] = None
+        self._cp_last_price: Optional[float] = None
 
     def set_dynamic_budgets(
         self,
@@ -417,6 +431,200 @@ class EdgeStrategy(BaseStrategy):
         if std <= 1e-6:
             return None
         return abs(float(spot) - mean) / std
+
+    def _price_ago(self, ts_sec: float, lookback_sec: float) -> Optional[float]:
+        if not self._spot_180s:
+            return None
+        target = ts_sec - lookback_sec
+        candidate = None
+        for t, p in self._spot_180s:
+            if t <= target:
+                candidate = p
+            else:
+                break
+        return candidate if candidate is not None else self._spot_180s[0][1]
+
+    def _vel_15s(self, spot: float, ts_sec: float) -> float:
+        p15 = self._price_ago(ts_sec, 15.0)
+        if p15 is None or p15 <= 0 or spot <= 0:
+            return 0.0
+        return (float(spot) - float(p15)) / 15.0
+
+    def _kf_update_obs(self, y: float, h0: float, h1: float, r: float) -> None:
+        innov = y - (h0 * self._kf_x0 + h1 * self._kf_x1)
+        ph0 = self._kf_p00 * h0 + self._kf_p01 * h1
+        ph1 = self._kf_p10 * h0 + self._kf_p11 * h1
+        s = (h0 * ph0 + h1 * ph1) + r
+        if s <= 1e-12:
+            return
+        k0 = ph0 / s
+        k1 = ph1 / s
+        self._kf_x0 += k0 * innov
+        self._kf_x1 += k1 * innov
+        m00 = 1.0 - k0 * h0
+        m01 = -k0 * h1
+        m10 = -k1 * h0
+        m11 = 1.0 - k1 * h1
+        p00, p01, p10, p11 = self._kf_p00, self._kf_p01, self._kf_p10, self._kf_p11
+        self._kf_p00 = m00 * p00 + m01 * p10
+        self._kf_p01 = m00 * p01 + m01 * p11
+        self._kf_p10 = m10 * p00 + m11 * p10
+        self._kf_p11 = m10 * p01 + m11 * p11
+
+    def _update_kalman_and_changepoint(
+        self,
+        spot: float,
+        ts_sec: float,
+        vol_30s: float,
+        health: Optional[FeedHealthTracker],
+    ) -> None:
+        cl_p = (health.chainlink.last_price if health and health.chainlink.last_price else spot)
+        bn_p = (health.binance.last_price if health and health.binance.last_price else None)
+        if not self._kf_init:
+            init_cl = cl_p if (cl_p and cl_p > 0) else (bn_p or 0.0)
+            init_b = (bn_p - init_cl) if (bn_p and init_cl and bn_p > 0) else 0.0
+            if init_cl > 0:
+                self._kf_x0 = float(init_cl)
+                self._kf_x1 = float(init_b)
+                self._kf_init = True
+                self._kf_last_ts = float(ts_sec)
+        elif self._kf_last_ts is None or ts_sec > self._kf_last_ts:
+            if self._kf_last_ts is not None:
+                dt = max(0.01, min(60.0, float(ts_sec) - self._kf_last_ts))
+                self._kf_p00 += 1.0 * dt
+                self._kf_p11 += 0.05 * dt
+            self._kf_last_ts = float(ts_sec)
+            if cl_p is not None and cl_p > 0 and math.isfinite(cl_p):
+                self._kf_update_obs(float(cl_p), 1.0, 0.0, 2.5)
+            if bn_p is not None and bn_p > 0 and math.isfinite(bn_p):
+                self._kf_update_obs(float(bn_p), 1.0, 1.0, 0.4)
+
+        cp_price = cl_p if (cl_p and cl_p > 0 and math.isfinite(cl_p)) else spot
+        if cp_price > 0 and math.isfinite(cp_price):
+            if self._cp_last_ts is not None and self._cp_last_price is not None and ts_sec > self._cp_last_ts:
+                dt_cp = float(ts_sec) - self._cp_last_ts
+                self._cp_fast_mode_rem = max(0.0, self._cp_fast_mode_rem - dt_cp)
+                lr = math.log(cp_price / self._cp_last_price)
+                rate_sq = (lr * lr) / dt_cp
+                ref_var = max(vol_30s ** 2, 1e-11)
+                self._cp_cusum_stat = max(0.0, self._cp_cusum_stat + (rate_sq / ref_var) - 2.5)
+                alpha_fast = 1.0 - math.exp(-dt_cp / 8.0)
+                self._cp_fast_var = alpha_fast * rate_sq + (1.0 - alpha_fast) * self._cp_fast_var
+                if self._cp_cusum_stat > 12.0:
+                    self._cp_fast_mode_rem = 45.0
+                    self._cp_cusum_stat = 0.0
+                    self._cp_fast_var = max(self._cp_fast_var, rate_sq)
+            if self._cp_last_ts is None or ts_sec > self._cp_last_ts:
+                self._cp_last_ts = float(ts_sec)
+                self._cp_last_price = float(cp_price)
+
+    def _get_changepoint_vol(self, fallback_vol_per_sec: float) -> float:
+        if self._cp_fast_mode_rem > 0.0 and self._cp_fast_var > 0.0:
+            return math.sqrt(self._cp_fast_var)
+        return fallback_vol_per_sec
+
+    def _evaluate_predictor_side(
+        self,
+        spot: float,
+        time_left: float,
+        vol_per_sec: float,
+        side: str,
+        locked_twap: Optional[float],
+    ) -> Tuple[ModelOutput, float]:
+        """Compute ModelOutput honoring `edge_predictor_mode` (`brownian` | `m38_strict_consensus` | `m49_dual_band`)."""
+        mode = str(getattr(self.config, "edge_predictor_mode", "brownian") or "brownian").strip().lower()
+        if mode == "m38_strict_consensus":
+            kf_spot = self._kf_x0 if self._kf_x0 > 0 else spot
+            vol_eff = max(vol_per_sec, 1e-6)
+            out_cl = self._compute_side_model(spot, time_left, vol_eff, side, locked_twap)
+            out_kf = self._compute_side_model(kf_spot, time_left, vol_eff, side, locked_twap)
+            p_raw = min(out_cl.p_raw, out_kf.p_raw)
+            p_cal = min(out_cl.p_calibrated, out_kf.p_calibrated)
+            z_cons = min(out_cl.z_score, out_kf.z_score)
+            lead_cons = min(out_cl.lead_usd, out_kf.lead_usd)
+            return (
+                ModelOutput(
+                    lead_usd=lead_cons,
+                    time_left_sec=time_left,
+                    vol_per_sec=vol_eff,
+                    z_score=z_cons,
+                    p_raw=p_raw,
+                    p_calibrated=p_cal,
+                ),
+                vol_eff,
+            )
+        if mode == "m49_dual_band":
+            kf_spot = self._kf_x0 if self._kf_x0 > 0 else spot
+            vol_cp = self._get_changepoint_vol(vol_per_sec)
+            vol_eff = max(vol_per_sec, 0.85 * vol_cp, 1e-6)
+            out_cl = self._compute_side_model(spot, time_left, vol_eff, side, locked_twap)
+            out_kf = self._compute_side_model(kf_spot, time_left, vol_eff, side, locked_twap)
+            p_raw = min(out_cl.p_raw, out_kf.p_raw)
+            p_cal = min(out_cl.p_calibrated, out_kf.p_calibrated)
+            z_cons = min(out_cl.z_score, out_kf.z_score)
+            lead_cons = min(out_cl.lead_usd, out_kf.lead_usd)
+            return (
+                ModelOutput(
+                    lead_usd=lead_cons,
+                    time_left_sec=time_left,
+                    vol_per_sec=vol_eff,
+                    z_score=z_cons,
+                    p_raw=p_raw,
+                    p_calibrated=p_cal,
+                ),
+                vol_eff,
+            )
+        return self._compute_side_model(spot, time_left, vol_per_sec, side, locked_twap), vol_per_sec
+
+    def _m49_dual_band_reason(
+        self,
+        side: str,
+        ask_price: Optional[float],
+        z_score: float,
+        elapsed: float,
+        time_left: float,
+        twap_alpha: float,
+        locked_twap: Optional[float],
+        er_120s: float,
+        vr_q4: float,
+        vel_15s: float,
+        vol_eff: float,
+    ) -> Optional[str]:
+        """Exact `M49_DualBandAlphaKelly` gate check; returns None if allowed or reason string."""
+        mode = str(getattr(self.config, "edge_predictor_mode", "brownian") or "brownian").strip().lower()
+        if mode != "m49_dual_band":
+            return None
+        if ask_price is None or ask_price <= 0:
+            return "No ask liquidity"
+        early_min = float(getattr(self.config, "m49_early_price_min", 0.90) or 0.90)
+        early_z = float(getattr(self.config, "m49_early_z_min", 1.55) or 1.55)
+        if ask_price >= early_min and z_score >= early_z:
+            return None
+        unlock_el = float(getattr(self.config, "m49_unlock_elapsed", 255.0) or 255.0)
+        unlock_alpha = float(getattr(self.config, "m49_unlock_alpha", 0.25) or 0.25)
+        unlock_twap_z = float(getattr(self.config, "m49_unlock_twap_z", 0.70) or 0.70)
+        sign = 1.0 if side == "Up" else -1.0
+        twap_z = 0.0
+        if locked_twap is not None and locked_twap > 0 and self.strike_price_K and self.strike_price_K > 0:
+            d = math.log(locked_twap / self.strike_price_K) * sign
+            denom = max(max(vol_eff, 1e-6) * math.sqrt(max(time_left, 1e-6)), 1e-9)
+            twap_z = d / denom
+        er_ok = math.isfinite(er_120s) and er_120s >= 0.20
+        vr_ok = math.isfinite(vr_q4) and vr_q4 >= 1.00
+        vel_ok = math.isfinite(vel_15s) and (vel_15s * sign) >= 0.0
+        if (
+            elapsed >= unlock_el
+            and twap_alpha >= unlock_alpha
+            and twap_z >= unlock_twap_z
+            and er_ok
+            and vr_ok
+            and vel_ok
+        ):
+            return None
+        return (
+            f"M49 DualBand locked (ask={ask_price:.3f}<{early_min:.2f} or z={z_score:.2f}<{early_z:.2f}; "
+            f"t={elapsed:.0f}s/{unlock_el:.0f}s twapZ={twap_z:.2f}/{unlock_twap_z:.2f})"
+        )
 
     @staticmethod
     def _official_twap(health: Optional[FeedHealthTracker]) -> Optional[float]:
@@ -586,6 +794,11 @@ class EdgeStrategy(BaseStrategy):
         vr_q4 = self.get_variance_ratio_q4(timestamp_sec)
         twap_alpha, _ = self._partial_twap_state(elapsed, locked_twap)
         vr_err = self.filter_engine.check_vr_q4(vr_q4)
+        vel_15s = self._vel_15s(effective_spot or 0.0, timestamp_sec)
+        r66_any_ok = False
+        r65_any_ok = True
+        r66_best_top2 = 0.0
+        r66_best_obi = 0.5
 
         sides_data: Dict[str, Dict[str, Any]] = {}
         for side in ("Up", "Down"):
@@ -593,10 +806,15 @@ class EdgeStrategy(BaseStrategy):
             best_ask = book.best_ask() if book else None
             best_bid = book.best_bid() if book else None
             spread = book.spread() if book else None
-            m_out = (
-                self._compute_side_model(effective_spot or 0.0, time_left, vol_per_sec, side, locked_twap)
+            bm = book.get_r66_metrics() if book else {"top2_ask_usd": 0.0, "obi_top3": 0.5}
+            r66_best_top2 = max(r66_best_top2, float(bm.get("top2_ask_usd", 0.0) or 0.0))
+            if best_ask is not None:
+                r66_best_obi = max(r66_best_obi, float(bm.get("obi_top3", 0.5) or 0.5)) if r66_any_ok else float(bm.get("obi_top3", 0.5) or 0.5)
+
+            m_out, eff_model_vol = (
+                self._evaluate_predictor_side(effective_spot or 0.0, time_left, vol_per_sec, side, locked_twap)
                 if (self.strike_price_K and effective_spot and effective_spot > 0)
-                else None
+                else (None, vol_per_sec)
             )
             entry_price = best_ask
             fee_per_share = 0.0
@@ -631,6 +849,29 @@ class EdgeStrategy(BaseStrategy):
                 twap_partial_mean=locked_twap,
                 strike_k=self.strike_price_K,
             )
+            r66_err = self.filter_engine.check_deep_book(book)
+            r65_err = self.filter_engine.check_basis_divergence(side, cl_spot, bn_spot, self.strike_price_K)
+            if r66_err is None:
+                r66_any_ok = True
+            if r65_err is not None and m_out is not None and m_out.lead_usd >= 0:
+                r65_any_ok = False
+            m49_err = (
+                self._m49_dual_band_reason(
+                    side=side,
+                    ask_price=best_ask,
+                    z_score=m_out.z_score,
+                    elapsed=elapsed,
+                    time_left=time_left,
+                    twap_alpha=twap_alpha,
+                    locked_twap=locked_twap,
+                    er_120s=er_120s,
+                    vr_q4=vr_q4,
+                    vel_15s=vel_15s,
+                    vol_eff=eff_model_vol,
+                )
+                if m_out is not None
+                else None
+            )
             twap_lead_side = (
                 ((1.0 if side == "Up" else -1.0) * (eff_official_twap - self.strike_price_K))
                 if (eff_official_twap and self.strike_price_K) else None
@@ -649,6 +890,10 @@ class EdgeStrategy(BaseStrategy):
                     blocker = er_err
                 elif vr_err:
                     blocker = vr_err
+                elif r65_err:
+                    blocker = r65_err
+                elif r66_err:
+                    blocker = r66_err
                 elif vol_err:
                     blocker = vol_err
                 elif drift_err:
@@ -657,6 +902,8 @@ class EdgeStrategy(BaseStrategy):
                     blocker = "No ask liquidity"
                 elif spread is None or spread > self.config.spread_max:
                     blocker = f"Spread {(spread or 0):.3f} > {self.config.spread_max:.3f}"
+                elif m49_err:
+                    blocker = m49_err
                 elif not (self.config.price_min <= entry_price <= self.config.price_max):
                     blocker = f"Ask {entry_price:.3f} outside [{self.config.price_min:.2f}, {self.config.price_max:.2f}]"
                 elif net_edge is None or net_edge < required_edge:
@@ -716,6 +963,18 @@ class EdgeStrategy(BaseStrategy):
             "min_vr_q4": float(getattr(self.config, "min_vr_q4", 0.0) or 0.0),
             "vr_q4": round(float(vr_q4), 3),
             "vr_ok": vr_err is None,
+            "enable_r66_deep_book": bool(getattr(self.config, "enable_r66_deep_book", False)),
+            "r66_min_top2_usd": float(getattr(self.config, "r66_min_top2_usd", 25.0) or 25.0),
+            "r66_min_obi_top3": float(getattr(self.config, "r66_min_obi_top3", 0.42) or 0.42),
+            "r66_max_spread": float(getattr(self.config, "r66_max_spread", 0.02) or 0.02),
+            "r66_top2_ask_usd": round(r66_best_top2, 2),
+            "r66_obi_top3": round(r66_best_obi, 3),
+            "r66_ok": r66_any_ok,
+            "enable_r65_basis_block": bool(getattr(self.config, "enable_r65_basis_block", False)),
+            "r65_close_lead_usd": float(getattr(self.config, "r65_close_lead_usd", 20.0) or 20.0),
+            "r65_ok": r65_any_ok,
+            "edge_predictor_mode": str(getattr(self.config, "edge_predictor_mode", "brownian") or "brownian"),
+            "max_stake_cap_usd": self._dynamic_stake_cap_usd,
             "r62_twap_guard": bool(getattr(self.config, "r62_twap_guard", False)),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
@@ -762,10 +1021,12 @@ class EdgeStrategy(BaseStrategy):
 
         spot, locked_twap = self._effective_spot_and_twap(current_price, timestamp_sec, health)
 
-        # Update rolling volatility and causal 120s/180s spot buffers
+        # Update rolling volatility, Kalman/Changepoint quant state, and causal 120s/180s spot buffers
         self.ewma_vol.update(spot, timestamp_sec)
+        self._update_kalman_and_changepoint(spot, timestamp_sec, self.ewma_vol.get_short_vol_per_sec(), health)
         self._record_spot_history(spot, timestamp_sec)
         spot_vwap_z = self._spot_180s_zscore(spot)
+        vel_15s = self._vel_15s(spot, timestamp_sec)
 
         elapsed = timestamp_sec - self.window_start
         time_left = max(0.0, 300.0 - elapsed)
@@ -802,8 +1063,8 @@ class EdgeStrategy(BaseStrategy):
             if not book:
                 continue
 
-            # Compute calibrated probability
-            m_output = self._compute_side_model(spot, time_left, vol_per_sec, side, locked_twap)
+            # Compute calibrated probability (supports Brownian / M38 strict consensus / M49 dual-band)
+            m_output, eff_model_vol = self._evaluate_predictor_side(spot, time_left, vol_per_sec, side, locked_twap)
 
             # Record per-side lead for adverse drift tracking
             self.filter_engine.record_lead(timestamp_sec, m_output.lead_usd, side=side)
@@ -835,6 +1096,22 @@ class EdgeStrategy(BaseStrategy):
             avg_price, shares, spent = fill
             best_ask = book.best_ask() or avg_price
             best_bid = book.best_bid()
+
+            # Check M49 Dual-Band regime unlock gate before order construction
+            if self._m49_dual_band_reason(
+                side=side,
+                ask_price=best_ask,
+                z_score=m_output.z_score,
+                elapsed=elapsed,
+                time_left=time_left,
+                twap_alpha=twap_alpha,
+                locked_twap=locked_twap,
+                er_120s=er_120s,
+                vr_q4=vr_q4,
+                vel_15s=vel_15s,
+                vol_eff=eff_model_vol,
+            ) is not None:
+                continue
 
             if self.config.order_style == "maker":
                 if best_bid is None:
