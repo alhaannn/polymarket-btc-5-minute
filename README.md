@@ -4,22 +4,23 @@ Automated market recorder, quantitative Kaggle research pipeline, and live/paper
 
 ## Documentation Index
 
-- **[AGENTS.md](./AGENTS.md)** — **Start here after any context reset.** System truth table, full file-by-file module index, and agent guardrails.
-- **[PROJECT_STATE.md](./PROJECT_STATE.md)** — Current EC2 PM2 fleet status (`polybot-live`, `paper*`, `recorder`, `telegram`), recent deployment history, and next priorities.
-- **[RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)** — Consolidated quantitative research universe (`M01–M31 × R01–R53 × C01–C11`), Polymarket `0.05` fee policy, Two-Tier OOS + 10k MC + Committee rubric, and Kaggle Notebook `05`/`06` guide.
+- **[AGENTS.md](./AGENTS.md)** — **Start here after any context reset.** Cold-start truth table, file-by-file module index, and agent rules.
+- **[PROJECT_STATE.md](./PROJECT_STATE.md)** — Active EC2 fleet (`polybot-live`, `paper`, `paper1`, `paper2`, `recorder`, `telegram`), recent milestones, and next priorities.
+- **[RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)** — Quantitative universe (`M01–M46 × R01–R62 × C01–C11`), Bots 1–6 capital framework, Polymarket `0.05` fee policy, and Kaggle Notebooks `05–09`.
+- **[widhrawal.md](./widhrawal.md)** — Automated zero-touch `pUSD → Bridge → Relayer V2 → BSC BEP20 USDT` `W35` payout architecture & verified live receipt.
 - **[AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)** *(local-only, gitignored)* — Production EC2 Ireland operations, NGINX, PM2, cron, and AWS migration guide.
 
 ## Core Commands
 
 ```bash
-# Run targeted unit tests
-python -m pytest tests/test_live.py tests/test_execution.py tests/test_strategy.py -q
+# Run test suite
+python -m pytest -q
 
 # Continuous 24/7 compact tick + orderbook recorder with 1.5 GB disk floor & monitor (:8084)
 python -m polybot.main recorder --data-dir data/raw --max-hours 0 --min-free-gb 1.5 --port 8084
 
-# Trading engine (edge strategy; configured via .env / .env.paper*)
-python -m polybot.main paper --strategy edge --port 8081
+# Trading / Cell-viewer engine (configured via .env / .env.paper*)
+python -m polybot.main paper --strategy edge --port 8083
 
 # Nightly S3 archive sync + tar/MD5 check + SQLite backups + 48h pruning + Telegram digest
 python -u scripts/s3_nightly_sync.py --env-file .env.s3 --enable-prune --prune-hours 48
@@ -27,6 +28,6 @@ python -u scripts/s3_nightly_sync.py --env-file .env.s3 --enable-prune --prune-h
 # Fetch lightweight (<5 MB) Kaggle research reports locally
 python scripts/fetch_kaggle_results.py --run-id <export_run_id>
 
-# Whitelisted Apple-styled Telegram command bot
+# Whitelisted Telegram command bot
 python -u scripts/telegram_commander.py
 ```
