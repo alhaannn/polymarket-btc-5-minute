@@ -203,6 +203,15 @@ class StrategyConfig:
     stop_loss_require_adverse_spot: bool = False
     max_vwap_z: Optional[float] = None
     min_er_120s: float = 0.0
+    r55_adaptive_er: bool = False
+    r55_unlock_elapsed_sec: float = 255.0
+    r55_min_twap_alpha: float = 0.25
+    r55_relaxed_er: float = 0.13
+    r55_min_twap_lead_usd: float = 10.0
+    min_vr_q4: float = 0.0
+    r62_twap_guard: bool = False
+    r62_guard_min_alpha: float = 0.20
+    r62_guard_twap_z: float = 0.40
     enforce_post_latency_edge: bool = True
     entry_retry_max_attempts: int = 1
     entry_retry_cooldown_sec: float = 2.0
@@ -300,6 +309,15 @@ class StrategyConfig:
             stop_loss_require_adverse_spot=_get_env_val("STOP_LOSS_REQUIRE_ADVERSE_SPOT", False, bool),
             max_vwap_z=_get_opt_float("MAX_VWAP_Z"),
             min_er_120s=_get_env_val("MIN_ER_120S", 0.0, float),
+            r55_adaptive_er=_get_env_val("R55_ADAPTIVE_ER", False, bool),
+            r55_unlock_elapsed_sec=_get_env_val("R55_UNLOCK_ELAPSED_SEC", 255.0, float),
+            r55_min_twap_alpha=_get_env_val("R55_MIN_TWAP_ALPHA", 0.25, float),
+            r55_relaxed_er=_get_env_val("R55_RELAXED_ER", 0.13, float),
+            r55_min_twap_lead_usd=_get_env_val("R55_MIN_TWAP_LEAD_USD", 10.0, float),
+            min_vr_q4=_get_env_val("MIN_VR_Q4", 0.0, float),
+            r62_twap_guard=_get_env_val("R62_TWAP_GUARD", False, bool),
+            r62_guard_min_alpha=_get_env_val("R62_GUARD_MIN_ALPHA", 0.20, float),
+            r62_guard_twap_z=_get_env_val("R62_GUARD_TWAP_Z", 0.40, float),
             enforce_post_latency_edge=_get_env_val("ENFORCE_POST_LATENCY_EDGE", True, bool),
             entry_retry_max_attempts=_get_env_val("ENTRY_RETRY_MAX_ATTEMPTS", 1, int),
             entry_retry_cooldown_sec=_get_env_val("ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
@@ -406,6 +424,7 @@ class LiveConfig:
     live_entry_retry_cooldown_sec: float = 2.0
     auto_anchor_target_usd: float = 0.0
     live_cells_enabled: bool = False
+    live_cells_profile: str = ""
     live_cell_viewer_id: str = ""
     live_cell_source_db: str = ""
     live_cell_default_paused: bool = True
@@ -424,6 +443,7 @@ class LiveConfig:
             live_entry_retry_cooldown_sec=_get_env_val("LIVE_ENTRY_RETRY_COOLDOWN_SEC", 2.0, float),
             auto_anchor_target_usd=_get_env_val("AUTO_ANCHOR_TARGET_USD", 0.0, float),
             live_cells_enabled=_get_env_val("LIVE_CELLS_ENABLED", False, bool),
+            live_cells_profile=os.getenv("LIVE_CELLS_PROFILE", "").strip(),
             live_cell_viewer_id=os.getenv("LIVE_CELL_VIEWER_ID", "").strip(),
             live_cell_source_db=os.getenv("LIVE_CELL_SOURCE_DB", "").strip(),
             live_cell_default_paused=_get_env_val("LIVE_CELL_DEFAULT_PAUSED", True, bool),

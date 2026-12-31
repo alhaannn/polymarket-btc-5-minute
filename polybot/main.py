@@ -496,6 +496,29 @@ async def _maybe_run_daily_auto_withdraw(
     if wd_id is None:
         return today_ist, last_live_settlement_ts
 
+    if exec_mode != "live":
+        sim_hash = f"paper-sim-{prev_ist_day}"
+        cell_coord.finalize_withdrawal(
+            wd_id,
+            status="CONFIRMED",
+            est_output_usd=float(plan["total_usd"]),
+            quote_impact_usd=0.0,
+            bridge_deposit_addr="paper-sim-bridge",
+            relayer_tx_id=f"sim-{wd_id}",
+            relayer_tx_hash=sim_hash,
+            current_ts=now,
+        )
+        _sync_capital_mgr_with_cells(capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode)
+        dash_state.add_log(
+            "WITHDRAW",
+            f"[SIMULATED W35] Auto-Withdraw ${plan['total_usd']:.2f} ({prev_ist_day}) -> Bot 6 rebalanced Active=${capital_mgr.state.active_capital:.2f}, Vault=${capital_mgr.state.protected_capital:.2f}",
+        )
+        log.info(
+            "[PAPER_AUTO_WITHDRAW_SIMULATED] %s amount=$%.2f active=$%.2f vault=$%.2f",
+            prev_ist_day, float(plan["total_usd"]), capital_mgr.state.active_capital, capital_mgr.state.protected_capital,
+        )
+        return today_ist, now
+
     from polybot.execution.withdraw import (
         AutoWithdrawExecutor,
         DepositWalletRelayerClient,
@@ -887,11 +910,14 @@ async def run_paper(
     cell_coord = None
     viewer_cell_id = None
     snapshot_path: Optional[Path] = None
-    if is_live and getattr(config.live, "live_cells_enabled", False):
-        from polybot.capital.live_cells import LiveCellCoordinator
-        cell_coord = LiveCellCoordinator(config.recorder.data_dir / ledger_db_name)
-        viewer_cell_id = (getattr(config.live, "live_cell_viewer_id", "") or "bot6_ratchet33").strip()
-        snapshot_path = config.recorder.data_dir / "live_market_snapshot.json"
+    if getattr(config.live, "live_cells_enabled", False):
+        from polybot.capital.live_cells import LiveCellCoordinator, resolve_cell_specs_for_profile
+        cell_profile = getattr(config.live, "live_cells_profile", "")
+        cell_specs = resolve_cell_specs_for_profile(cell_profile)
+        cell_coord = LiveCellCoordinator(config.recorder.data_dir / ledger_db_name, specs=cell_specs)
+        viewer_cell_id = (getattr(config.live, "live_cell_viewer_id", "") or cell_specs[0].cell_id).strip()
+        if is_live:
+            snapshot_path = config.recorder.data_dir / "live_market_snapshot.json"
     budget_calc = DynamicTradeBudgetCalculator(
         min_order_usd=1.0,
         taker_fee_rate=config.strategy.taker_fee_rate,
@@ -1073,6 +1099,12 @@ async def run_paper(
         max_wins=getattr(config.strategy, "initial_recovery_max_wins", 2),
     )
     if not is_live:
+        if cell_coord is not None and not cell_coord.has_initialized_cells():
+            cell_coord.ensure_initialized(
+                total_wallet_usd=capital_mgr.state.total_equity,
+                default_paused=bool(is_paused),
+                current_ts=time.time(),
+            )
         initial_recovery.hydrate_trades(recent_trades, min_ts=reset_ts)
         apply_initial_loss_protection(
             config=config,
@@ -1106,10 +1138,11 @@ async def run_paper(
         log.info("Startup capital reconciliation verified: Total Equity=$%.2f", capital_mgr.state.total_equity)
 
     # Populate enriched initial capital state in dashboard
-    if is_live and cell_coord is not None:
+    if cell_coord is not None:
         dash_cap = _sync_capital_mgr_with_cells(capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode)
         if float(dash_cap.get("current_initial_budget", 0.0) or 0.0) >= 1.0:
             dash_state.stake_usd = float(dash_cap["current_initial_budget"])
+        is_paused = not cell_coord.any_cell_unpaused()
         if cell_coord.any_cell_unpaused():
             dash_state.set_bot_status("RUNNING")
         else:
@@ -1393,8 +1426,8 @@ async def run_paper(
                 is_paused = True
                 if is_live:
                     _save_live_paused_state(live_control_path, True)
-                    if cell_coord is not None and viewer_cell_id:
-                        cell_coord.set_cell_paused(viewer_cell_id, True, current_ts=time.time())
+                if cell_coord is not None and viewer_cell_id:
+                    cell_coord.set_cell_paused(viewer_cell_id, True, current_ts=time.time())
                 dash_state.set_bot_status("PAUSED")
                 dash_state.add_log("CONTROL", f"{mode_label} PAUSED via dashboard control")
                 log.info("%s PAUSED via dashboard control", mode_label)
@@ -1402,8 +1435,8 @@ async def run_paper(
                 is_paused = False
                 if is_live:
                     _save_live_paused_state(live_control_path, False)
-                    if cell_coord is not None and viewer_cell_id:
-                        cell_coord.set_cell_paused(viewer_cell_id, False, current_ts=time.time())
+                if cell_coord is not None and viewer_cell_id:
+                    cell_coord.set_cell_paused(viewer_cell_id, False, current_ts=time.time())
                 if capital_mgr:
                     capital_mgr.reset_daily_shutdown()
                 risk.clear_timed_cooldown()
@@ -1910,8 +1943,8 @@ async def run_paper(
                     initial_side=(strat.active_position.side if strat.active_position else qual_side),
                 )
 
-            if is_live and cell_coord is not None:
-                if now - last_snap_write_ts >= 0.5 and snapshot_path is not None:
+            if cell_coord is not None:
+                if is_live and now - last_snap_write_ts >= 0.5 and snapshot_path is not None:
                     last_snap_write_ts = now
                     try:
                         _atomic_write_json(snapshot_path, _build_public_market_snapshot(dash_state, now))
@@ -1922,7 +1955,7 @@ async def run_paper(
                     cell_coord=cell_coord,
                     capital_mgr=capital_mgr,
                     engine=engine,
-                    clob_client=clob_client,
+                    clob_client=clob_client if is_live else None,
                     ledger=ledger,
                     open_trades_to_settle=open_trades_to_settle,
                     dash_state=dash_state,
@@ -1936,10 +1969,10 @@ async def run_paper(
                 dash_state.set_bot_status("RUNNING" if cell_coord.any_cell_unpaused() else "PAUSED")
                 _sync_capital_mgr_with_cells(capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode)
 
-            # Check for trade signal if at least one live cell is active (or non-cell mode is unpaused)
+            # Check for trade signal if at least one live/paper cell is active (or non-cell mode is unpaused)
             effective_running = (
                 cell_coord.any_cell_unpaused()
-                if (is_live and cell_coord is not None)
+                if cell_coord is not None
                 else (not is_paused)
             )
             if effective_running:
@@ -2377,7 +2410,21 @@ async def run_paper(
 
                         skip_entry_only = False
                         if isinstance(strat_a, EdgeStrategy):
-                            if sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
+                            if cell_coord is not None and a == "btc":
+                                init_b, _ = cell_coord.compute_combined_entry(
+                                    er_120s=strat_a.get_kaufman_er_120s(now),
+                                    vol_ratio=strat_a.ewma_vol.get_vol_spike_ratio(),
+                                    model_prob=getattr(strat_a, "last_model_prob", 0.94),
+                                    entry_price=0.91,
+                                    current_ts=now,
+                                )
+                                if init_b < 1.0:
+                                    if not (strat_a.has_traded and strat_a.active_position):
+                                        continue
+                                    skip_entry_only = True
+                                else:
+                                    dash_state.stake_usd = init_b
+                            elif sizing_mode in ("vault_10", "smooth_10", "vol_adapt", "regime_kelly", "inverse_risk"):
                                 init_b = capital_mgr.get_dynamic_edge_stake_usd(
                                     vol_regime=strat_a.get_vol_regime(),
                                     current_ts=now,
@@ -2415,7 +2462,8 @@ async def run_paper(
                             init_b = cell_a.get_initial_budget()
                             rev_b = cell_a.get_reversal_budget()
                         if hasattr(strat_a, "set_dynamic_budgets"):
-                            strat_a.set_dynamic_budgets(init_b, rev_b)
+                            max_cap = float(config.live.micro_stake_cap_usd or 25.0) if (cell_coord is not None and a == "btc") else None
+                            strat_a.set_dynamic_budgets(init_b, rev_b, max_cap_usd=max_cap)
 
                         if isinstance(strat_a, EdgeStrategy) and a == "btc":
                             spot_a = health.chainlink.last_price or multi_orch.trackers[a].spot_p or 0.0
@@ -2450,7 +2498,27 @@ async def run_paper(
                                     data_receipt_ts=sig.data_receipt_ts,
                                     token_id=tok_id,
                                 )
-                                engine.submit_order(order)
+                                sell_fill = engine.submit_order(order)
+                                if sell_fill is not None and cell_coord is not None and a == "btc":
+                                    closed_pos = next(
+                                        (p for p in reversed(engine.closed_positions) if p.slug == sig.slug),
+                                        None,
+                                    )
+                                    if closed_pos is not None:
+                                        cell_coord.settle_order(
+                                            order_id=closed_pos.order_id,
+                                            slug=sig.slug,
+                                            winner="EXIT_EARLY",
+                                            total_payout_usd=float(closed_pos.payout_usd),
+                                            total_pnl_usd=float(closed_pos.realized_pnl_usd),
+                                            total_fee_usd=float(closed_pos.total_fees_usd),
+                                            current_ts=now,
+                                        )
+                                        last_live_settlement_ts = now
+                                        open_trades_to_settle = [it for it in open_trades_to_settle if it.get("slug") != sig.slug]
+                                        _sync_capital_mgr_with_cells(
+                                            capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
+                                        )
                                 dash_state.add_log(
                                     "EARLY_EXIT",
                                     f"[{a.upper()}] Early exit sell placed: {order.order_id} ({sig.side} {sig.shares:.2f} shs @ ${sig.price:.3f})"
@@ -2486,6 +2554,22 @@ async def run_paper(
                                     dash_state.add_log("SHUTDOWN" if risk.session_shutdown_active else ("COOLDOWN" if risk.cooldown_until_ts else "REJECTED"), f"[{a.upper()}] Trade blocked: {reason}")
                                     continue
 
+                            paper_cell_allocs: Dict[str, int] = {}
+                            if cell_coord is not None and a == "btc" and isinstance(strat_a, EdgeStrategy):
+                                comb_b, paper_cell_allocs = cell_coord.compute_combined_entry(
+                                    er_120s=strat_a.get_kaufman_er_120s(now),
+                                    vol_ratio=strat_a.ewma_vol.get_vol_spike_ratio(),
+                                    model_prob=sig.model_prob,
+                                    entry_price=sig.price,
+                                    current_ts=now,
+                                )
+                                if comb_b < 1.0 or not paper_cell_allocs:
+                                    if hasattr(strat_a, "clear_unfilled_position"):
+                                        strat_a.clear_unfilled_position()
+                                    continue
+                                sig.cost_usd = comb_b
+                                sig.shares = round(comb_b / max(0.01, sig.price), 4)
+
                             fleet_equity = multi_orch.cell_manager.total_fleet_equity_usd
                             if not multi_orch.arbiter.can_acquire(a, fleet_equity):
                                 if hasattr(strat_a, "clear_unfilled_position"):
@@ -2517,8 +2601,37 @@ async def run_paper(
                                 model_prob=sig.model_prob,
                                 min_edge=float(getattr(config.strategy, "min_edge", 0.0) or 0.0),
                             )
-                            engine.submit_order(order)
+                            paper_fill = engine.submit_order(order)
+                            if cell_coord is not None and paper_fill is None:
+                                multi_orch.arbiter.release(a)
+                                rej_reason = str(getattr(order, "reject_reason", "") or "paper fill rejected")
+                                if hasattr(engine, "is_retryable_entry_miss") and engine.is_retryable_entry_miss(order, rej_reason) and hasattr(strat_a, "on_live_entry_retry_eligible"):
+                                    strat_a.on_live_entry_retry_eligible(sig.signal_type, current_ts=now, reason=rej_reason)
+                                elif hasattr(strat_a, "clear_unfilled_position"):
+                                    strat_a.clear_unfilled_position()
+                                dash_state.add_log("REJECTED", f"[{a.upper()}] Paper fill skipped: {rej_reason}")
+                                continue
                             risk.record_trade_placed(sig.cost_usd, current_ts=now)
+                            if cell_coord is not None and paper_cell_allocs and paper_fill is not None:
+                                open_pos = engine.open_positions.get(sig.slug)
+                                fee_val = float(getattr(open_pos, "total_fees_usd", paper_fill.fee_usd) or paper_fill.fee_usd)
+                                actual_cost = float(getattr(open_pos, "total_cost_usd", paper_fill.cost_usd) or paper_fill.cost_usd)
+                                actual_shares = float(getattr(open_pos, "shares", paper_fill.shares) or paper_fill.shares)
+                                cell_coord.record_entry_placed(
+                                    order_id=order.order_id,
+                                    slug=sig.slug,
+                                    side=sig.side,
+                                    signal_type=sig.signal_type,
+                                    actual_cost_usd=actual_cost,
+                                    total_shares=actual_shares,
+                                    avg_price=float(paper_fill.price),
+                                    total_fee_usd=fee_val,
+                                    planned_alloc_cents=paper_cell_allocs,
+                                    exec_ts=now,
+                                )
+                                _sync_capital_mgr_with_cells(
+                                    capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
+                                )
                             open_trades_to_settle.append({
                                 "slug": sig.slug,
                                 "order_id": order.order_id,
@@ -2575,44 +2688,47 @@ async def run_paper(
                         if risk.session_shutdown_active and not was_sd:
                             dash_state.add_log("SHUTDOWN", f"Session halted: {risk.session_shutdown_reason}")
 
-                        if is_live:
-                            if cell_coord is not None:
-                                cell_events = cell_coord.settle_order(
-                                    order_id=settled_pos.order_id,
+                        if cell_coord is not None:
+                            cell_events = cell_coord.settle_order(
+                                order_id=settled_pos.order_id,
+                                slug=slug,
+                                winner=winner,
+                                total_payout_usd=float(settled_pos.payout_usd),
+                                total_pnl_usd=float(settled_pos.realized_pnl_usd),
+                                total_fee_usd=float(settled_pos.total_fees_usd),
+                                current_ts=now,
+                            )
+                            last_live_settlement_ts = now
+                            if not is_live:
+                                multi_orch.arbiter.release(slug_asset)
+                            dash_cap = _sync_capital_mgr_with_cells(
+                                capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
+                            )
+                            if float(dash_cap.get("current_initial_budget", 0.0) or 0.0) >= 1.0:
+                                dash_state.stake_usd = float(dash_cap["current_initial_budget"])
+                            dash_state.add_log(
+                                "SETTLED",
+                                f"Settled {slug}: {settled_pos.side} winner={winner} | Total PnL=${settled_pos.realized_pnl_usd:+.2f} | Balance=${capital_mgr.state.total_equity:.2f}",
+                            )
+                            if is_live and tg_alerter:
+                                tg_alerter.send_live_settlement_alert(
                                     slug=slug,
+                                    side=settled_pos.side,
                                     winner=winner,
-                                    total_payout_usd=float(settled_pos.payout_usd),
-                                    total_pnl_usd=float(settled_pos.realized_pnl_usd),
-                                    total_fee_usd=float(settled_pos.total_fees_usd),
-                                    current_ts=now,
+                                    payout_usd=float(settled_pos.payout_usd),
+                                    pnl_usd=float(settled_pos.realized_pnl_usd),
+                                    seed_equity_usd=round(sum(int(c["seed_cents"]) for c in cell_coord.get_all_cells()) / 100.0, 2),
+                                    total_equity_usd=capital_mgr.state.total_equity,
+                                    active_usd=capital_mgr.state.active_capital,
+                                    vault_usd=capital_mgr.state.protected_capital,
+                                    next_sweep_usd=0.0,
+                                    c10_status={},
+                                    label="3-Cell Portfolio",
                                 )
-                                last_live_settlement_ts = now
-                                dash_cap = _sync_capital_mgr_with_cells(
-                                    capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
-                                )
-                                if float(dash_cap.get("current_initial_budget", 0.0) or 0.0) >= 1.0:
-                                    dash_state.stake_usd = float(dash_cap["current_initial_budget"])
-                                dash_state.add_log(
-                                    "SETTLED",
-                                    f"Settled {slug}: {settled_pos.side} winner={winner} | Total PnL=${settled_pos.realized_pnl_usd:+.2f} | Fleet=${capital_mgr.state.total_equity:.2f}",
-                                )
-                                if tg_alerter:
-                                    tg_alerter.send_live_settlement_alert(
-                                        slug=slug,
-                                        side=settled_pos.side,
-                                        winner=winner,
-                                        payout_usd=float(settled_pos.payout_usd),
-                                        pnl_usd=float(settled_pos.realized_pnl_usd),
-                                        seed_equity_usd=round(sum(int(c["seed_cents"]) for c in cell_coord.get_all_cells()) / 100.0, 2),
-                                        total_equity_usd=capital_mgr.state.total_equity,
-                                        active_usd=capital_mgr.state.active_capital,
-                                        vault_usd=capital_mgr.state.protected_capital,
-                                        next_sweep_usd=0.0,
-                                        c10_status={},
-                                        label="3-Cell Portfolio",
-                                    )
-                                    _send_live_cell_events_tg(tg_alerter, cell_coord, cell_events)
-                                continue
+                                _send_live_cell_events_tg(tg_alerter, cell_coord, cell_events)
+                            continue
+
+                        if is_live:
                             # Capital Ledger Settlement Hook (Roadmap Phase 4 & 5) - LIVE BTC ONLY
                             prot_before = capital_mgr.state.protected_capital
                             was_c10_paused = capital_mgr.get_c10_status(current_ts=now).get("daily_paused", False)

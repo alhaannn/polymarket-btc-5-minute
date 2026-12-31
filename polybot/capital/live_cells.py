@@ -84,6 +84,28 @@ DEFAULT_THREE_LIVE_CELLS: Tuple[LiveCellSpec, ...] = (
     ),
 )
 
+PAPER2_BOT6_20_CELLS: Tuple[LiveCellSpec, ...] = (
+    LiveCellSpec(
+        cell_id="paper2_bot6_20",
+        label="Bot 6 · M39 R55+VR ($20 Shadow)",
+        mode="ratchet",
+        alloc_usd=20.00,
+        active_pct=1.0 / 3.0,
+        target_mult=1.40,
+        roll_fraction=0.985,
+        max_daily_losses=1,
+        cap_usd=25.00,
+        min_er_120s=0.0,
+    ),
+)
+
+
+def resolve_cell_specs_for_profile(profile: str = "") -> Tuple[LiveCellSpec, ...]:
+    """Return configured cell template list for Live or Paper shadow profiles."""
+    if str(profile or "").strip().lower() == "paper2_bot6_20":
+        return PAPER2_BOT6_20_CELLS
+    return DEFAULT_THREE_LIVE_CELLS
+
 
 def _split_pro_rata_cents(total_cents: int, weights: Sequence[Tuple[str, int]]) -> Dict[str, int]:
     """Deterministically distribute `total_cents` across `(cell_id, stake_cents)` summing exactly."""
@@ -1017,6 +1039,7 @@ class LiveCellCoordinator:
                 "skim_pct": round(skim_pct, 4),
                 "withdraw_floor_usd": round(floor_cents / 100.0, 2),
                 "withdraw_auto_live": bool(wd_enabled_env and not wd_dry_env),
+                "withdraw_sim_paper": bool((execution_mode != "live") and wd_enabled_env),
                 "withdraw_dest_masked": dest_masked,
                 "withdrawals_count": wd_count,
             },

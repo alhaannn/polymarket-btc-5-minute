@@ -6,6 +6,7 @@ feed staleness, and insufficient statistical edge.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -182,13 +183,51 @@ class FilterEngine:
             return f"Feed unhealthy: {reason}"
         return None
 
-    def check_er_120s(self, er_120s: Optional[float]) -> Optional[str]:
-        """R18_KamaEfficiency: block entries when 120s directional Efficiency Ratio is below threshold."""
+    def check_er_120s(
+        self,
+        er_120s: Optional[float],
+        side: Optional[str] = None,
+        elapsed_sec: Optional[float] = None,
+        twap_locked_alpha: float = 0.0,
+        twap_partial_mean: Optional[float] = None,
+        strike_k: Optional[float] = None,
+    ) -> Optional[str]:
+        """R18/R55 chop gate: ER >= min_er_120s, or late locked-TWAP unlock when R55 is enabled."""
         min_er = float(getattr(self.config, "min_er_120s", 0.0) or 0.0)
         if min_er <= 0.0 or er_120s is None:
             return None
-        if float(er_120s) < min_er:
-            return f"R18 Chop gate: ER_120s {float(er_120s):.3f} < {min_er:.2f}"
+        er_val = float(er_120s)
+        if er_val >= min_er:
+            return None
+        if bool(getattr(self.config, "r55_adaptive_er", False)) and side in ("Up", "Down"):
+            unlock_sec = float(getattr(self.config, "r55_unlock_elapsed_sec", 255.0) or 255.0)
+            min_alpha = float(getattr(self.config, "r55_min_twap_alpha", 0.25) or 0.25)
+            relaxed_er = float(getattr(self.config, "r55_relaxed_er", 0.13) or 0.13)
+            min_lead = float(getattr(self.config, "r55_min_twap_lead_usd", 10.0) or 10.0)
+            if (
+                elapsed_sec is not None
+                and float(elapsed_sec) >= unlock_sec
+                and float(twap_locked_alpha) >= min_alpha
+                and er_val >= relaxed_er
+                and twap_partial_mean is not None
+                and math.isfinite(float(twap_partial_mean))
+                and float(twap_partial_mean) > 0.0
+                and strike_k is not None
+                and float(strike_k) > 0.0
+            ):
+                sign = 1.0 if side == "Up" else -1.0
+                if ((float(twap_partial_mean) - float(strike_k)) * sign) >= min_lead:
+                    return None
+        return f"R18 Chop gate: ER_120s {er_val:.3f} < {min_er:.2f}"
+
+    def check_vr_q4(self, vr_q4: Optional[float]) -> Optional[str]:
+        """R56_VarianceRatioTrend: block entries in mean-reverting chop (VR_q4 < threshold)."""
+        min_vr = float(getattr(self.config, "min_vr_q4", 0.0) or 0.0)
+        if min_vr <= 0.0 or vr_q4 is None:
+            return None
+        vr_val = float(vr_q4)
+        if not math.isfinite(vr_val) or vr_val < min_vr:
+            return f"R56 VR gate: VR_q4 {vr_val:.3f} < {min_vr:.2f}"
         return None
 
     def evaluate_entry(
@@ -206,6 +245,10 @@ class FilterEngine:
         spot_vwap_z: Optional[float] = None,
         z_min_override: Optional[float] = None,
         er_120s: Optional[float] = None,
+        vr_q4: Optional[float] = None,
+        elapsed_sec: Optional[float] = None,
+        twap_locked_alpha: float = 0.0,
+        twap_partial_mean: Optional[float] = None,
     ) -> Tuple[FilterResult, Optional[Tuple[float, float, float]]]:
         """Runs the complete entry filter suite."""
         res = FilterResult(passed=True)
@@ -233,10 +276,22 @@ class FilterEngine:
         if f_ofi:
             res.add_failure(f_ofi)
 
-        # 2d. R18 120s Kaufman Efficiency Ratio Chop Gate (when MIN_ER_120S > 0)
-        f_er = self.check_er_120s(er_120s)
+        # 2d. R18/R55 120s Kaufman Efficiency Ratio Chop Gate
+        f_er = self.check_er_120s(
+            er_120s,
+            side=side,
+            elapsed_sec=elapsed_sec,
+            twap_locked_alpha=twap_locked_alpha,
+            twap_partial_mean=twap_partial_mean,
+            strike_k=strike_k,
+        )
         if f_er:
             res.add_failure(f_er)
+
+        # 2e. R56 15s Variance Ratio Trend Gate
+        f_vr = self.check_vr_q4(vr_q4)
+        if f_vr:
+            res.add_failure(f_vr)
 
         # 3. Adverse drift
         f_drift = self.check_adverse_drift(side, window_sec=30.0)

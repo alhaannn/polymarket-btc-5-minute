@@ -6,6 +6,7 @@ EdgeStrategy (continuous probabilistic evaluation, filters, dynamic edge schedul
 from __future__ import annotations
 
 import logging
+import math
 import time
 from abc import ABC, abstractmethod
 from collections import deque
@@ -362,6 +363,33 @@ class EdgeStrategy(BaseStrategy):
         path = sum(abs(bars[i] - bars[i - 1]) for i in range(1, len(bars)))
         return (net / path) if path > 1e-9 else 1.0
 
+    def get_variance_ratio_q4(self, ts_sec: Optional[float] = None) -> float:
+        """Causal 15s Lo-MacKinlay variance ratio q=4 over 120s 1s spot bars (R56)."""
+        if not self._sec_spot_bars:
+            return 1.0
+        cur_sec = int(ts_sec) if ts_sec is not None else self._sec_spot_bars[-1][0]
+        bars = [p for sec, p in self._sec_spot_bars if sec >= cur_sec - 120]
+        if len(bars) < 20:
+            return 1.0
+        r1 = [math.log(max(bars[i], 1e-9) / max(bars[i - 1], 1e-9)) for i in range(1, len(bars))]
+        r4 = [math.log(max(bars[i], 1e-9) / max(bars[i - 4], 1e-9)) for i in range(4, len(bars))]
+        m1 = sum(r1) / len(r1)
+        v1 = sum((x - m1) ** 2 for x in r1) / len(r1)
+        if v1 <= 1e-16:
+            return 1.0
+        m4 = sum(r4) / len(r4)
+        v4 = sum((x - m4) ** 2 for x in r4) / len(r4)
+        return v4 / (4.0 * v1)
+
+    def _partial_twap_state(self, elapsed: float, locked_twap: Optional[float]) -> Tuple[float, Optional[float]]:
+        """Return `(twap_locked_alpha, twap_partial_mean)` matching backtest PartialTwapTracker."""
+        twap_w = max(1.0, float(getattr(self.config, "twap_window_sec", 60.0) or 60.0))
+        lock_start = 300.0 - twap_w
+        if elapsed < lock_start:
+            return 0.0, None
+        alpha = max(0.0, min(1.0, (elapsed - lock_start) / twap_w))
+        return alpha, locked_twap
+
     def _record_spot_history(self, spot: float, ts_sec: float) -> None:
         if spot <= 0:
             return
@@ -555,7 +583,9 @@ class EdgeStrategy(BaseStrategy):
         feed_err = self.filter_engine.check_feed_health(health, current_ts=timestamp_sec)
         vol_err = self.filter_engine.check_vol_spike(vol_spike_ratio)
         er_120s = self.get_kaufman_er_120s(timestamp_sec)
-        er_err = self.filter_engine.check_er_120s(er_120s)
+        vr_q4 = self.get_variance_ratio_q4(timestamp_sec)
+        twap_alpha, _ = self._partial_twap_state(elapsed, locked_twap)
+        vr_err = self.filter_engine.check_vr_q4(vr_q4)
 
         sides_data: Dict[str, Dict[str, Any]] = {}
         for side in ("Up", "Down"):
@@ -593,6 +623,14 @@ class EdgeStrategy(BaseStrategy):
 
             twap_err = self.filter_engine.check_twap_lead(side, eff_official_twap, self.strike_price_K)
             ofi_err = self.filter_engine.check_ofi_alignment(side, health, current_ts=timestamp_sec)
+            er_err = self.filter_engine.check_er_120s(
+                er_120s,
+                side=side,
+                elapsed_sec=elapsed,
+                twap_locked_alpha=twap_alpha,
+                twap_partial_mean=locked_twap,
+                strike_k=self.strike_price_K,
+            )
             twap_lead_side = (
                 ((1.0 if side == "Up" else -1.0) * (eff_official_twap - self.strike_price_K))
                 if (eff_official_twap and self.strike_price_K) else None
@@ -609,6 +647,8 @@ class EdgeStrategy(BaseStrategy):
                     blocker = ofi_err
                 elif er_err:
                     blocker = er_err
+                elif vr_err:
+                    blocker = vr_err
                 elif vol_err:
                     blocker = vol_err
                 elif drift_err:
@@ -670,8 +710,13 @@ class EdgeStrategy(BaseStrategy):
             "crypto_fee_coeff": POLYMARKET_5M_CRYPTO_FEE_COEFF,
             "max_vwap_z": getattr(self.config, "max_vwap_z", None),
             "min_er_120s": float(getattr(self.config, "min_er_120s", 0.0) or 0.0),
+            "r55_adaptive_er": bool(getattr(self.config, "r55_adaptive_er", False)),
             "er_120s": round(float(er_120s), 3),
-            "er_ok": er_err is None,
+            "er_ok": any(s.get("qualified") for s in sides_data.values()) or float(er_120s) >= float(getattr(self.config, "min_er_120s", 0.0) or 0.0),
+            "min_vr_q4": float(getattr(self.config, "min_vr_q4", 0.0) or 0.0),
+            "vr_q4": round(float(vr_q4), 3),
+            "vr_ok": vr_err is None,
+            "r62_twap_guard": bool(getattr(self.config, "r62_twap_guard", False)),
             "reject_adverse_price_drop": float(getattr(self.config, "reject_adverse_price_drop", 0.0) or 0.0),
             "trailing_prob_stop": bool(getattr(self.config, "trailing_prob_stop", False)),
             "trailing_prob_max_exit_prob": getattr(self.config, "trailing_prob_max_exit_prob", None),
@@ -748,6 +793,8 @@ class EdgeStrategy(BaseStrategy):
         active_stake = self._active_stake_usd()
         official_twap = self._official_twap(health)
         er_120s = self.get_kaufman_er_120s(timestamp_sec)
+        vr_q4 = self.get_variance_ratio_q4(timestamp_sec)
+        twap_alpha, _ = self._partial_twap_state(elapsed, locked_twap)
 
         for side in ("Up", "Down"):
             opp_side = "Down" if side == "Up" else "Up"
@@ -776,6 +823,10 @@ class EdgeStrategy(BaseStrategy):
                 spot_vwap_z=spot_vwap_z,
                 z_min_override=eff_z_min,
                 er_120s=er_120s,
+                vr_q4=vr_q4,
+                elapsed_sec=elapsed,
+                twap_locked_alpha=twap_alpha,
+                twap_partial_mean=locked_twap,
             )
 
             if not filter_res.passed or fill is None:
@@ -939,15 +990,37 @@ class EdgeStrategy(BaseStrategy):
                     and (best_bid - m_output.p_calibrated) >= min_edge_exit
                     and (max_exit_p is None or float(max_exit_p) <= 0.0 or m_output.p_calibrated <= float(max_exit_p))
                 ):
-                    if self._trailing_prob_since_ts is None:
-                        self._trailing_prob_since_ts = float(timestamp_sec)
-                    held_sec = float(timestamp_sec) - self._trailing_prob_since_ts
-                    if held_sec >= tp_persist_sec:
-                        p_tag = f" for {held_sec:.1f}s" if tp_persist_sec > 0 else ""
-                        exit_reason = (
-                            f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
-                            f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f}{p_tag})"
-                        )
+                    r62_suppressed = False
+                    if bool(getattr(self.config, "r62_twap_guard", False)) and self.strike_price_K and self.strike_price_K > 0.0:
+                        elapsed_now = max(0.0, float(timestamp_sec) - float(self.window_start)) if self.window_start > 0 else 0.0
+                        twap_alpha, twap_partial = self._partial_twap_state(elapsed_now, locked_twap)
+                        g_alpha = float(getattr(self.config, "r62_guard_min_alpha", 0.20) or 0.20)
+                        g_z = float(getattr(self.config, "r62_guard_twap_z", 0.40) or 0.40)
+                        if (
+                            twap_alpha >= g_alpha
+                            and twap_partial is not None
+                            and math.isfinite(float(twap_partial))
+                            and float(twap_partial) > 0.0
+                        ):
+                            sign = 1.0 if pos.side == "Up" else -1.0
+                            twap_z = (sign * math.log(float(twap_partial) / float(self.strike_price_K))) / max(
+                                max(vol_per_sec, 1e-6) * math.sqrt(max(time_left_sec, 1e-6)),
+                                1e-9,
+                            )
+                            if twap_z >= g_z:
+                                r62_suppressed = True
+                    if r62_suppressed:
+                        self._trailing_prob_since_ts = None
+                    else:
+                        if self._trailing_prob_since_ts is None:
+                            self._trailing_prob_since_ts = float(timestamp_sec)
+                        held_sec = float(timestamp_sec) - self._trailing_prob_since_ts
+                        if held_sec >= tp_persist_sec:
+                            p_tag = f" for {held_sec:.1f}s" if tp_persist_sec > 0 else ""
+                            exit_reason = (
+                                f"R46 trailing stop P={m_output.p_calibrated:.3f} dropped from peak "
+                                f"{self._peak_post_entry_prob:.3f} (bid={best_bid:.3f}{p_tag})"
+                            )
                 else:
                     self._trailing_prob_since_ts = None
 
