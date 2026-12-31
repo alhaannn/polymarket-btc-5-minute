@@ -229,6 +229,9 @@ def test_dashboard_live_withdraw_preview_and_schedule_sync(tmp_path: Path, monke
 
     monkeypatch.setenv("AUTO_WITHDRAW_ENABLED", "true")
     monkeypatch.setenv("AUTO_WITHDRAW_DRY_RUN", "false")
+    monkeypatch.setenv("AUTO_WITHDRAW_CELL_FLOOR_USD", "10.00")
+    monkeypatch.setenv("AUTO_WITHDRAW_SKIM_PCT", "0.35")
+    monkeypatch.setenv("AUTO_WITHDRAW_MIN_USD", "2.00")
     monkeypatch.setenv("AUTO_WITHDRAW_TO_ADDRESS", "0x12d67784764df96b4db9e7d5e55149e5c12a94ef")
 
     now_ts = now_ist().timestamp()
