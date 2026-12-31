@@ -332,21 +332,32 @@ function renderState(state) {
   const seedUsd = Number((lcStatus && lcStatus.enabled) ? lcStatus.seed_usd : (state.starting_equity_usd || (isDyn ? 10.0 : 50.0)));
   if (modePill) {
     if (lcStatus && lcStatus.enabled) {
-      modePill.className = 'status-pill mode-live';
-      modePill.innerHTML = `<span class="status-dot"></span> LIVE CELL • ${escapeHtml(lcStatus.label)}`;
-      modePill.title = `Isolated Real-Money Cell (${lcStatus.cell_id}): $${Number(lcStatus.seed_usd || 0).toFixed(2)} seed.`;
-      document.title = `Polymarket 5m Live Cell (${lcStatus.label})`;
+      const isPaperShadowCell = (state.execution_mode === 'paper2') || String(lcStatus.cell_id || '').startsWith('paper');
+      modePill.className = isPaperShadowCell ? 'status-pill mode-paper' : 'status-pill mode-live';
+      modePill.innerHTML = `<span class="status-dot"></span> ${isPaperShadowCell ? 'PAPER CELL' : 'LIVE CELL'} • ${escapeHtml(lcStatus.label)}`;
+      modePill.title = isPaperShadowCell
+        ? `Isolated Paper Cell Simulation (${lcStatus.cell_id}): $${Number(lcStatus.seed_usd || 0).toFixed(2)} seed (No real orders).`
+        : `Isolated Real-Money Cell (${lcStatus.cell_id}): $${Number(lcStatus.seed_usd || 0).toFixed(2)} seed.`;
+      document.title = isPaperShadowCell
+        ? `Polymarket 5m Paper Cell (${lcStatus.label})`
+        : `Polymarket 5m Live Cell (${lcStatus.label})`;
       if (titleEl) {
-        titleEl.textContent = `Polymarket 5m Live Cell (${lcStatus.label})`;
+        titleEl.textContent = isPaperShadowCell
+          ? `Polymarket 5m Paper Cell (${lcStatus.label})`
+          : `Polymarket 5m Live Cell (${lcStatus.label})`;
       }
       const fSys = document.getElementById('val-footer-system');
       const fSafe = document.getElementById('val-footer-safety');
-      if (fSys) fSys.textContent = 'Polymarket 5-Minute Live Cell';
-      if (fSafe) fSafe.textContent = state.execution_mode === 'live'
-        ? '⚡ Live Atomic CLOB Coordinator (Cell Scoped)'
-        : '⚡ Live Cell Mirror (Synced to Live WAL Ledger)';
+      if (fSys) fSys.textContent = isPaperShadowCell ? 'Polymarket 5-Minute Paper Cell' : 'Polymarket 5-Minute Live Cell';
+      if (fSafe) {
+        fSafe.textContent = isPaperShadowCell
+          ? '🧪 Paper Shadow Cell Coordinator (Simulated $20 Bot 6)'
+          : (state.execution_mode === 'live'
+            ? '⚡ Live Atomic CLOB Coordinator (Cell Scoped)'
+            : '⚡ Live Cell Mirror (Synced to Live WAL Ledger)');
+      }
       const ordersTab = document.getElementById('tab-orders');
-      if (ordersTab) ordersTab.textContent = 'Cell Live Orders';
+      if (ordersTab) ordersTab.textContent = isPaperShadowCell ? 'Cell Paper Orders' : 'Cell Live Orders';
     } else if (state.execution_mode === 'live') {
       modePill.className = 'status-pill mode-live';
       const liveLbl = state.bot_label || (isEdge ? `LIVE • ${variantTag}` : 'LIVE TRADING');
@@ -399,7 +410,8 @@ function renderState(state) {
       : 'M08 C11+C08 ($1+ Floor)';
     const wStr = telem ? `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s` : '220–285s';
     const bStr = telem ? `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}` : '0.87–0.95';
-    subTitleEl.innerHTML = `${escapeHtml(lcStatus.label)} &bull; M08_ER20_R46P50 &bull; ${wStr} [${bStr}] &bull; ${modeNote} ($${nextStakeUsd.toFixed(2)} Next / $${seedUsd.toFixed(2)} Seed)`;
+    const vLbl = state.strategy_variant || 'M08_ER20_R46P50';
+    subTitleEl.innerHTML = `${escapeHtml(lcStatus.label)} &bull; ${escapeHtml(vLbl)} &bull; ${wStr} [${bStr}] &bull; ${modeNote} ($${nextStakeUsd.toFixed(2)} Next / $${seedUsd.toFixed(2)} Seed)`;
   } else if (isEdge && subTitleEl && telem) {
     const wStr = `${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s`;
     const bStr = `${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)}`;
@@ -706,21 +718,26 @@ function renderState(state) {
         ? '<span class="rule-highlight">M13 BN Lead</span>'
         : `<span class="rule-highlight">${mCode && mCode.startsWith('M') ? mCode : 'M09'} Chainlink</span>`;
       const ofiText = telem.require_ofi_align ? ' | <span class="rule-highlight">R31 OFI</span>' : '';
+      const erLbl = telem.r55_adaptive_er ? `R55 ER &ge; ${Number(telem.min_er_120s).toFixed(2)}` : `R18 ER &ge; ${Number(telem.min_er_120s).toFixed(2)}`;
       const erText = (telem.min_er_120s && Number(telem.min_er_120s) > 0)
-        ? ` | <span class="rule-highlight">R18 ER &ge; ${Number(telem.min_er_120s).toFixed(2)}</span>`
+        ? ` | <span class="rule-highlight">${erLbl}</span>`
+        : '';
+      const vrText = (telem.min_vr_q4 && Number(telem.min_vr_q4) > 0)
+        ? ` | <span class="rule-highlight">R56 VR &ge; ${Number(telem.min_vr_q4).toFixed(2)}</span>`
         : '';
       const r7Text = telem.require_twap_lead ? ' | <span class="rule-highlight">R7 TWAP Lead</span>' : '';
       const persistStrRule = Number(telem.stop_loss_bid_persist_sec || 2).toFixed(1).replace(/\.0$/, '');
       const advStrRule = telem.stop_loss_require_adverse_spot ? ' + SpotAdv' : '';
       const tpPersistRule = Number(telem.trailing_prob_persist_sec || 0);
       const tpPersistStrRule = tpPersistRule > 0 ? `, ${tpPersistRule.toFixed(1).replace(/\.0$/, '')}s` : '';
+      const r46Prefix = telem.r62_twap_guard ? 'R62+R46' : 'R46';
       const r46LabelRule = (telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
         ? `R46 BidStop &le; $${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrRule}s${advStrRule})`
         : (telem.trailing_prob_max_exit_prob
-          ? `R46 P&le;${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPersistStrRule}`
+          ? `${r46Prefix} P&le;${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPersistStrRule}`
           : 'R46 Trailing Stop');
       const r46Text = telem.trailing_prob_stop ? ` | <span class="rule-highlight">${r46LabelRule}</span>` : '';
-      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${ofiText}${erText}${r7Text}${r46Text}`;
+      stratRuleInfo.innerHTML = `${escapeHtml(variantTag)}: ${mText} <span class="rule-highlight">${telem.price_min.toFixed(2)}–${telem.price_max.toFixed(2)} (${Math.round(telem.entry_start_sec)}–${Math.round(telem.entry_end_sec)}s)</span> | Net Edge &ge; <span class="rule-highlight">${(telem.min_edge * 100).toFixed(1)}%</span> | Z &ge; <span class="rule-highlight">${Number(telem.z_min).toFixed(1)}</span>${ofiText}${erText}${vrText}${r7Text}${r46Text}`;
     }
   } else {
     const stepInit = document.getElementById('step-initial');
@@ -1368,7 +1385,11 @@ function renderEdgeTelemetry(state, telem) {
   const srcPill = document.getElementById('pill-edge-signal-src');
   if (srcPill && telem) {
     const parts = [];
-    if (telem.prefer_binance_spot) {
+    if (String(variantTag).startsWith('M39')) {
+      parts.push('M39 CHAINLINK');
+    } else if (String(variantTag).startsWith('M38')) {
+      parts.push('M38 CHAINLINK');
+    } else if (telem.prefer_binance_spot) {
       parts.push('M13 BN LEAD');
     } else if (String(variantTag).startsWith('M05') || telem.require_ofi_align) {
       parts.push('M05 CHAINLINK');
@@ -1382,7 +1403,8 @@ function renderEdgeTelemetry(state, telem) {
     if (telem.require_ofi_align) parts.push('R31 OFI');
     if (telem.enable_r48_conf_tier) parts.push('R48 TIER');
     if (telem.enable_r50_wr_throttle) parts.push('R50 WR');
-    if (telem.min_er_120s && Number(telem.min_er_120s) > 0) parts.push(`ER>=${Number(telem.min_er_120s).toFixed(2)}`);
+    if (telem.min_er_120s && Number(telem.min_er_120s) > 0) parts.push(`${telem.r55_adaptive_er ? 'R55' : 'R18'} ER>=${Number(telem.min_er_120s).toFixed(2)}`);
+    if (telem.min_vr_q4 && Number(telem.min_vr_q4) > 0) parts.push(`R56 VR>=${Number(telem.min_vr_q4).toFixed(2)}`);
     if (telem.require_twap_lead) parts.push('R7 TWAP');
     if (telem.max_vwap_z) parts.push('R22 VWAP');
     if (telem.trailing_prob_stop) {
@@ -1390,10 +1412,11 @@ function renderEdgeTelemetry(state, telem) {
       const advStrPill = telem.stop_loss_require_adverse_spot ? ' SpotAdv' : '';
       const tpP = Number(telem.trailing_prob_persist_sec || 0);
       const tpPStr = tpP > 0 ? ` ${tpP.toFixed(1).replace(/\.0$/, '')}s` : '';
+      const exitPrefix = telem.r62_twap_guard ? 'R62+R46' : 'R46';
       parts.push((telem.stop_loss_bid_max && Number(telem.stop_loss_bid_max) > 0)
         ? `R46 BID<=$${Number(telem.stop_loss_bid_max).toFixed(2)} (${persistStrPill}s${advStrPill})`
         : (telem.trailing_prob_max_exit_prob
-          ? `R46 P<=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPStr}`
+          ? `${exitPrefix} P<=${Number(telem.trailing_prob_max_exit_prob).toFixed(2)}${tpPStr}`
           : 'R46 TRAIL'));
     }
     srcPill.style.display = '';
@@ -1526,10 +1549,16 @@ function renderEdgeTelemetry(state, telem) {
 
     const gatesPanel = document.getElementById('panel-edge-gates');
     const twapGateEl = document.getElementById('gate-twap-lead');
+    const vrGateEl = document.getElementById('gate-vr-q4');
     if (twapGateEl && gatesPanel) {
+      const hasGate7 = Boolean(telem.require_twap_lead || (telem.min_er_120s && Number(telem.min_er_120s) > 0));
+      const hasGate8 = Boolean(vrGateEl && telem.min_vr_q4 && Number(telem.min_vr_q4) > 0);
+      gatesPanel.classList.remove('gates-7', 'gates-8');
+      if (hasGate7 && hasGate8) gatesPanel.classList.add('gates-8');
+      else if (hasGate7 || hasGate8) gatesPanel.classList.add('gates-7');
+
       if (telem.require_twap_lead) {
         twapGateEl.style.display = '';
-        gatesPanel.classList.add('gates-7');
         const twLeadUp = up.twap_lead_usd;
         const twLeadDn = dn.twap_lead_usd;
         const leadValid = (twLeadUp !== null && twLeadUp !== undefined);
@@ -1538,13 +1567,23 @@ function renderEdgeTelemetry(state, telem) {
         setGate('gate-twap-lead', twPass, leadValid ? `7. R7 TWAP ${bestTwLead >= 0 ? '+' : ''}$${bestTwLead.toFixed(2)}` : '7. R7 TWAP Wait');
       } else if (telem.min_er_120s && Number(telem.min_er_120s) > 0) {
         twapGateEl.style.display = '';
-        gatesPanel.classList.add('gates-7');
         const erVal = Number(telem.er_120s ?? 1.0);
         const erReq = Number(telem.min_er_120s);
-        setGate('gate-twap-lead', Boolean(telem.er_ok !== false), `7. ER ${erVal.toFixed(2)} / ${erReq.toFixed(2)}`);
+        const erPrefix = telem.r55_adaptive_er ? 'R55 ER' : 'ER';
+        setGate('gate-twap-lead', Boolean(telem.er_ok !== false), `7. ${erPrefix} ${erVal.toFixed(2)} / ${erReq.toFixed(2)}`);
       } else {
         twapGateEl.style.display = 'none';
-        gatesPanel.classList.remove('gates-7');
+      }
+
+      if (vrGateEl) {
+        if (hasGate8) {
+          vrGateEl.style.display = '';
+          const vrVal = Number(telem.vr_q4 ?? 1.0);
+          const vrReq = Number(telem.min_vr_q4);
+          setGate('gate-vr-q4', Boolean(telem.vr_ok !== false), `8. VR ${vrVal.toFixed(2)} / ${vrReq.toFixed(2)}`);
+        } else {
+          vrGateEl.style.display = 'none';
+        }
       }
     }
   }
@@ -1712,8 +1751,9 @@ function renderCapital(cap) {
       const cellOut = Number(lc.withdrawn_usd || 0.0);
       const fleetOut = Number(lc.fleet_withdrawn_usd || 0.0);
       const wdCnt = Number(lc.withdrawals_count || 0);
-      const destM = lc.withdraw_dest_masked || 'BSC';
-      const autoSt = lc.withdraw_auto_live ? 'LIVE AUTO' : 'DRY-RUN';
+      const isPaperSimCell = Boolean(lc.withdraw_sim_paper) || String(lc.cell_id || '').startsWith('paper');
+      const destM = isPaperSimCell ? 'PAPER LEDGER' : (lc.withdraw_dest_masked || 'BSC');
+      const autoSt = isPaperSimCell ? 'PAPER-SIM' : (lc.withdraw_auto_live ? 'LIVE AUTO' : 'DRY-RUN');
 
       if (wdPolEl) {
         wdPolEl.textContent = lc.withdraw_enabled
@@ -1921,7 +1961,10 @@ function renderCapital(cap) {
     const rOv = cap.risk_overlay || 'none';
     if (oosEl) {
       if (hasLiveCell) {
-        if (lc.cell_id === 'bot6_ratchet33') {
+        if (lc.cell_id === 'paper2_bot6_20') {
+          if (oosLbl) oosLbl.textContent = 'M39+R55+VR • NB09 AUDIT';
+          oosEl.textContent = '98.33% OOS WR | 4.61 PF | $185.24 MC (0.02% Ruin)';
+        } else if (lc.cell_id === 'bot6_ratchet33') {
           if (oosLbl) oosLbl.textContent = 'BOT 6 • 22.6D AUDIT';
           oosEl.textContent = '$121.37 Full (6,501w) | 18G:6R | 95.96% WR';
         } else if (lc.cell_id === 'bot4_ratchet20') {
