@@ -572,21 +572,37 @@ def _compute_chunk_ranges(n: int, chunk_size: int) -> List[Tuple[int, int]]:
 class UltraWRBenchmarkRunner:
     """Chunked, multi-core, low-RAM Kaggle Notebook 10 orchestrator."""
 
-    def __init__(self, cfg: UltraWRBenchmarkConfig):
+    def __init__(
+        self,
+        cfg: UltraWRBenchmarkConfig,
+        s3_client: Optional[Any] = None,
+        bucket: Optional[str] = None,
+    ):
         self.cfg = cfg
-        self.s3 = None
-        self.bucket = ""
+        if s3_client is not None and bucket:
+            self.s3 = s3_client
+            self.bucket = bucket
+        else:
+            s3_cfg = resolve_s3_config(
+                raw_prefix=self.cfg.raw_prefix,
+                research_prefix=self.cfg.runs_prefix,
+                use_kaggle_secrets=True,
+            )
+            self.bucket = bucket or s3_cfg.bucket
+            if s3_client is not None:
+                self.s3 = s3_client
+            elif s3_cfg.aws_access_key_id and s3_cfg.aws_secret_access_key:
+                self.s3 = create_s3_client(s3_cfg)
+            else:
+                self.s3 = None
 
     def _log(self, msg: str) -> None:
         print(msg, flush=True)
 
     def _prepare_dataset(self, progress: PipelineProgressTracker) -> Tuple[Path, Dict[str, Any], List[ParsedWindowStream], int]:
+        progress.set_stage("[1/6] S3 ETL & Parquet Sync", total=0, unit="windows", reset_best=True)
         new_etl_windows = 0
         if self.cfg.mode == "weekend_incremental":
-            s3_cfg = resolve_s3_config(raw_prefix=self.cfg.raw_prefix, runs_prefix=self.cfg.runs_prefix)
-            if s3_cfg.aws_access_key_id and s3_cfg.aws_secret_access_key:
-                self.s3 = create_s3_client(s3_cfg)
-                self.bucket = s3_cfg.bucket
             target_cache = Path(self.cfg.working_cache_dir or (Path(self.cfg.working_dir) / "parquet_cache"))
             target_cache.mkdir(parents=True, exist_ok=True)
             if self.cfg.cache_dir is not None and (Path(self.cfg.cache_dir) / "dataset_manifest.json").exists():

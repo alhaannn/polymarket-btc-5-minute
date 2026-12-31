@@ -48,6 +48,7 @@ class _FakeBody:
 class _FakeS3Client:
     def __init__(self, objects: Dict[str, bytes]):
         self.objects = dict(objects)
+        self.put_calls: list[str] = []
 
     def _etag(self, key: str) -> str:
         return hashlib.md5(self.objects[key]).hexdigest()
@@ -71,6 +72,11 @@ class _FakeS3Client:
             offset = int(Range[len("bytes=") :].split("-", 1)[0] or 0)
             data = data[offset:]
         return {"Body": _FakeBody(data)}
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes, **kwargs: Any) -> Dict[str, Any]:
+        self.objects[Key] = Body if isinstance(Body, (bytes, bytearray)) else bytes(Body)
+        self.put_calls.append(Key)
+        return {"ETag": f'"{self._etag(Key)}"'}
 
 
 def _write_synth_tar(dest: Path, ws: int, shift_usd: float = 70.0, winner: str = "Up", ask_up: float = 0.91) -> Path:
@@ -402,3 +408,51 @@ def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
 
     # Run Notebook 10's final display cell verbatim against `res`
     exec("".join(nb["cells"][-1]["source"]), {"result": res, "__name__": "__main__"})
+
+
+def test_notebook10_weekend_incremental_s3_flow(tmp_path: Path):
+    """Covers `resolve_s3_config(research_prefix=...)`, prior cache copy, S3 delta ETL, and S3 upload."""
+    raw_dir = tmp_path / "raw_inc"
+    prior_cache = tmp_path / "prior_cache"
+    for i in range(10):
+        ws = 1798300000 + i * 300
+        _write_synth_tar(raw_dir / f"{ws}.tar.gz", ws=ws, shift_usd=70.0, winner="Up", ask_up=0.91)
+    run_streaming_etl(prior_cache, local_tar_paths=sorted(raw_dir.glob("*.tar.gz")), batch_size=10, sample_interval_ms=2000, resume=False)
+
+    s3_objs = {}
+    for i in range(10, 14):
+        ws = 1798300000 + i * 300
+        tp = _write_synth_tar(raw_dir / f"{ws}.tar.gz", ws=ws, shift_usd=70.0, winner="Up", ask_up=0.91)
+        s3_objs[f"raw/{ws}.tar.gz"] = tp.read_bytes()
+    s3 = _FakeS3Client(s3_objs)
+
+    default_runner = UltraWRBenchmarkRunner(UltraWRBenchmarkConfig(run_id="check_s3_cfg", working_dir=tmp_path / "w_cfg"))
+    assert default_runner.bucket
+
+    res_inc = UltraWRBenchmarkRunner(
+        UltraWRBenchmarkConfig(
+            run_id="test_nb10_inc",
+            mode="weekend_incremental",
+            cache_dir=prior_cache,
+            working_dir=tmp_path / "work_inc",
+            working_cache_dir=tmp_path / "work_inc" / "parquet_cache",
+            export_root=tmp_path / "exports_inc",
+            precompute_workers=1,
+            replay_workers=1,
+            etl_download_workers=4,
+            warmup_windows=2,
+            stream_chunk_windows=20,
+            stage_b_top_models=2,
+            top_fast_mc_candidates=3,
+            top_full_mc_candidates=2,
+            n_mc_fast_paths=20,
+            n_mc_full_paths=25,
+            log_interval_sec=0.2,
+            console_log_interval_sec=60.0,
+        ),
+        s3_client=s3,
+        bucket="test-inc-bucket",
+    ).run()
+    assert res_inc.total_windows == 14
+    assert res_inc.new_etl_windows == 4
+    assert len(res_inc.export_summary.get("uploaded_keys", [])) > 0

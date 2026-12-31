@@ -120,7 +120,7 @@ def create_s3_client(config: S3ResearchConfig) -> Any:
     import boto3
     from botocore.config import Config
 
-    cfg = Config(region_name=config.region, retries={"max_attempts": 4, "mode": "standard"})
+    cfg = Config(region_name=config.region, max_pool_connections=24, retries={"max_attempts": 4, "mode": "standard"})
     kwargs: Dict[str, Any] = {"region_name": config.region, "config": cfg}
     if config.aws_access_key_id and config.aws_secret_access_key:
         kwargs["aws_access_key_id"] = config.aws_access_key_id
