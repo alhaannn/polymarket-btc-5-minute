@@ -326,3 +326,56 @@ def test_single_cell_bot6_20_profiles_use_50_cap_and_20_floor(tmp_path: Path) ->
     )
     assert plan["eligible"] is True
     assert plan["total_cents"] == 350
+
+
+def test_telegram_commander_renders_single_cell_live_bot6_and_standalone_papers(tmp_path: Path) -> None:
+    import sqlite3
+    from scripts.telegram_commander import TelegramCommander
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    ts0 = 1_798_741_800.0
+
+    # Minimal .env & .env.paper & .env.paper1
+    (tmp_path / ".env").write_text(
+        "STRATEGY_VARIANT=M39_R55_VR_DeepBook\nMICRO_STAKE_CAP_USD=50.00\n"
+        "AUTO_WITHDRAW_CELL_FLOOR_USD=20.00\nPRICE_MIN=0.90\nPRICE_MAX=0.96\n"
+        "ENABLE_R66_DEEP_BOOK=true\nR55_ADAPTIVE_ER=true\nMIN_VR_Q4=0.98\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.paper").write_text(
+        "STRATEGY_VARIANT=M49_R55_VR\nSTARTING_EQUITY_USD=20.00\nMICRO_STAKE_CAP_USD=50.00\n"
+        "PRICE_MIN=0.875\nPRICE_MAX=0.965\nEDGE_PREDICTOR_MODE=m49_dual_band\nR55_ADAPTIVE_ER=true\nMIN_VR_Q4=0.98\n",
+        encoding="utf-8",
+    )
+
+    coord = LiveCellCoordinator(db_path=data_dir / "live_ledger.db", specs=LIVE_BOT6_20_CELLS)
+    coord.ensure_initialized(total_wallet_usd=20.00, default_paused=False, current_ts=ts0)
+
+    # Seed paper_ledger.db so standalone Paper M49 appears in /pnl alongside Live Bot6
+    pconn = sqlite3.connect(str(data_dir / "paper_ledger.db"))
+    pconn.execute("CREATE TABLE capital_state (id INTEGER PRIMARY KEY, total_equity_cents INTEGER, active_capital_cents INTEGER, protected_capital_cents INTEGER, daily_shutdown_status TEXT)")
+    pconn.execute("INSERT INTO capital_state VALUES (1, 2000, 667, 1333, 'NONE')")
+    pconn.execute("CREATE TABLE capital_transactions (idempotency_key TEXT, total_after_cents INTEGER, created_at_ts REAL)")
+    pconn.execute("CREATE TABLE paper_trades (slug TEXT, side TEXT, winner TEXT, trigger_prob REAL, avg_price REAL, stake_usd REAL, pnl_usd REAL, fee_usd REAL, status TEXT, exec_ts REAL)")
+    pconn.commit()
+    pconn.close()
+
+    cmdr = TelegramCommander(
+        bot_token="tok",
+        allowed_chat_id="123",
+        data_dir=data_dir,
+        pm2_provider=lambda: [],
+        recorder_provider=lambda: None,
+        paper_provider=lambda: None,
+    )
+    pnl = cmdr.cmd_pnl(now_ts=ts0 + 60.0)
+    wd = cmdr.cmd_withdrawals(now_ts=ts0 + 60.0)
+    cfg = cmdr.cmd_config(now_ts=ts0 + 60.0)
+    aud = cmdr.cmd_audit(now_ts=ts0 + 60.0)
+
+    assert "Live Bot 6" in pnl and "Live Bot6" in pnl
+    assert "Paper" in pnl and "M49_R55_VR" in pnl
+    assert "$20 Floor" in wd and "Live Bot6" in wd
+    assert "R66 DeepBook" in cfg and "M49 DualBand" in cfg
+    assert "NB10 Ultra-WR Audit" in aud and "M39+Deep" in aud

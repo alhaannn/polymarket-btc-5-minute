@@ -151,7 +151,7 @@ def test_all_apple_html_commands(tmp_path):
     cfg_msg = cmd.handle_text("1203757271", "/config", now_ts=now_ts)
     assert "Active Fleet Configs" in cfg_msg and "R31" in cfg_msg and "ER≥0.20" in cfg_msg and "R46 P≤0.50 1.5s" in cfg_msg
     audit_msg = cmd.handle_text("1203757271", "/audit", now_ts=now_ts)
-    assert "Exit &amp; ER Audit" in audit_msg and "M05+R31" in audit_msg and "M08+ER20" in audit_msg
+    assert "NB10 Ultra-WR Audit" in audit_msg and "M39+Deep" in audit_msg and "M39+R62" in audit_msg
     losses_msg = cmd.handle_text("1203757271", "/losses", now_ts=now_ts)
     assert str(w2) in losses_msg and "Up-&gt;Down" in losses_msg
     cmp_msg = cmd.handle_text("1203757271", "/compare", now_ts=now_ts)

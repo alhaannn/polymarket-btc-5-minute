@@ -260,10 +260,28 @@ _SAFE_CONFIG_KEYS = frozenset({
     "PRICE_MIN", "PRICE_MAX", "MIN_EDGE", "Z_MIN",
     "ENTRY_START_SEC", "ENTRY_END_SEC", "REQUIRE_TWAP_LEAD", "REQUIRE_OFI_ALIGN",
     "ENABLE_R48_CONF_TIER", "ENABLE_R50_WR_THROTTLE", "MIN_ER_120S",
+    "R55_ADAPTIVE_ER", "MIN_VR_Q4", "R62_TWAP_GUARD", "EDGE_PREDICTOR_MODE",
+    "ENABLE_R66_DEEP_BOOK", "R66_MIN_TOP2_USD", "R66_MIN_OBI_TOP3",
+    "ENABLE_R65_BASIS_BLOCK", "R65_CLOSE_LEAD_USD",
+    "AUTO_WITHDRAW_CELL_FLOOR_USD", "AUTO_WITHDRAW_SKIM_PCT",
     "TRAILING_PROB_STOP", "TRAILING_PROB_MAX_EXIT_PROB", "TRAILING_PROB_PERSIST_SEC",
     "STOP_LOSS_BID_MAX", "STOP_LOSS_BID_MIN", "STOP_LOSS_BID_PERSIST_SEC", "STOP_LOSS_REQUIRE_ADVERSE_SPOT",
     "C10_DAILY_LOSS_PCT", "C10_MIN_DAILY_BUDGET_USD", "C08_EMA_TRADES", "C08_MIN_MULTIPLIER",
 })
+
+_CELL_SHORT_NAMES: Dict[str, str] = {
+    "bot6_ratchet33": "Bot6 33/67",
+    "bot4_ratchet20": "Bot4 20/80",
+    "baseline_m08": "Init M08",
+    "live_bot6_20": "Live Bot6",
+    "paper_bot6_20": "Paper M49",
+    "paper1_bot6_20": "Paper1 M38",
+    "paper2_bot6_20": "Paper2 M39",
+}
+
+
+def _short_cell_name(cell_id: str) -> str:
+    return _CELL_SHORT_NAMES.get(str(cell_id or ""), str(cell_id or "Cell")[:10])
 
 _BOT_SLOTS: Tuple[Tuple[str, str, str], ...] = (
     ("live", ".env", "live_ledger.db"),
@@ -661,7 +679,7 @@ class TelegramCommander:
             c_rows = []
             for lc in live_cells:
                 st_s = "PAUSED" if lc["paused"] else ("1L STOP" if lc["stopped_today"] else "ACTIVE")
-                short_name = "Bot6 33/67" if lc["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if lc["cell_id"] == "bot4_ratchet20" else "Init M08")
+                short_name = _short_cell_name(lc["cell_id"])
                 c_rows.append(
                     f"{short_name:<10}  ${lc['total_usd']:>5.2f}  Act ${lc['active_usd']:>4.2f}  Vlt ${lc['protected_usd']:>4.2f}  {st_s}"
                 )
@@ -701,17 +719,22 @@ class TelegramCommander:
 
         live_cells = _compute_live_cells_summary(self.data_dir / "live_ledger.db", d_start, d_end)
         if live_cells:
-            paper_bots = [b for b in paper_bots if b["slot"] not in ("paper", "paper1")]
+            # Only suppress standalone Paper/Paper1 rows when using legacy shared 3-cell DB viewers
+            is_shared_three_cell = any(c["cell_id"] == "bot4_ratchet20" for c in live_cells)
+            if is_shared_three_cell:
+                paper_bots = [b for b in paper_bots if b["slot"] not in ("paper", "paper1")]
             tot_cells_eq = sum(c["total_usd"] for c in live_cells)
             tot_cells_seed = sum(c["seed_usd"] for c in live_cells)
             tot_cells_roi = ((tot_cells_eq - tot_cells_seed) / tot_cells_seed * 100.0) if tot_cells_seed > 0 else 0.0
+            live_env = _read_safe_env_dict(self.data_dir.parent / ".env")
+            live_cap_usd = float(live_env.get("MICRO_STAKE_CAP_USD") or 50.0)
             ctbl = [
                 "Cell        Total   Act    Vault  Today   Out    ROI",
                 "───────────────────────────────────────────────────────",
             ]
             c_sub: List[str] = []
             for c in live_cells:
-                sname = "Bot6 33/67" if c["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if c["cell_id"] == "bot4_ratchet20" else "Init M08")
+                sname = _short_cell_name(c["cell_id"])
                 dp_s = f"{'+' if c['day_pnl'] >= 0 else '-'}${abs(c['day_pnl']):.2f}"
                 out_s = f"${c['withdrawn_usd']:.2f}"
                 ctbl.append(
@@ -723,8 +746,13 @@ class TelegramCommander:
                     f"{st_flag} <b>{sname}</b> · Seed <code>${c['seed_usd']:.2f}</code> · "
                     f"<code>{c['cum_w']}W/{c['cum_l']}L</code> · C#<code>{c['cycle_num']}</code>{pend_s}"
                 )
+            header_lbl = (
+                f"Live 3-Cell Portfolio (${tot_cells_eq:.2f} · {tot_cells_roi:+.1f}%)"
+                if len(live_cells) > 1
+                else f"Live Bot 6 · M39+DeepBook Hold (${tot_cells_eq:.2f} · {tot_cells_roi:+.1f}% · Cap ${live_cap_usd:.0f})"
+            )
             lines.extend([
-                f"<blockquote><b>Live 3-Cell Portfolio (${tot_cells_eq:.2f} · {tot_cells_roi:+.1f}%)</b>\n"
+                f"<blockquote><b>{header_lbl}</b>\n"
                 f"<pre>{html.escape(chr(10).join(ctbl))}</pre>\n"
                 + "\n".join(c_sub)
                 + "</blockquote>",
@@ -783,7 +811,9 @@ class TelegramCommander:
                     f"<code>  PF {pf_s} · DD ${b['cum_dd']:.2f} · AvgW +${c['avg_w']:.2f} / AvgL -${c['avg_l']:.2f} · Exits {c['early_n']} · {b['streak']}</code>"
                 )
 
-            lines.append("<blockquote><b>Paper Lab ($10 Seed)</b>\n<pre>" + html.escape("\n".join(ptbl)) + "</pre></blockquote>")
+            p_seeds = {round(float(b["seed_usd"]), 0) for b in paper_bots}
+            p_hdr = "Paper Lab ($20 Bot 6)" if p_seeds == {20.0} else "Paper Lab ($10 Seed)"
+            lines.append(f"<blockquote><b>{p_hdr}</b>\n<pre>" + html.escape("\n".join(ptbl)) + "</pre></blockquote>")
             lines.extend(p_details)
         elif not live_bot:
             lines.append("<i>No settled trade databases found yet.</i>")
@@ -792,7 +822,12 @@ class TelegramCommander:
 
     def cmd_trades(self, target: str = "all", now_ts: Optional[float] = None) -> str:
         day_str, d_start, d_end = _today_ist_bounds(now_ts)
-        alias_map = {"live": "live", "m05": "live", "paper": "paper", "b0": "paper", "paper1": "paper1", "m10": "paper1", "b9": "paper1", "paper2": "paper2", "m08": "paper2", "b11": "paper2"}
+        alias_map = {
+            "live": "live", "m39": "live", "r66": "live", "deepbook": "live", "m05": "live",
+            "paper": "paper", "m49": "paper", "b0": "paper",
+            "paper1": "paper1", "m38": "paper1", "m10": "paper1", "b9": "paper1",
+            "paper2": "paper2", "r62": "paper2", "m08": "paper2", "b11": "paper2",
+        }
         sel = alias_map.get(target.strip().lower(), "all")
         slots = [s for s in _BOT_SLOTS if sel == "all" or s[0] == sel]
         limit_per = 8 if sel != "all" else 3
@@ -847,13 +882,19 @@ class TelegramCommander:
             "",
         ]
         if cells:
+            live_env = _read_safe_env_dict(self.data_dir.parent / ".env")
+            floor_usd = float(live_env.get("AUTO_WITHDRAW_CELL_FLOOR_USD") or 20.0)
             c_rows = []
             for c in cells:
-                sname = "Bot6 33/67" if c["cell_id"] == "bot6_ratchet33" else ("Bot4 20/80" if c["cell_id"] == "bot4_ratchet20" else "Init M08")
+                sname = _short_cell_name(c["cell_id"])
                 c_rows.append(
                     f"{sname:<10}  Out ${c['withdrawn_usd']:>5.2f}  Pending ${c['pending_withdraw_usd']:>4.2f}  Eq ${c['total_usd']:>5.2f}"
                 )
-            lines.append("<blockquote><b>Cell Skim Balances (W35 · $10 Floor)</b>\n<pre>" + html.escape("\n".join(c_rows)) + "</pre></blockquote>")
+            lines.append(
+                f"<blockquote><b>Cell Skim Balances (W35 · ${floor_usd:.0f} Floor)</b>\n<pre>"
+                + html.escape("\n".join(c_rows))
+                + "</pre></blockquote>"
+            )
             lines.append("")
 
         if wds:
@@ -916,6 +957,11 @@ class TelegramCommander:
             zmin = float(env.get("Z_MIN", 1.3))
             cap = float(env.get("MICRO_STAKE_CAP_USD") or env.get("VAULT_MAX_STAKE_USD") or 25.0)
             rules = []
+            pred_mode = (env.get("EDGE_PREDICTOR_MODE") or "brownian").lower()
+            if pred_mode == "m49_dual_band":
+                rules.append("M49 DualBand")
+            elif pred_mode == "m38_strict_consensus":
+                rules.append("M38 Kalman")
             if env.get("REQUIRE_TWAP_LEAD", "").lower() in ("true", "1"):
                 rules.append("R07")
             if env.get("REQUIRE_OFI_ALIGN", "").lower() in ("true", "1"):
@@ -925,13 +971,25 @@ class TelegramCommander:
             if env.get("ENABLE_R50_WR_THROTTLE", "").lower() in ("true", "1"):
                 rules.append("R50")
             min_er = float(env.get("MIN_ER_120S") or 0.0)
-            if min_er > 0.0:
+            if env.get("R55_ADAPTIVE_ER", "").lower() in ("true", "1"):
+                rules.append("R55 ER")
+            elif min_er > 0.0:
                 rules.append(f"ER≥{min_er:.2f}")
-            rules.append(_short_exit_tag(env))
-            sz_s = _short_sizing_tag(env.get("SIZING_MODE", "fixed"), env.get("RISK_OVERLAY", "none"))
+            min_vr = float(env.get("MIN_VR_Q4") or 0.0)
+            if min_vr > 0.0:
+                rules.append(f"R56 VR≥{min_vr:.2f}")
+            if env.get("ENABLE_R66_DEEP_BOOK", "").lower() in ("true", "1"):
+                rules.append("R66 DeepBook")
+            if env.get("ENABLE_R65_BASIS_BLOCK", "").lower() in ("true", "1"):
+                rules.append("R65 Basis")
+            exit_tag = _short_exit_tag(env)
+            if env.get("R62_TWAP_GUARD", "").lower() in ("true", "1") and exit_tag != "Hold":
+                exit_tag = f"R62+{exit_tag}"
+            rules.append(exit_tag)
+            sz_s = "Bot6 33/67 +40% (1L)" if env.get("STRATEGY_VARIANT", "").startswith(("M39", "M49", "M38")) else _short_sizing_tag(env.get("SIZING_MODE", "fixed"), env.get("RISK_OVERLAY", "none"))
             blocks.append(
                 f"<blockquote><b>{title} · {html.escape(var)}</b>\n"
-                f"<code>Win {w0}-{w1}s · Band {b0:.2f}-{b1:.2f} · Edge≥{edge:.1f}% · Z≥{zmin:.1f}</code>\n"
+                f"<code>Win {w0}-{w1}s · Band {b0:.3f}-{b1:.3f} · Edge≥{edge:.1f}% · Z≥{zmin:.1f}</code>\n"
                 f"<code>Rules  {', '.join(rules)}</code>\n"
                 f"<code>Size   {sz_s} · Cap ${cap:.2f}</code></blockquote>"
             )
@@ -940,28 +998,28 @@ class TelegramCommander:
     def cmd_audit(self, now_ts: Optional[float] = None) -> str:
         _, d_start, d_end = _today_ist_bounds(now_ts)
         bench = [
-            ("live",   "M05+R31",  "65.21", "1.76 PF", "$143.9", "15G:3R"),
-            ("paper",  "M10+R5x",  "67.66", "2.14 PF", "$34.83", "11G:6R"),
-            ("paper1", "M10+R46",  "67.27", "2.07 PF", "$39.04", "13G:4R"),
-            ("paper2", "M08+ER20", "67.45", "2.31 PF", "$28.75", "14G:2R"),
+            ("live",   "M39+Deep", "98.01%", "100% OOS", "$182.25", "21G:4R"),
+            ("paper",  "M49+VR",   "96.97%", "96.4% OOS", "$51.22",  "23G:3R"),
+            ("paper1", "M38+Bas",  "95.90%", "94.2% OOS", "$122.65", "20G:5R"),
+            ("paper2", "M39+R62",  "97.29%", "98.3% OOS", "$138.47", "19G:7R"),
         ]
         tbl = [
-            "Slot    Model     Nb07   OOS      MC($10)  Days    Live Eq",
-            "──────────────────────────────────────────────────────────",
+            "Slot    Model     Full WR  OOS WR     B6 W35   Days    Live Eq",
+            "───────────────────────────────────────────────────────────────",
         ]
-        for slot, mdl, sc, pf, mc, gr in bench:
+        for slot, mdl, fwr, owr, b6w, gr in bench:
             env_n = ".env" if slot == "live" else f".env.{slot}"
             db_n = f"{slot}_ledger.db"
             st = _compute_rich_bot_stats(self.data_dir, slot, env_n, db_n, d_start, d_end)
             eq_s = f"${st['equity_usd']:.2f}" if st else "--"
-            tbl.append(f"{slot:<6}  {mdl:<8}  {sc:<5}  {pf:<7}  {mc:<7}  {gr:<6}  {eq_s}")
+            tbl.append(f"{slot:<6}  {mdl:<8}  {fwr:<7}  {owr:<9}  {b6w:<7}  {gr:<6}  {eq_s}")
         return "\n".join([
-            "<b>Alphora Quant</b> · <i>17-Day Exit &amp; ER Audit (4,220w)</i>",
-            f"<code>FINAL_PROMOTION_CERTIFIED · {_now_ist_str(now_ts)}</code>",
+            "<b>Alphora Quant</b> · <i>25-Day NB10 Ultra-WR Audit (7,067w)</i>",
+            f"<code>ALL 4 DEPLOYED AT 0.00% MC RUIN · {_now_ist_str(now_ts)}</code>",
             "",
             "<pre>" + html.escape("\n".join(tbl)) + "</pre>",
             "",
-            "<code>Target: 48h live R46 slippage check (avg_loss ≤ -$0.22)</code>",
+            "<code>NB10 Milestones (Live Bot6 $50 Cap): $30 ~3d · $50 ~9d · $100 ~19d · $150 ~25d</code>",
         ])
 
     def cmd_losses(self, now_ts: Optional[float] = None) -> str:
@@ -1009,7 +1067,7 @@ class TelegramCommander:
             lines.append(f"<blockquote><b>{html.escape(disp_name)} · {len(rows)} {'Loss' if len(rows)==1 else 'Losses'}</b>\n<pre>" + html.escape("\n".join(block)) + "</pre></blockquote>")
 
         if not any_loss:
-            lines.append("<blockquote>🟢 <b>Zero Losses Today</b>\nAll three paper bots are undefeated since 00:00 IST.</blockquote>")
+            lines.append("<blockquote>🟢 <b>Zero Losses Today</b>\nAll 4 live &amp; paper bots are undefeated since 00:00 IST.</blockquote>")
         return "\n".join(lines)
 
     def cmd_compare(self, now_ts: Optional[float] = None) -> str:

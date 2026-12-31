@@ -3,7 +3,7 @@
 > Consolidated canonical quantitative reference.
 > - Active EC2 deployments & milestones: [PROJECT_STATE.md](./PROJECT_STATE.md)
 > - Codebase map & guardrails: [AGENTS.md](./AGENTS.md)
-> - Deep audits: [SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md](./data/research_results/kaggle_six_bots_20261229/SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md) · [HIGH_WR_DEEP_AUDIT.md](./data/research_results/kaggle_high_wr_20261230/HIGH_WR_DEEP_AUDIT.md)
+> - Audited deep reports: [SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md](./data/research_results/kaggle_six_bots_20261229/SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md) · [HIGH_WR_DEEP_AUDIT.md](./data/research_results/kaggle_high_wr_20261230/HIGH_WR_DEEP_AUDIT.md) · [PAPER2_UPGRADE_AUDIT.md](./data/research_results/kaggle_ultra_wr_20261231/PAPER2_UPGRADE_AUDIT.md)
 
 ---
 
@@ -20,23 +20,26 @@
    - Diagnosed `M08`'s `20` losses (`65%` entered at `< 0.88`, `75%` at `< 0.90`, `30%` at `variance_ratio_q4 < 0.98`, `30%` `Down` ticks with `persistent_side_sec == 0.0`).
    - **#1 Certified Tier-A Winner (`>= 85%` M08 trades, score `75.07`):** **`M39__R55_VR__Hold`** / **`M39__R55_VR__R62_TwapGuard`** — **`288` trades (`85.71%` of M08)**, **`97.22%` Full WR / `98.33%` OOS WR (`59W:1L`) / `4.61` OOS PF**, **`$185.24`** Bot 6 30d MC median wealth (`$78.91` withdrawn, **`0.02%` ruin**, `87.54%` green days) and **`0.00%` Bot 4 ruin** (`$77.31` wealth).
    - **Fixed `R60` & `M45` (`obi_top3` Bug):** Repaired `rule_evaluator.py` & `advanced_models.py` to read `BookMetrics.obi_top3` (`[0, 1]` -> `[-1, 1]`), unlocking book-supported shields (`R60`/`R66`/`M50`).
+5. **Notebook 10 (`kaggle_ultra_wr_20261231`, `7,067`w / `25`d) — Pure Hold Live Promotion:**
+   - **`M39__R55_VR_DeepBook__Hold` (Promoted Live):** `251` trades (`85.1%` of M39), **`98.01%` Full WR (`246W:5L`) / `100.00%` OOS WR (`37W:0L`)**, `99.00` OOS PF, `21G:4R`, **`$182.25` `$50`-cap Bot 6 W35 wealth**, `$216.81` 30d MC median, **`0.00%` ruin**. Adding `R66_DeepBookSupport` (`Top2 >= $25`, `OBI >= 0.42`, `Spd <= 2c`) pushed WR past `98%` and eliminated thin-book exit slippage risk by using **Pure Hold**.
+   - **Top Non-`M39` Challengers (`0.00%` Ruin -> `/paper/` & `/paper1/`):** **`M49__R55_VR__Hold`** (`96.97%` WR, `23G:3R`, `$51.22` Bot 6 W35) and **`M38__R55_VR_Basis__Hold`** (`95.90%` WR, `20G:5R`, `$122.65` Bot 6 W35). Incumbent `M08_ER20_R46P50` dropped to `87.95%` OOS WR (`21.83%` NB10 Bot 6 ruin).
 
 ---
 
 ## 2. Six-Bot Proportional Capital & Withdrawal Framework
 
-All proportional split bots rescale `Active = % of Total` (floored at `$1.00`, capped at `active_cap_usd` `$25` / `$50`) on every sweep and `00:00 IST` rollover (`roll_fraction = 0.985` or `1.0` depending on cell/notebook spec; live cells use `98.5%` active roll + `4`-win `+40%` ratchet sweep):
+All proportional split bots rescale `Active = % of Total` (floored at `$1.00`, capped at `active_cap_usd` `$25` / `$50`) on every sweep and `00:00 IST` rollover (`roll_fraction = 0.985` in live/paper Bot 6 cells + `4`-win `+40%` ratchet sweep):
 
-| Bot ID | Architecture | Active / Vault Split | Win / Sweep Rule | Loss Guard | Role in Fleet (`$20` Real + `$20` Shadow) |
+| Bot ID | Architecture | Active / Vault Split | Win / Sweep Rule | Loss Guard | Current Role in Fleet (`$20` Live + `$20` Shadows) |
 |---|---|---:|---|---|---|
-| **Bot 1 · Baseline** | `C11 + C08` Kelly | `~10.5%` / `0%` Vault | Smooth EMA scaling | `C08` `0.5x` EMA, `NoStop` | Deployed as **`baseline_m08`** (`/paper1/`, `$1.16+` real) |
+| **Bot 1 · Baseline** | `C11 + C08` Kelly | `~10.5%` / `0%` Vault | Smooth EMA scaling | `C08` `0.5x` EMA, `NoStop` | Retired from Live after 3-cell dismantle (`2027-01-01`) |
 | **Bot 2 · `50/50` Loop** | `8w` Sprint Loop | `50%` / `50%` | Rolls to `2.0x` (`8w`) | `1L_MidStop` | Retired (`9.94%–17.95%` ruin) |
 | **Bot 3 · `25/75` Loop** | `8w` Sprint Loop | `25%` / `75%` | Rolls to `2.0x` (`8w`) | `1L_MidStop` | Intermediate benchmarked variant |
-| **Bot 4 · `20/80` Ratchet** | `4w` Ratchet | `20%` / `80%` | Sweeps every **`4` wins (`+40%`)** | **`1L_MidStop`** | Deployed as **`bot4_ratchet20`** (`/paper/`, `$10` real, `0.00–0.01%` ruin) |
+| **Bot 4 · `20/80` Ratchet** | `4w` Ratchet | `20%` / `80%` | Sweeps every **`4` wins (`+40%`)** | **`1L_MidStop`** | Benchmarked backup (`0.00–0.01%` ruin, `$94.31` on M39+R66) |
 | **Bot 5 · `30%+C08`** | Half-Kelly | `30%` / `0%` Vault | Smooth Kelly + `C08` | `1L_MidStop` / `2L` | Benchmarked in Notebook 08 (`$209.95` 30d MC) |
-| **Bot 6 · `33/67` Ratchet** | `4w` Ratchet | `33.3%` / `66.7%` | Sweeps every **`4` wins (`+40%`)** | **`1L_MidStop`** | Deployed as **`bot6_ratchet33`** (`/` `$10` real) & **`paper2`** (`$20` shadow) |
+| **Bot 6 · `33/67` Ratchet** | `4w` Ratchet | `33.3%` / `66.7%` | Sweeps every **`4` wins (`+40%`)** | **`1L_MidStop`** | Deployed across **all 4 runners**: **`live`** (`$20`/`$50` cap, `M39+R66`), **`paper`** (`$20`/`$50` cap, `M49`), **`paper1`** (`$20`/`$50` cap, `M38+R65`), & **`paper2`** (`$20`/`$25` cap, `M39+R62`) |
 
-- **Daily Profit Skim (`W35`):** At `00:00 IST`, withdraws `35%` of positive IST-day profit whenever `equity >= floor` (`$10.00` per cell), keeping `65%` compounding; sub-`$2.00` skims accrue cleanly until Bridge minimum `$2.00` is met.
+- **Daily Profit Skim (`W35`):** At `00:00 IST`, withdraws `35%` of positive IST-day profit whenever `equity >= floor` (`$20.00` in Live Bot 6), keeping `65%` compounding; sub-`$2.00` skims accrue cleanly until Bridge minimum `$2.00` is met.
 
 ---
 

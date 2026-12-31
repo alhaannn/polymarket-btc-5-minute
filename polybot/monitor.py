@@ -288,8 +288,16 @@ class TelegramAlerter:
         note: str = "",
     ) -> bool:
         masked_addr = f"{to_address[:8]}...{to_address[-6:]}" if len(to_address) > 16 else to_address
+        _cell_tag = {
+            "bot6_ratchet33": "Bot6",
+            "bot4_ratchet20": "Bot4",
+            "live_bot6_20": "LiveBot6",
+            "paper_bot6_20": "PaperM49",
+            "paper1_bot6_20": "Paper1M38",
+            "paper2_bot6_20": "Paper2M39",
+        }
         splits_txt = " + ".join(
-            f"{'Bot6' if cid == 'bot6_ratchet33' else ('Bot4' if cid == 'bot4_ratchet20' else cid)} ${cents / 100:.2f}"
+            f"{_cell_tag.get(cid, cid)} ${cents / 100:.2f}"
             for cid, cents in cell_splits.items()
         )
         icon = "💸" if status in ("CONFIRMED", "SUBMITTED") else ("🧪" if status == "DRY_RUN" else "⚠️")
