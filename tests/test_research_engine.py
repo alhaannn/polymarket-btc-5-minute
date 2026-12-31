@@ -216,7 +216,7 @@ def test_50_window_exact_parity_vs_backtest_engine(tmp_path: Path):
 
 def test_all_50_rules_implemented_and_execute_cleanly(tmp_path: Path):
     all_rules = list_rules()
-    assert len(all_rules) == 61
+    assert len(all_rules) == 67
     assert MultiRuleEvaluator.IMPLEMENTED_RULE_IDS == {r.rule_id for r in all_rules}
 
     p = _write_synthetic_window_tar(tmp_path, 1797050000, spot_shift=65.0, winner="Up", ask_up=0.89, bid_up=0.87)
@@ -333,7 +333,7 @@ def test_session_cooldowns_daily_brakes_and_dual_overlays(tmp_path: Path):
 
 def test_stage_ad_generators_unbounded_multi_rule_and_dsr():
     stage_a = generate_stage_a_candidates()
-    assert len(stage_a["models_solo"]) == 46
+    assert len(stage_a["models_solo"]) == 52
     stage_a_active = generate_stage_a_candidates(active_only=True)
     assert len(stage_a_active["models_solo"]) == 15
     assert len(stage_a["compounding_suite"]) == 25  # 9 base + 16 valid (base + C08/C10)

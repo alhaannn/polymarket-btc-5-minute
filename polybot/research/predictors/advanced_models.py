@@ -704,11 +704,16 @@ class MicroBookConservativePredictor(BasePredictor):
         )
         sb = snapshot.side_book(side)
         sp = sb.get("spread", 0.01)
-        imb = sb.get("imbalance", 0.0)
+        raw_imb = sb.get("imbalance", math.nan)
+        if math.isfinite(raw_imb):
+            imb = float(raw_imb)
+        else:
+            obi_top3 = sb.get("obi_top3", 0.5)
+            imb = (2.0 * float(obi_top3) - 1.0) if math.isfinite(obi_top3) else 0.0
         sp_pen_k = float(self.spec.parameters.get("spread_penalty", 0.35))
         imb_pen_k = float(self.spec.parameters.get("imbalance_penalty", 0.015))
         sp_excess = max(0.0, (sp if math.isfinite(sp) else 0.04) - 0.02)
-        imb_neg = max(0.0, -(imb if math.isfinite(imb) else 0.0))
+        imb_neg = max(0.0, -imb)
         penalty = sp_pen_k * sp_excess + imb_pen_k * imb_neg
         p_cal = clamp_prob(out.p_calibrated - penalty)
         return self._build_prediction(
@@ -719,3 +724,300 @@ class MicroBookConservativePredictor(BasePredictor):
             z_score=out.z_score,
             details={"book_penalty": round(penalty, 5), "spread": sp, "imbalance": imb},
         )
+
+
+def _twap_z_score(snapshot: FeatureSnapshot, side: str, vol: float) -> float:
+    """Compute normalized [240s, t] partial TWAP buffer z-score."""
+    locked = _locked_partial_twap(snapshot)
+    if locked is None or snapshot.strike_price_k <= 0.0:
+        return 0.0
+    return _signed_log_dist(locked, snapshot.strike_price_k, side) / max(
+        max(vol, 1e-6) * math.sqrt(max(snapshot.tau_sec, 1e-6)),
+        1e-9,
+    )
+
+
+class TrueTwapBridgePredictor(BasePredictor):
+    """M47_TrueTwapBridge90: Exact [240s, t] partial TWAP bridge + changepoint vol + Kalman lead guard."""
+
+    def _compute_prob(self, snapshot: FeatureSnapshot, side: str) -> Tuple[float, float, float, float]:
+        cl_spot = pick_spot_for_model(snapshot, False)
+        kf_spot = snapshot.kalman_cl_latent if snapshot.kalman_cl_latent > 0 else cl_spot
+        vol_cp = snapshot.vol_changepoint if (math.isfinite(snapshot.vol_changepoint) and snapshot.vol_changepoint > 0) else snapshot.vol_30s
+        vol = max(snapshot.vol_30s, 0.85 * vol_cp, 1e-6)
+        locked = _locked_partial_twap(snapshot)
+        out_cl = self._prob_model.compute_twap_probability(
+            current_price=cl_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        out_kf = self._prob_model.compute_twap_probability(
+            current_price=kf_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        p_raw = min(out_cl.p_raw, out_kf.p_raw)
+        p_cal = min(out_cl.p_calibrated, out_kf.p_calibrated)
+        z_cons = min(out_cl.z_score, out_kf.z_score)
+        return p_raw, p_cal, z_cons, vol
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        p_raw, p_cal, z_cons, vol = self._compute_prob(snapshot, side)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_cons,
+            details={"vol_eff": vol, "alpha": snapshot.twap_locked_alpha},
+        )
+
+
+class ChangepointTwapPredictor(BasePredictor):
+    """M48_ChangepointTwap90: Student-t heavy-tail CDF + worst-case changepoint/Parkinson vol + partial TWAP."""
+
+    def _compute_prob(self, snapshot: FeatureSnapshot, side: str) -> Tuple[float, float, float, float]:
+        nu = float(self.spec.parameters.get("nu", 5.0))
+        spot = pick_spot_for_model(snapshot, False)
+        locked = _locked_partial_twap(snapshot)
+        alpha = max(0.0, min(1.0, float(snapshot.twap_locked_alpha)))
+        s_eff = (alpha * locked + (1.0 - alpha) * spot) if (locked is not None and alpha > 0.0) else spot
+        vols = [v for v in (snapshot.vol_30s, snapshot.vol_changepoint, snapshot.vol_parkinson) if math.isfinite(v) and v > 0.0]
+        vol = max(vols) if vols else 1e-6
+        tau_eff = effective_twap_tau(snapshot.tau_sec)
+        z_std = _signed_log_dist(s_eff, snapshot.strike_price_k, side) / max(1.08 * vol * math.sqrt(tau_eff), 1e-9)
+        z_t = math.sqrt(nu / max(nu - 2.0, 0.5)) * z_std
+        p_raw = clamp_prob(_fast_student_t_cdf(z_t, nu))
+        p_cal = platt_calibrate(p_raw, self.spec.platt_a, self.spec.platt_b)
+        return p_raw, p_cal, z_std, vol
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        p_raw, p_cal, z_std, vol = self._compute_prob(snapshot, side)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_std,
+            details={"vol_cons": vol, "alpha": snapshot.twap_locked_alpha},
+        )
+
+
+class DualBandAlphaKellyPredictor(BasePredictor):
+    """M49_DualBandAlphaKelly: Strict [0.90, 0.965] early; safely unlocks [0.875, 0.965] when TWAP + ER + VR + velocity lock."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        cl_spot = pick_spot_for_model(snapshot, False)
+        kf_spot = snapshot.kalman_cl_latent if snapshot.kalman_cl_latent > 0 else cl_spot
+        vol_cp = snapshot.vol_changepoint if (math.isfinite(snapshot.vol_changepoint) and snapshot.vol_changepoint > 0) else snapshot.vol_30s
+        vol = max(snapshot.vol_30s, 0.85 * vol_cp, 1e-6)
+        locked = _locked_partial_twap(snapshot)
+        out_cl = self._prob_model.compute_twap_probability(
+            current_price=cl_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        out_kf = self._prob_model.compute_twap_probability(
+            current_price=kf_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        p_raw = min(out_cl.p_raw, out_kf.p_raw)
+        p_cal = min(out_cl.p_calibrated, out_kf.p_calibrated)
+        z_cons = min(out_cl.z_score, out_kf.z_score)
+
+        pred = self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_cons,
+            details={"vol_eff": vol, "alpha": snapshot.twap_locked_alpha},
+        )
+        if not pred.passes_model_band:
+            return pred
+
+        early_min = float(self.spec.parameters.get("early_price_min", 0.90))
+        early_z_min = float(self.spec.parameters.get("early_z_min", 1.55))
+        unlock_el = float(self.spec.parameters.get("unlock_elapsed", 255.0))
+        unlock_alpha = float(self.spec.parameters.get("unlock_alpha", 0.25))
+        unlock_twap_z = float(self.spec.parameters.get("unlock_twap_z", 0.70))
+
+        if pred.ask_price >= early_min and pred.z_score >= early_z_min:
+            return pred
+
+        sign = 1.0 if side == "Up" else -1.0
+        twap_z = _twap_z_score(snapshot, side, vol)
+        er_ok = math.isfinite(snapshot.kaufman_er_120s) and snapshot.kaufman_er_120s >= 0.20
+        vr_ok = math.isfinite(snapshot.variance_ratio_q4) and snapshot.variance_ratio_q4 >= 1.00
+        vel_ok = math.isfinite(snapshot.vel_15s) and (snapshot.vel_15s * sign) >= 0.0
+        unlocked = (
+            snapshot.elapsed_sec >= unlock_el
+            and snapshot.twap_locked_alpha >= unlock_alpha
+            and twap_z >= unlock_twap_z
+            and er_ok
+            and vr_ok
+            and vel_ok
+        )
+        if not unlocked:
+            return dataclasses.replace(pred, passes_model_band=False)
+        return pred
+
+
+class ConsensusMicroPredictor(BasePredictor):
+    """M50_ConsensusMicro90: Feed consensus + partial TWAP + changepoint vol + obi_top3 book penalty."""
+
+    def _compute_prob(self, snapshot: FeatureSnapshot, side: str) -> Tuple[float, float, float, float]:
+        cl_spot = pick_spot_for_model(snapshot, False)
+        kf_spot = snapshot.kalman_cl_latent if snapshot.kalman_cl_latent > 0 else cl_spot
+        vol_cp = snapshot.vol_changepoint if (math.isfinite(snapshot.vol_changepoint) and snapshot.vol_changepoint > 0) else snapshot.vol_30s
+        vol = max(snapshot.vol_30s, vol_cp, 1e-6)
+        locked = _locked_partial_twap(snapshot)
+        out_cl = self._prob_model.compute_twap_probability(
+            current_price=cl_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        out_kf = self._prob_model.compute_twap_probability(
+            current_price=kf_spot,
+            strike_price_K=snapshot.strike_price_k,
+            time_left_sec=snapshot.tau_sec,
+            vol_per_sec=vol,
+            side=side,
+            twap_window_sec=60.0,
+            locked_twap_price=locked,
+        )
+        p_raw = min(out_cl.p_raw, out_kf.p_raw)
+        p_cons = min(out_cl.p_calibrated, out_kf.p_calibrated)
+        z_cons = min(out_cl.z_score, out_kf.z_score)
+
+        sb = snapshot.side_book(side)
+        sp = sb.get("spread", 0.01)
+        obi_top3 = sb.get("obi_top3", 0.5)
+        obi_centered = (2.0 * float(obi_top3) - 1.0) if math.isfinite(obi_top3) else 0.0
+        sp_pen_k = float(self.spec.parameters.get("spread_penalty", 0.35))
+        obi_pen_k = float(self.spec.parameters.get("obi_penalty", 0.020))
+        sp_excess = max(0.0, (sp if math.isfinite(sp) else 0.04) - 0.02)
+        obi_neg = max(0.0, -obi_centered)
+        penalty = sp_pen_k * sp_excess + obi_pen_k * obi_neg
+        return p_raw, clamp_prob(p_cons - penalty), z_cons, penalty
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        p_raw, p_cal, z_cons, penalty = self._compute_prob(snapshot, side)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_cons,
+            details={"book_penalty": round(penalty, 5)},
+        )
+
+
+class LockedTwapVaultPredictor(BasePredictor):
+    """M51_LockedTwapVault91: Late settlement-locked specialist requiring twap_locked_alpha >= min_alpha + Student-t."""
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        nu = float(self.spec.parameters.get("nu", 6.0))
+        min_alpha = float(self.spec.parameters.get("min_alpha", 0.13))
+        spot = pick_spot_for_model(snapshot, False)
+        locked = _locked_partial_twap(snapshot)
+        alpha = max(0.0, min(1.0, float(snapshot.twap_locked_alpha)))
+        s_eff = (alpha * locked + (1.0 - alpha) * spot) if (locked is not None and alpha > 0.0) else spot
+        vol_cp = snapshot.vol_changepoint if (math.isfinite(snapshot.vol_changepoint) and snapshot.vol_changepoint > 0) else snapshot.vol_30s
+        vol = max(snapshot.vol_30s, 0.90 * vol_cp, 1e-6)
+        tau_eff = effective_twap_tau(snapshot.tau_sec)
+        z_std = _signed_log_dist(s_eff, snapshot.strike_price_k, side) / max(vol * math.sqrt(tau_eff), 1e-9)
+        z_t = math.sqrt(nu / max(nu - 2.0, 0.5)) * z_std
+        p_raw = clamp_prob(_fast_student_t_cdf(z_t, nu))
+        p_cal = platt_calibrate(p_raw, self.spec.platt_a, self.spec.platt_b)
+        pred = self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=p_raw,
+            p_cal=p_cal,
+            z_score=z_std,
+            details={"twap_alpha": round(alpha, 4), "vol_eff": vol},
+        )
+        if alpha < min_alpha and pred.passes_model_band:
+            return dataclasses.replace(pred, passes_model_band=False)
+        return pred
+
+
+class DynamicStackHighWRPredictor(BasePredictor):
+    """M52_DynamicStackHighWR: Causal expanding meta-blend of TrueTwapBridge, ChangepointStudentT & ConsensusMicro."""
+
+    def __init__(self, spec):  # type: ignore[no-untyped-def]
+        super().__init__(spec)
+        self._exp_a = TrueTwapBridgePredictor(spec)
+        self._exp_b = ChangepointTwapPredictor(spec)
+        self._exp_c = ConsensusMicroPredictor(spec)
+
+    def _expert_probs_up(self, snapshot: FeatureSnapshot) -> Tuple[np.ndarray, float]:
+        _, p_a, z_a, _ = self._exp_a._compute_prob(snapshot, "Up")
+        _, p_b, z_b, _ = self._exp_b._compute_prob(snapshot, "Up")
+        _, p_c, z_c, _ = self._exp_c._compute_prob(snapshot, "Up")
+        probs = np.array([clamp_prob(p_a), clamp_prob(p_b), clamp_prob(p_c)], dtype=np.float64)
+        z_min_abs = min(abs(z_a), abs(z_b), abs(z_c))
+        return probs, z_min_abs
+
+    def predict_side(self, snapshot: FeatureSnapshot, session: SessionContext, side: str) -> ModelPrediction:
+        _, p_a_up, z_a_up, _ = self._exp_a._compute_prob(snapshot, "Up")
+        _, p_b_up, z_b_up, _ = self._exp_b._compute_prob(snapshot, "Up")
+        _, p_c_up, z_c_up, _ = self._exp_c._compute_prob(snapshot, "Up")
+        probs_up = np.array([clamp_prob(p_a_up), clamp_prob(p_b_up), clamp_prob(p_c_up)], dtype=np.float64)
+        w = session.learners.high_wr_meta_weights
+        p_up = clamp_prob(float(np.dot(w, probs_up)))
+        p_cal = p_up if side == "Up" else clamp_prob(1.0 - p_up)
+        if side == "Up":
+            p_a_s, p_b_s, p_c_s = p_a_up, p_b_up, p_c_up
+            z_a, z_b, z_c = z_a_up, z_b_up, z_c_up
+        else:
+            _, p_a_s, z_a, _ = self._exp_a._compute_prob(snapshot, side)
+            _, p_b_s, z_b, _ = self._exp_b._compute_prob(snapshot, side)
+            _, p_c_s, z_c, _ = self._exp_c._compute_prob(snapshot, side)
+        z_side = min(z_a, z_b, z_c)
+        p_raw = min(p_a_s, p_b_s, p_c_s)
+        return self._build_prediction(
+            snapshot=snapshot,
+            side=side,
+            raw_prob=clamp_prob(p_raw),
+            p_cal=clamp_prob(min(p_cal, max(p_a_s, p_b_s))),
+            z_score=z_side,
+            details={"w": [round(float(x), 3) for x in w], "updates": session.learners.high_wr_meta_updates},
+        )
+
+    def on_window_settled(self, last_snapshot: FeatureSnapshot, winner: str, session: SessionContext) -> None:
+        if winner not in ("Up", "Down"):
+            return
+        y_up = 1.0 if winner == "Up" else 0.0
+        probs_up, _ = self._expert_probs_up(last_snapshot)
+        w = session.learners.high_wr_meta_weights
+        p_blend = float(np.dot(w, probs_up))
+        grad = (p_blend - y_up) * probs_up
+        eta = 0.08
+        w_new = w * np.exp(-eta * np.clip(grad, -1.0, 1.0))
+        s = float(np.sum(w_new))
+        if s > 0 and np.all(np.isfinite(w_new)):
+            session.learners.high_wr_meta_weights = w_new / s
+            session.learners.high_wr_meta_updates += 1

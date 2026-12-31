@@ -67,6 +67,10 @@ class OnlineLearnerStates:
     meta_weights: np.ndarray = field(default_factory=lambda: np.array([0.50, 0.30, 0.20], dtype=np.float64))
     meta_updates: int = 0
 
+    # M52_DynamicStackHighWR simplex weights over [TrueTwapBridge, ChangepointStudentT, ConsensusMicro]
+    high_wr_meta_weights: np.ndarray = field(default_factory=lambda: np.array([0.45, 0.35, 0.20], dtype=np.float64))
+    high_wr_meta_updates: int = 0
+
 
 class SessionContext:
     """

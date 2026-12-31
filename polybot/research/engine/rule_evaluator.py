@@ -463,7 +463,12 @@ def _tick_r60_book_imbalance_align(snap: FeatureSnapshot, pred: ModelPrediction,
     if not (math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba > bb):
         return False
     sp = sb.get("spread", ba - bb)
-    imb = sb.get("imbalance", math.nan)
+    raw_imb = sb.get("imbalance", math.nan)
+    if math.isfinite(raw_imb):
+        imb = float(raw_imb)
+    else:
+        obi_top3 = sb.get("obi_top3", math.nan)
+        imb = (2.0 * float(obi_top3) - 1.0) if math.isfinite(obi_top3) else math.nan
     max_sp = float(params.get("max_spread", 0.03))
     min_imb = float(params.get("min_imbalance", -0.05))
     return (math.isfinite(sp) and sp <= max_sp) and (math.isfinite(imb) and imb >= min_imb)
@@ -485,6 +490,78 @@ def _tick_r61_twap_lead_strength(snap: FeatureSnapshot, pred: ModelPrediction, s
     vol = max(snap.vol_30s, 1e-6)
     z_twap = log_dist / max(vol * math.sqrt(max(snap.tau_sec, 1e-6)), 1e-9)
     return z_twap >= float(params.get("min_twap_z", 0.35))
+
+
+def _tick_r63_momentum_decay_block(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    sign = 1.0 if pred.side == "Up" else -1.0
+    max_vel = float(params.get("max_adverse_vel5", -1.5))
+    max_roc_z = float(params.get("max_adverse_roc_z", -0.50))
+    max_ofi = float(params.get("max_adverse_ofi15", -0.10))
+    v5 = snap.vel_5s * sign if math.isfinite(snap.vel_5s) else 0.0
+    d10_sign = (1.0 if snap.delta_10s >= 0.0 else -1.0) if math.isfinite(snap.delta_10s) else 1.0
+    signed_roc_z = (snap.roc_10s_z * d10_sign * sign) if math.isfinite(snap.roc_10s_z) else 0.0
+    ofi15 = snap.ofi_15s * sign if math.isfinite(snap.ofi_15s) else 0.0
+    return not (v5 < max_vel and signed_roc_z < max_roc_z and ofi15 < max_ofi)
+
+
+def _tick_r64_vol_expansion_block(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    max_cp_ratio = float(params.get("max_cp_ratio", 1.45))
+    max_vol_ratio = float(params.get("max_vol_ratio", 1.35))
+    vol_30 = max(snap.vol_30s, 1e-6) if math.isfinite(snap.vol_30s) else 1e-6
+    cp_ratio = (snap.vol_changepoint / vol_30) if math.isfinite(snap.vol_changepoint) else 1.0
+    vr = snap.vol_ratio if math.isfinite(snap.vol_ratio) else 1.0
+    return cp_ratio <= max_cp_ratio and vr <= max_vol_ratio
+
+
+def _tick_r65_basis_divergence_block(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    if snap.strike_price_k <= 0.0:
+        return False
+    if not (math.isfinite(snap.cl_spot) and snap.cl_spot > 0.0 and math.isfinite(snap.bn_spot) and snap.bn_spot > 0.0):
+        return True
+    sign = 1.0 if pred.side == "Up" else -1.0
+    close_lead = float(params.get("close_lead_usd", 15.0))
+    cl_lead = (snap.cl_spot - snap.strike_price_k) * sign
+    bn_lead = (snap.bn_spot - snap.strike_price_k) * sign
+    if 0.0 < cl_lead < close_lead and bn_lead <= 0.0:
+        return False
+    return True
+
+
+def _tick_r66_deep_book_support(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    sb = snap.side_book(pred.side)
+    bb = sb.get("best_bid", math.nan)
+    ba = sb.get("best_ask", math.nan)
+    if not (math.isfinite(bb) and math.isfinite(ba) and bb > 0.0 and ba > bb):
+        return False
+    sp = sb.get("spread", ba - bb)
+    top2 = sb.get("top2_ask_usd", 0.0)
+    obi = sb.get("obi_top3", 0.5)
+    return (
+        math.isfinite(sp)
+        and sp <= float(params.get("max_spread", 0.02))
+        and math.isfinite(top2)
+        and top2 >= float(params.get("min_top2_usd", 25.0))
+        and math.isfinite(obi)
+        and obi >= float(params.get("min_obi_top3", 0.42))
+    )
+
+
+def _tick_r67_anti_whipsaw_shield(snap: FeatureSnapshot, pred: ModelPrediction, session: SessionContext, params: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+    if snap.strike_price_k <= 0.0:
+        return False
+    pers = snap.persistent_up_sec if pred.side == "Up" else snap.persistent_down_sec
+    if not (math.isfinite(pers) and pers >= float(params.get("min_persist_sec", 12.0))):
+        return False
+    if not (math.isfinite(snap.sec_since_last_jump) and snap.sec_since_last_jump >= float(params.get("min_jump_sec", 15.0))):
+        return False
+    min_buf = float(params.get("min_buffer_usd", 2.0))
+    sign = 1.0 if pred.side == "Up" else -1.0
+    for val in (snap.cl_spot, snap.cl_twap_60s, snap.kalman_cl_latent):
+        if not (math.isfinite(val) and val > 0.0):
+            return False
+        if ((val - snap.strike_price_k) * sign) < min_buf:
+            return False
+    return True
 
 
 _TICK_HANDLERS: Dict[str, Callable[[FeatureSnapshot, ModelPrediction, SessionContext, Dict[str, Any], Dict[str, Any]], bool]] = {
@@ -535,6 +612,11 @@ _TICK_HANDLERS: Dict[str, Callable[[FeatureSnapshot, ModelPrediction, SessionCon
     "R59_DualSpotTwapAgree": _tick_r59_dual_spot_twap_agree,
     "R60_BookImbalanceAlign": _tick_r60_book_imbalance_align,
     "R61_TwapLeadStrength": _tick_r61_twap_lead_strength,
+    "R63_MomentumDecayBlock": _tick_r63_momentum_decay_block,
+    "R64_VolExpansionBlock": _tick_r64_vol_expansion_block,
+    "R65_BasisDivergenceBlock": _tick_r65_basis_divergence_block,
+    "R66_DeepBookSupport": _tick_r66_deep_book_support,
+    "R67_AntiWhipsawShield": _tick_r67_anti_whipsaw_shield,
 }
 
 
@@ -621,36 +703,52 @@ def evaluate_post_entry_exits(
                 if net_bid >= target_net:
                     return ExitDecision(True, reason=f"R45 TP bid {best_bid:.3f} >= {tp_bid:.3f}", rule_id="R45_ProfitLockTakeProfit")
 
-        elif r.rule_id in ("R46_TrailingProbStop", "R62_TwapGuardedR46Exit"):
+        elif r.rule_id in ("R46_TrailingProbStop", "R62_TwapGuardedR46Exit", "R68_TwapVelocityGuardExit"):
             tau_min = float(r.parameters.get("min_remaining_sec", 20.0))
+            guard_alpha = float(r.parameters.get("guard_min_alpha", 0.20))
+            guard_z = float(r.parameters.get("guard_twap_z", 0.40))
+            twap_guarded = False
+            if (
+                r.rule_id in ("R62_TwapGuardedR46Exit", "R68_TwapVelocityGuardExit")
+                and snapshot.twap_locked_alpha >= guard_alpha
+                and snapshot.twap_partial_mean is not None
+                and math.isfinite(snapshot.twap_partial_mean)
+                and snapshot.twap_partial_mean > 0.0
+                and snapshot.strike_price_k > 0.0
+            ):
+                sign = 1.0 if side == "Up" else -1.0
+                twap_z = (sign * math.log(snapshot.twap_partial_mean / snapshot.strike_price_k)) / max(
+                    max(snapshot.vol_30s, 1e-6) * math.sqrt(max(snapshot.tau_sec, 1e-6)),
+                    1e-9,
+                )
+                twap_guarded = twap_z >= guard_z
+
+            if r.rule_id == "R68_TwapVelocityGuardExit" and not twap_guarded and snapshot.tau_sec >= tau_min and snapshot.twap_locked_alpha < guard_alpha:
+                sign = 1.0 if side == "Up" else -1.0
+                c_bid = float(r.parameters.get("collapse_max_bid", 0.45))
+                c_vel = float(r.parameters.get("collapse_vel_15s", -2.5))
+                c_del = float(r.parameters.get("collapse_delta_10s", -25.0))
+                vel15_dir = (snapshot.vel_15s * sign) if math.isfinite(snapshot.vel_15s) else 0.0
+                del10_dir = (snapshot.delta_10s * sign) if math.isfinite(snapshot.delta_10s) else 0.0
+                if best_bid <= c_bid and vel15_dir <= c_vel and del10_dir <= c_del:
+                    return ExitDecision(
+                        True,
+                        reason=f"R68 collapse rescue bid={best_bid:.3f} vel15={vel15_dir:.2f} delta10={del10_dir:.1f}",
+                        rule_id=r.rule_id,
+                    )
+
             drop = float(r.parameters.get("trailing_drop", 0.28))
             min_edge_exit = float(r.parameters.get("min_exit_edge", 0.05))
             max_exit_p = r.parameters.get("max_exit_prob")
             persist_sec = max(0.0, float(r.parameters.get("persist_sec", 0.0) or 0.0))
             if (
-                snapshot.tau_sec >= tau_min
+                not twap_guarded
+                and snapshot.tau_sec >= tau_min
                 and (peak_post_entry_prob - current_model_prob) >= drop
                 and (best_bid - current_model_prob) >= min_edge_exit
                 and (max_exit_p is None or float(max_exit_p) <= 0.0 or current_model_prob <= float(max_exit_p))
                 and (persist_sec <= 0.0 or r46_persist_sec >= persist_sec)
             ):
-                if r.rule_id == "R62_TwapGuardedR46Exit":
-                    guard_alpha = float(r.parameters.get("guard_min_alpha", 0.20))
-                    guard_z = float(r.parameters.get("guard_twap_z", 0.40))
-                    if (
-                        snapshot.twap_locked_alpha >= guard_alpha
-                        and snapshot.twap_partial_mean is not None
-                        and math.isfinite(snapshot.twap_partial_mean)
-                        and snapshot.twap_partial_mean > 0.0
-                        and snapshot.strike_price_k > 0.0
-                    ):
-                        sign = 1.0 if side == "Up" else -1.0
-                        twap_z = (sign * math.log(snapshot.twap_partial_mean / snapshot.strike_price_k)) / max(
-                            max(snapshot.vol_30s, 1e-6) * math.sqrt(max(snapshot.tau_sec, 1e-6)),
-                            1e-9,
-                        )
-                        if twap_z >= guard_z:
-                            continue
                 return ExitDecision(
                     True,
                     reason=f"{r.rule_id} trailing prob {current_model_prob:.3f} dropped from peak {peak_post_entry_prob:.3f}",
@@ -721,7 +819,7 @@ class MultiRuleEvaluator:
         set(_PRE_ENTRY_HANDLERS.keys())
         | set(_TICK_HANDLERS.keys())
         | {"R47_DepthCappedStake", "R48_ConfidenceTierMultiplier"}
-        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop", "R62_TwapGuardedR46Exit"}
+        | {"R44_DynamicProbStop", "R45_ProfitLockTakeProfit", "R46_TrailingProbStop", "R51_SpotCrossHardStop", "R54_PersistedBidStop", "R62_TwapGuardedR46Exit", "R68_TwapVelocityGuardExit"}
     )
 
     def __init__(self, config: ResearchConfiguration):
@@ -739,7 +837,7 @@ class MultiRuleEvaluator:
                     float(r.parameters.get("min_remaining_sec", 20.0)),
                 )
                 self.r54_req_adv_spot = bool(r.parameters.get("require_adverse_spot", False))
-            elif r.rule_id in ("R46_TrailingProbStop", "R62_TwapGuardedR46Exit"):
+            elif r.rule_id in ("R46_TrailingProbStop", "R62_TwapGuardedR46Exit", "R68_TwapVelocityGuardExit"):
                 mx_p = r.parameters.get("max_exit_prob")
                 self.r46_params = (
                     float(r.parameters.get("trailing_drop", 0.28)),

@@ -57,6 +57,17 @@ from polybot.research.pipeline.six_bots_withdrawal_benchmark import (
     simulate_bot_monte_carlo,
     simulate_bot_on_events,
 )
+from polybot.research.pipeline.ultra_wr_benchmark import (
+    BOT6_HYBRID40_SPEC,
+    ULTRA_EXIT_CONFIGS,
+    ULTRA_RULE_BUNDLES,
+    UltraWRBenchmarkConfig,
+    UltraWRBenchmarkResult,
+    UltraWRBenchmarkRunner,
+    build_ultra_stage_a_candidates,
+    build_ultra_stage_b_candidates,
+    select_top_ultra_models,
+)
 from polybot.research.pipeline.unified_runner import (
     UnifiedPipelineConfig,
     UnifiedPipelineResult,
@@ -117,4 +128,13 @@ __all__ = [
     "build_stage_b_candidates",
     "extract_forensic_rows",
     "select_top_stage_a_models",
+    "BOT6_HYBRID40_SPEC",
+    "ULTRA_EXIT_CONFIGS",
+    "ULTRA_RULE_BUNDLES",
+    "UltraWRBenchmarkConfig",
+    "UltraWRBenchmarkResult",
+    "UltraWRBenchmarkRunner",
+    "build_ultra_stage_a_candidates",
+    "build_ultra_stage_b_candidates",
+    "select_top_ultra_models",
 ]

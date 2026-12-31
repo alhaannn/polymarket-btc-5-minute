@@ -6,7 +6,7 @@ Automated market recorder, quantitative Kaggle research pipeline, and live/paper
 
 - **[AGENTS.md](./AGENTS.md)** — **Start here after any context reset.** Cold-start truth table, file-by-file module index, and agent rules.
 - **[PROJECT_STATE.md](./PROJECT_STATE.md)** — Active EC2 fleet (`polybot-live`, `paper`, `paper1`, `paper2`, `recorder`, `telegram`), recent milestones, and next priorities.
-- **[RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)** — Quantitative universe (`M01–M46 × R01–R62 × C01–C11`), Bots 1–6 capital framework, Polymarket `0.05` fee policy, and Kaggle Notebooks `05–09`.
+- **[RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)** — Quantitative universe (`M01–M52 × R01–R68 × C01–C11`), Bots 1–6 capital framework, Polymarket `0.05` fee policy, and Kaggle Notebooks `05–10`.
 - **[widhrawal.md](./widhrawal.md)** — Automated zero-touch `pUSD → Bridge → Relayer V2 → BSC BEP20 USDT` `W35` payout architecture & verified live receipt.
 - **[AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)** *(local-only, gitignored)* — Production EC2 Ireland operations, NGINX, PM2, cron, and AWS migration guide.
 

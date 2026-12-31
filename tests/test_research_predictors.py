@@ -234,8 +234,8 @@ def test_individual_feature_extractors_sanity():
 
 def test_all_30_models_execute_and_produce_valid_probabilities(tmp_path: Path):
     all_models = list_models()
-    assert len(all_models) == 46
-    assert len(PREDICTOR_CLASS_MAP) == 46
+    assert len(all_models) == 52
+    assert len(PREDICTOR_CLASS_MAP) == 52
 
     p = _make_synthetic_tar(tmp_path, 1797017400, spot_shift=65.0, winner="Up", ask_up=0.89, ask_sz=50.0)
     parsed = parse_tar_gz_stream(p, sample_interval_ms=1000)

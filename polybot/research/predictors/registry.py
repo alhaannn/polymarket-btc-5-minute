@@ -8,12 +8,17 @@ from typing import Dict, Type
 from polybot.research.models import get_model
 from polybot.research.predictors.advanced_models import (
     BetaBinomialPredictor,
+    ChangepointTwapPredictor,
     ChangepointVolPredictor,
+    ConsensusMicroPredictor,
     CornishFisherPredictor,
+    DualBandAlphaKellyPredictor,
     DualTwapAnchorPredictor,
+    DynamicStackHighWRPredictor,
     HawkesOrderflowPredictor,
     KalmanBasisPredictor,
     KalmanStudentTPredictor,
+    LockedTwapVaultPredictor,
     M31ConfluencePredictor,
     MicroBookConservativePredictor,
     MomentumDriftPredictor,
@@ -28,6 +33,7 @@ from polybot.research.predictors.advanced_models import (
     StudentTConsPredictor,
     StudentTPredictor,
     TWAPBridgeVolPredictor,
+    TrueTwapBridgePredictor,
     TwapLockLatePredictor,
     WorstCaseVolPredictor,
 )
@@ -81,6 +87,12 @@ PREDICTOR_CLASS_MAP: Dict[str, Type[BasePredictor]] = {
     "M44_DualTwapAnchor87": DualTwapAnchorPredictor,
     "M45_MicroBook88": MicroBookConservativePredictor,
     "M46_M08_Refined88": TwapLockLatePredictor,
+    "M47_TrueTwapBridge90": TrueTwapBridgePredictor,
+    "M48_ChangepointTwap90": ChangepointTwapPredictor,
+    "M49_DualBandAlphaKelly": DualBandAlphaKellyPredictor,
+    "M50_ConsensusMicro90": ConsensusMicroPredictor,
+    "M51_LockedTwapVault91": LockedTwapVaultPredictor,
+    "M52_DynamicStackHighWR": DynamicStackHighWRPredictor,
 }
 
 

@@ -2,7 +2,7 @@
 
 > **Read this file first** after any session reset or context compaction.
 > - Live/Paper fleet state, recent milestones & active priorities: [PROJECT_STATE.md](./PROJECT_STATE.md)
-> - Quantitative universe (`M01–M46 × R01–R62 × C01–C11`), Bots 1–6 & Kaggle Notebooks `05–09`: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
+> - Quantitative universe (`M01–M52 × R01–R68 × C01–C11`), Bots 1–6 & Kaggle Notebooks `05–10`: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - Automated `POLY_SIG_TYPE=3` (`pUSD` → Bridge → Relayer V2 → BSC USDT) withdrawal spec & verified live receipt: [widhrawal.md](./widhrawal.md)
 > - Audited research outputs (`6,501w` & `6,869w`): [SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md](./data/research_results/kaggle_six_bots_20261229/SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md) · [HIGH_WR_DEEP_AUDIT.md](./data/research_results/kaggle_high_wr_20261230/HIGH_WR_DEEP_AUDIT.md)
 > - EC2 SSH, PM2, NGINX, cron & S3 ops: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, gitignored — do not modify unless asked)*
@@ -42,8 +42,8 @@
 
 ### Web Dashboards, Research & Ops
 - `polybot/dashboard/` — `server.py`, `recorder_server.py`, `auth.py`, `state.py`, `static/{index.html, app.js, style.css, login.html, recorder.html, recorder.js}` (`/` `:8080`, `/paper/` `:8081`, `/paper1/` `:8082`, `/paper2/` `:8083`, `/recorder/` `:8084`).
-- `polybot/research/` — `models.py` (`M01–M46`), `rules.py` (`R01–R62`), `compounding.py` (`C01–C11`), `compatibility.py`, `composer.py`, `ingestion/`, `features/`, `predictors/`, `engine/`, `search/`, `validation/`, `checkpoint/`, `pipeline/{unified_runner.py, incumbent_benchmark.py, exit_and_er_benchmark.py, six_bots_withdrawal_benchmark.py, high_wr_upgrade_benchmark.py, progress_monitor.py}`.
-- `kaggle/notebooks/` — `05_unified_research_pipeline.ipynb`, `06_paper_vs_challengers_benchmark.ipynb`, `07_live_paper_exit_and_er_ablation.ipynb`, `08_six_bots_withdrawal_benchmark.ipynb`, `09_high_wr_volume_upgrade.ipynb`, modular `00..04`.
+- `polybot/research/` — `models.py` (`M01–M52`), `rules.py` (`R01–R68`), `compounding.py` (`C01–C11`), `compatibility.py`, `composer.py`, `ingestion/`, `features/` (multi-core `precompute` + `175s` L2 skip), `predictors/`, `engine/`, `search/`, `validation/`, `checkpoint/`, `pipeline/{unified_runner.py, incumbent_benchmark.py, exit_and_er_benchmark.py, six_bots_withdrawal_benchmark.py, high_wr_upgrade_benchmark.py, ultra_wr_benchmark.py, progress_monitor.py}`.
+- `kaggle/notebooks/` — `05_unified_research_pipeline.ipynb`, `06_paper_vs_challengers_benchmark.ipynb`, `07_live_paper_exit_and_er_ablation.ipynb`, `08_six_bots_withdrawal_benchmark.ipynb`, `09_high_wr_volume_upgrade.ipynb`, `10_ultra_wr_fast_benchmark.ipynb`, modular `00..04`.
 - `scripts/` — `s3_nightly_sync.py`, `telegram_commander.py`, `live_daily_digest.py`, `fetch_kaggle_results.py` (`--light` default).
 - `tests/` — Pytest suite (`pytest.ini` configured; run `python -m pytest -q` or targeted modules).
 

@@ -8,6 +8,7 @@ after each batch to bound disk footprint.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -136,6 +137,7 @@ def run_streaming_etl(
     output_format: str = "auto",
     resume: bool = True,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    download_workers: int = 1,
 ) -> ETLResult:
     """
     Execute batched Stage-0 streaming ingestion from S3 (or local `.tar.gz` paths) into
@@ -194,53 +196,83 @@ def run_streaming_etl(
         downloaded_temp_paths: List[Path] = []
 
         try:
-            for fname, s3_obj, local_p in batch:
+            def _fetch_and_parse(item_tuple: Tuple[str, Optional[S3ArchiveObject], Optional[Path]]) -> Tuple[str, Optional[S3ArchiveObject], Optional[Path], Optional[Any], Optional[ParsedWindowStream], Optional[str]]:
+                fname, s3_obj, local_p = item_tuple
+                if s3_obj is not None:
+                    tar_p = tmp_dir / fname
+                    dl = download_verified_object(
+                        s3_client=s3_client,
+                        bucket=str(bucket),
+                        key=s3_obj.key,
+                        dest_path=tar_p,
+                        expected_size=s3_obj.size_bytes,
+                        expected_etag=s3_obj.etag,
+                    )
+                    if dl.status in ("FAILED_INTEGRITY", "FAILED_ERROR"):
+                        return fname, s3_obj, tar_p, dl, None, None
+                else:
+                    tar_p = Path(local_p)  # type: ignore[arg-type]
+                    dl = None
                 try:
-                    if s3_obj is not None:
-                        tar_p = tmp_dir / fname
-                        dl = download_verified_object(
-                            s3_client=s3_client,
-                            bucket=str(bucket),
-                            key=s3_obj.key,
-                            dest_path=tar_p,
-                            expected_size=s3_obj.size_bytes,
-                            expected_etag=s3_obj.etag,
-                        )
-                        downloaded_temp_paths.append(tar_p)
-                        if dl.status in ("FAILED_INTEGRITY", "FAILED_ERROR"):
-                            windows_quarantined += 1
-                            batch_quarantine.append(
-                                {
-                                    "filename": fname,
-                                    "s3_key": s3_obj.key,
-                                    "status": dl.status,
-                                    "error": dl.error,
-                                }
-                            )
-                            continue
-                    else:
-                        tar_p = local_p  # type: ignore[assignment]
-
                     parsed = parse_tar_gz_stream(tar_p, sample_interval_ms=sample_interval_ms)
-                    m_dict = asdict(parsed.manifest)
-                    if s3_obj is not None:
-                        m_dict["s3_key"] = s3_obj.key
-                        m_dict["s3_etag"] = s3_obj.etag
-                        m_dict["s3_size_bytes"] = s3_obj.size_bytes
+                    return fname, s3_obj, tar_p, dl, parsed, None
+                except Exception as exc:
+                    return fname, s3_obj, tar_p, dl, None, str(exc)
 
-                    if parsed.manifest.status == "CORRUPT_ARCHIVE":
-                        windows_quarantined += 1
-                        batch_quarantine.append(m_dict)
-                        continue
-
-                    if parsed.manifest.rows_emitted > 0:
-                        parsed_valid.append(parsed)
-                    existing_windows[fname] = m_dict
-                    windows_processed += 1
-                finally:
+            dl_workers = max(1, int(download_workers))
+            if dl_workers > 1 and len(batch) > 1:
+                indexed_outcomes: List[Optional[Tuple[str, Optional[S3ArchiveObject], Optional[Path], Optional[Any], Optional[ParsedWindowStream], Optional[str]]]] = [None] * len(batch)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(dl_workers, len(batch))) as pool:
+                    fut_to_idx = {pool.submit(_fetch_and_parse, item_tuple): b_idx for b_idx, item_tuple in enumerate(batch)}
+                    for fut in concurrent.futures.as_completed(fut_to_idx):
+                        b_idx = fut_to_idx[fut]
+                        res_tuple = fut.result()
+                        indexed_outcomes[b_idx] = res_tuple
+                        completed_items += 1
+                        if progress_callback is not None:
+                            progress_callback(completed_items, total_items, res_tuple[0])
+                batch_outcomes = [o for o in indexed_outcomes if o is not None]
+            else:
+                batch_outcomes = []
+                for item_tuple in batch:
+                    res_tuple = _fetch_and_parse(item_tuple)
+                    batch_outcomes.append(res_tuple)
                     completed_items += 1
                     if progress_callback is not None:
-                        progress_callback(completed_items, total_items, fname)
+                        progress_callback(completed_items, total_items, res_tuple[0])
+
+            for fname, s3_obj, tar_p, dl, parsed, parse_err in batch_outcomes:
+                if s3_obj is not None and tar_p is not None:
+                    downloaded_temp_paths.append(tar_p)
+                if dl is not None and dl.status in ("FAILED_INTEGRITY", "FAILED_ERROR"):
+                    windows_quarantined += 1
+                    batch_quarantine.append(
+                        {
+                            "filename": fname,
+                            "s3_key": s3_obj.key,
+                            "status": dl.status,
+                            "error": dl.error,
+                        }
+                    )
+                    continue
+                if parse_err is not None or parsed is None:
+                    raise RuntimeError(parse_err or "empty parse result")
+
+                m_dict = asdict(parsed.manifest)
+                if s3_obj is not None:
+                    m_dict["s3_key"] = s3_obj.key
+                    m_dict["s3_etag"] = s3_obj.etag
+                    m_dict["s3_size_bytes"] = s3_obj.size_bytes
+
+                if parsed.manifest.status == "CORRUPT_ARCHIVE":
+                    windows_quarantined += 1
+                    batch_quarantine.append(m_dict)
+                    continue
+
+                if parsed.manifest.rows_emitted > 0:
+                    parsed_valid.append(parsed)
+                existing_windows[fname] = m_dict
+                windows_processed += 1
 
             _append_quarantine(quarantine_path, batch_quarantine)
 

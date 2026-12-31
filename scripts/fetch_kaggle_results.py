@@ -49,6 +49,12 @@ LIGHT_ARTIFACTS = frozenset(
         "high_wr_leaderboard_tier_b.csv",
         "high_wr_mc_summary.csv",
         "PAPER2_SHADOW_RECOMMENDATION.md",
+        "m39_forensic_losses.csv",
+        "ultra_wr_stage_a.csv",
+        "ultra_wr_stage_b.csv",
+        "ultra_wr_leaderboard.csv",
+        "ultra_wr_mc_summary.csv",
+        "PAPER2_UPGRADE_AUDIT.md",
     }
 )
 

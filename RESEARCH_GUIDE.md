@@ -19,7 +19,7 @@
 4. **Notebook 09 (`kaggle_high_wr_20261230`, `6,869`w / `25`d):**
    - Diagnosed `M08`'s `20` losses (`65%` entered at `< 0.88`, `75%` at `< 0.90`, `30%` at `variance_ratio_q4 < 0.98`, `30%` `Down` ticks with `persistent_side_sec == 0.0`).
    - **#1 Certified Tier-A Winner (`>= 85%` M08 trades, score `75.07`):** **`M39__R55_VR__Hold`** / **`M39__R55_VR__R62_TwapGuard`** — **`288` trades (`85.71%` of M08)**, **`97.22%` Full WR / `98.33%` OOS WR (`59W:1L`) / `4.61` OOS PF**, **`$185.24`** Bot 6 30d MC median wealth (`$78.91` withdrawn, **`0.02%` ruin**, `87.54%` green days) and **`0.00%` Bot 4 ruin** (`$77.31` wealth).
-   - **Known Bug to Fix Before Notebook 10:** `_tick_r60_book_imbalance_align` (`polybot/research/engine/rule_evaluator.py`) reads `"imbalance"` instead of `BookMetrics.obi_top3`, returning `NaN` (`0` trades in `54` Stage-B configs).
+   - **Fixed `R60` & `M45` (`obi_top3` Bug):** Repaired `rule_evaluator.py` & `advanced_models.py` to read `BookMetrics.obi_top3` (`[0, 1]` -> `[-1, 1]`), unlocking book-supported shields (`R60`/`R66`/`M50`).
 
 ---
 
@@ -44,31 +44,34 @@ All proportional split bots rescale `Active = % of Total` (floored at `$1.00`, c
 
 Implemented across `models.py`, `rules.py`, `compounding.py`, `compatibility.py`, `composer.py`:
 
-### A. Models (`M01–M46`)
+### A. Models (`M01–M52`)
 - **`M01–M15` (Brownian & Core Anchors):** `M01_B0` .. `M07_E35_Z13`, **`M08_087_095`** (`220–285s`, `0.87–0.95`, `edge>=2.5%`, `z>=1.3`), `M09_088_094`, `M10_Z16`, `M11..M15`.
 - **`M16–M36` (Microstructure / ML / Tight Late-Window):** `M16_StudentT`, `M17_ParkinsonRange`, `M18_OUMeanRev`, `M19_MomentumDrift`, `M20_OrderbookMicroprice`, `M21_OnlineLogistic`, `M22_BetaBinomial`, `M23_KalmanBasisLead`, `M24_HawkesOrderflow`, `M25_RegimeMixture`, `M26_ChangepointVol`, `M27_CornishFisher`, `M28_TWAPBridgeVol`, `M29_NetUtilitySpread`, `M30_StackedMeta`, `M31` *(retired)*, `M32..M36` *(late-window variants; `M33`/`M36` retired)*.
 - **`M37–M46` (High-WR & Volume Upgrade Models, Notebook 09):** `M37_TwapLockLate88`, `M38_StrictConsensus88` (`min(P_cl, P_kf)`, `[0.88, 0.95]`, `z>=1.40`), **`M39_HighConv90_96`** (`220–285s`, `[0.90, 0.96]`, `edge>=2.0%`, `z>=1.50`), `M40_UltraSafe91_97`, `M41_ChanVolBridge87`, `M42_StudentT_Cons88`, `M43_WideVolTrend86`, `M44_DualTwapAnchor87`, `M45_MicroBook88`, `M46_M08_Refined88`.
+- **`M47–M52` (Ultra-WR `>= 98.5%` & Dynamic Profit Models, Notebook 10):** `M47_TrueTwapBridge90` (partial `[240s, t]` TWAP + changepoint vol + Kalman lead), `M48_ChangepointTwap90` (Student-t `nu=5` + worst-case vol), **`M49_DualBandAlphaKelly`** (`[0.90, 0.965]` early -> unlocks `[0.875, 0.965]` when `[240s, t]` TWAP/ER/VR/vel lock), `M50_ConsensusMicro90`, `M51_LockedTwapVault91` (`248–285s` locked TWAP), `M52_DynamicStackHighWR` (causal online ensemble).
 
-### B. Rules (`R01–R62`) & Compounding (`C01–C11`)
+### B. Rules (`R01–R68`) & Compounding (`C01–C11`)
 - **Core Confirmations (`R01–R54`):** `R01_End245`, `R04_Floor087`, `R07_TwapLead`, `R11_SprdDepth`, `R18_KamaEfficiency` (`ER_120s >= 0.20`), `R22_ZScoreOverextCap`, `R31_OFIAlignment`, `R46_TrailingProbStop`, `R48_ConfidenceTierMultiplier`, `R50_RollingWinRateThrottle`, `R54_PersistedBidStop`.
 - **High-WR / Anti-Chop / TWAP Rules (`R55–R62`, Notebook 09):**
   - **`R55_AdaptiveER_TwapLock`:** Requires `ER_120s >= 0.20` early, OR unlocks (`ER >= 0.13`) when `t >= 255s`, `twap_locked_alpha >= 0.25`, and `twap_partial_lead_usd >= $10`.
   - **`R56_VarianceRatioTrend`:** Blocks mean-reverting chop (`variance_ratio_q4 >= 0.98`).
-  - `R57_SidePersistence15s`, `R58_JumpCooldown20s`, `R59_DualSpotTwapAgree`, `R60_BookImbalanceAlign` *(needs `obi_top3` fix)*, `R61_TwapLeadStrength`.
+  - `R57_SidePersistence15s`, `R58_JumpCooldown20s`, `R59_DualSpotTwapAgree`, `R60_BookImbalanceAlign` *(`obi_top3` repaired)*, `R61_TwapLeadStrength`.
   - **`R62_TwapGuardedR46Exit`:** Keeps catastrophic `R46 P<=0.50 (1.5s)` exit early, but suppresses false-alarm exits once `[240s, t]` settlement TWAP is strongly locked (`twap_locked_alpha >= 0.20` and `twap_z >= 0.40`).
+- **Ultra-WR Anti-Loss Rules (`R63–R68`, Notebook 10):** `R63_MomentumDecayBlock` (blocks collapsing vel/ROC/OFI), `R64_VolExpansionBlock`, `R65_BasisDivergenceBlock` (blocks near-strike `bn_spot` divergence), `R66_DeepBookSupport` (`top2_ask_usd >= $25`, `obi_top3 >= 0.42`), `R67_AntiWhipsawShield`, `R68_TwapVelocityGuardExit` (`R62` + fast pre-240s collapse rescue).
 - **Compounding (`C01–C11`):** `C04_Vault`, `C07_InverseRiskBudget`, `C11_RegimeFilteredKelly`, plus overlays `C08_EquityEMAOverlay`, `C10_DailyRiskCapOverlay`.
 
 ---
 
 ## 4. Kaggle Workflow (`kaggle/notebooks/`)
 
-- **Secrets:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ARCHIVE_BUCKET` (`alphora-polymarket-btc-archive`), `AWS_REGION` (`eu-west-1`) with Internet On + attached `polymarket-btc-5m-parquet-v6` & refreshed `polybot` repo (`RUN_MODE="weekend_incremental"` streams only new S3 `.tar.gz` windows).
+- **Secrets:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ARCHIVE_BUCKET` (`alphora-polymarket-btc-archive`), `AWS_REGION` (`eu-west-1`) with Internet On + attached `polymarket-btc-5m-parquet-v6` & refreshed `polybot` repo (`RUN_MODE="weekend_incremental"` streams new S3 `.tar.gz` windows using parallel ETL transfers + multi-core precompute + `1,200`-window chunked streaming `< 3 GB` RAM).
 - **Notebooks:**
   - `05_unified_research_pipeline.ipynb` — Weekly discovery & 10k-path MC (`unified_runner.py`).
   - `06_paper_vs_challengers_benchmark.ipynb` — Tournament head-to-head.
   - `07_live_paper_exit_and_er_ablation.ipynb` — Exits & Kaufman `ER_120s` sweep (`exit_and_er_benchmark.py`).
   - `08_six_bots_withdrawal_benchmark.ipynb` — All 6 Bots × loss guards × caps × W35/W50/Ladder (`six_bots_withdrawal_benchmark.py`).
   - `09_high_wr_volume_upgrade.ipynb` — `M08` loss forensics + `M37–M46 × R55–R62` inside Bot 6 & Bot 4 (`high_wr_upgrade_benchmark.py`).
+  - `10_ultra_wr_fast_benchmark.ipynb` — `M08` + `M39` loss forensics, `M47–M52 × R63–R68` (`>= 98.5%` WR target vs `/paper2/` `M39`), Bot 6/4/6H (`$20` seed, `$25/$50` caps), fast parallel ETL & `< 3 GB` chunked streaming (`ultra_wr_benchmark.py`).
 - **Pull Lightweight Results Locally (`--light` default):**
   ```bash
   python scripts/fetch_kaggle_results.py --run-id <export_run_id>
