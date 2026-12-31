@@ -52,6 +52,12 @@ def _concatenate_columns(parsed_list: Sequence[ParsedWindowStream]) -> Dict[str,
     }
 
 
+def _parse_tar_worker(args: Tuple[Path, int]) -> Tuple[Optional[ParsedWindowStream], Optional[str]]:
+    tar_p, sample_ms = args
+    try:
+        return parse_tar_gz_stream(tar_p, sample_interval_ms=sample_ms), None
+    except Exception as exc:
+        return None, str(exc)
 def _pyarrow_available() -> bool:
     try:
         import pyarrow  # type: ignore  # noqa: F401
@@ -138,6 +144,7 @@ def run_streaming_etl(
     resume: bool = True,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     download_workers: int = 1,
+    parse_workers: int = 1,
 ) -> ETLResult:
     """
     Execute batched Stage-0 streaming ingestion from S3 (or local `.tar.gz` paths) into
@@ -196,7 +203,7 @@ def run_streaming_etl(
         downloaded_temp_paths: List[Path] = []
 
         try:
-            def _fetch_and_parse(item_tuple: Tuple[str, Optional[S3ArchiveObject], Optional[Path]]) -> Tuple[str, Optional[S3ArchiveObject], Optional[Path], Optional[Any], Optional[ParsedWindowStream], Optional[str]]:
+            def _download_only(item_tuple: Tuple[str, Optional[S3ArchiveObject], Optional[Path]]) -> Tuple[str, Optional[S3ArchiveObject], Path, Optional[Any]]:
                 fname, s3_obj, local_p = item_tuple
                 if s3_obj is not None:
                     tar_p = tmp_dir / fname
@@ -208,53 +215,63 @@ def run_streaming_etl(
                         expected_size=s3_obj.size_bytes,
                         expected_etag=s3_obj.etag,
                     )
-                    if dl.status in ("FAILED_INTEGRITY", "FAILED_ERROR"):
-                        return fname, s3_obj, tar_p, dl, None, None
-                else:
-                    tar_p = Path(local_p)  # type: ignore[arg-type]
-                    dl = None
-                try:
-                    parsed = parse_tar_gz_stream(tar_p, sample_interval_ms=sample_interval_ms)
-                    return fname, s3_obj, tar_p, dl, parsed, None
-                except Exception as exc:
-                    return fname, s3_obj, tar_p, dl, None, str(exc)
+                    return fname, s3_obj, tar_p, dl
+                return fname, None, Path(local_p), None  # type: ignore[arg-type]
 
             dl_workers = max(1, int(download_workers))
+            p_workers = max(1, int(parse_workers))
             if dl_workers > 1 and len(batch) > 1:
-                indexed_outcomes: List[Optional[Tuple[str, Optional[S3ArchiveObject], Optional[Path], Optional[Any], Optional[ParsedWindowStream], Optional[str]]]] = [None] * len(batch)
+                dl_list: List[Optional[Tuple[str, Optional[S3ArchiveObject], Path, Optional[Any]]]] = [None] * len(batch)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(dl_workers, len(batch))) as pool:
-                    fut_to_idx = {pool.submit(_fetch_and_parse, item_tuple): b_idx for b_idx, item_tuple in enumerate(batch)}
+                    fut_to_idx = {pool.submit(_download_only, item_tuple): b_idx for b_idx, item_tuple in enumerate(batch)}
                     for fut in concurrent.futures.as_completed(fut_to_idx):
-                        b_idx = fut_to_idx[fut]
-                        res_tuple = fut.result()
-                        indexed_outcomes[b_idx] = res_tuple
-                        completed_items += 1
-                        if progress_callback is not None:
-                            progress_callback(completed_items, total_items, res_tuple[0])
-                batch_outcomes = [o for o in indexed_outcomes if o is not None]
+                        dl_list[fut_to_idx[fut]] = fut.result()
+                downloaded_items = [x for x in dl_list if x is not None]
             else:
-                batch_outcomes = []
-                for item_tuple in batch:
-                    res_tuple = _fetch_and_parse(item_tuple)
-                    batch_outcomes.append(res_tuple)
-                    completed_items += 1
-                    if progress_callback is not None:
-                        progress_callback(completed_items, total_items, res_tuple[0])
+                downloaded_items = [_download_only(item_tuple) for item_tuple in batch]
 
-            for fname, s3_obj, tar_p, dl, parsed, parse_err in batch_outcomes:
-                if s3_obj is not None and tar_p is not None:
+            parse_indices: List[int] = []
+            parse_args: List[Tuple[Path, int]] = []
+            parsed_map: Dict[int, Tuple[Optional[ParsedWindowStream], Optional[str]]] = {}
+            for b_idx, (fname, s3_obj, tar_p, dl) in enumerate(downloaded_items):
+                if s3_obj is not None:
                     downloaded_temp_paths.append(tar_p)
                 if dl is not None and dl.status in ("FAILED_INTEGRITY", "FAILED_ERROR"):
                     windows_quarantined += 1
                     batch_quarantine.append(
                         {
                             "filename": fname,
-                            "s3_key": s3_obj.key,
+                            "s3_key": s3_obj.key,  # type: ignore[union-attr]
                             "status": dl.status,
                             "error": dl.error,
                         }
                     )
-                    continue
+                    completed_items += 1
+                    if progress_callback is not None:
+                        progress_callback(completed_items, total_items, fname)
+                else:
+                    parse_indices.append(b_idx)
+                    parse_args.append((tar_p, sample_interval_ms))
+
+            if p_workers > 1 and len(parse_args) >= 4:
+                with concurrent.futures.ProcessPoolExecutor(max_workers=min(p_workers, len(parse_args))) as p_pool:
+                    fut_to_bidx = {p_pool.submit(_parse_tar_worker, pa): parse_indices[k] for k, pa in enumerate(parse_args)}
+                    for fut in concurrent.futures.as_completed(fut_to_bidx):
+                        b_idx = fut_to_bidx[fut]
+                        parsed_map[b_idx] = fut.result()
+                        completed_items += 1
+                        if progress_callback is not None:
+                            progress_callback(completed_items, total_items, downloaded_items[b_idx][0])
+            else:
+                for b_idx, pa in zip(parse_indices, parse_args):
+                    parsed_map[b_idx] = _parse_tar_worker(pa)
+                    completed_items += 1
+                    if progress_callback is not None:
+                        progress_callback(completed_items, total_items, downloaded_items[b_idx][0])
+
+            for b_idx in parse_indices:
+                fname, s3_obj, _, _ = downloaded_items[b_idx]
+                parsed, parse_err = parsed_map[b_idx]
                 if parse_err is not None or parsed is None:
                     raise RuntimeError(parse_err or "empty parse result")
 

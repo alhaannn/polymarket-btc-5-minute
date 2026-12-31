@@ -181,13 +181,15 @@ class UltraWRBenchmarkConfig:
     runs_prefix: str = "research/runs/"
     target_s3_window_count: Optional[int] = None
     etl_batch_size: int = 250
-    etl_download_workers: int = 10
+    etl_download_workers: int = 12
+    etl_parse_workers: int = 4
     sample_interval_ms: int = 400
     train_ratio: float = 0.50
     val_ratio: float = 0.20  # Dev = 70%, Held-Out OOS = 30%
     warmup_windows: int = 36
     stream_chunk_windows: int = 1200
     l2_start_elapsed_sec: float = 175.0
+    snapshot_start_elapsed_sec: float = 215.0
     precompute_workers: int = 4
     replay_workers: int = 4
     flat_extract_stake_usd: float = 2.00
@@ -429,10 +431,10 @@ def _summarize_ultra_signal(
         n = len(evs)
         if n == 0:
             return 0, 0.0, 0.0, 0
-        wins = sum(1 for e in evs if e.pnl_usd > 0)
-        gp = sum(e.pnl_usd for e in evs if e.pnl_usd > 0)
-        gl = sum(-e.pnl_usd for e in evs if e.pnl_usd < 0)
-        exits = sum(1 for e in evs if e.exit_rule_id != "Settlement")
+        wins = sum(1 for e in evs if e.is_win)
+        gp = sum(e.roi for e in evs if e.roi > 0.0)
+        gl = sum(-e.roi for e in evs if e.roi < 0.0)
+        exits = sum(1 for e in evs if e.exit_rule_id not in ("SETTLE", "Settlement"))
         pf = round(gp / gl, 2) if gl > 1e-9 else (99.0 if gp > 0 else 0.0)
         return n, round(wins / n * 100.0, 2), pf, exits
 
@@ -625,6 +627,7 @@ class UltraWRBenchmarkRunner:
                         cleanup_downloaded_tars=True,
                         resume=True,
                         download_workers=self.cfg.etl_download_workers,
+                        parse_workers=self.cfg.etl_parse_workers,
                         progress_callback=lambda done, tot, fn: progress.update(completed=done, total=tot, substep=fn or "s3"),
                     )
                     new_etl_windows = etl_res.windows_processed
@@ -704,12 +707,15 @@ class UltraWRBenchmarkRunner:
                     warm_part = list(prefix_elig[-need_prefix:]) + warm_part
                 sub_slice = warm_part + list(eligible[start_i:end_i])
                 skip_n = len(warm_part)
+                min_model_start = min((float(c.effective_entry_start_sec) for c in cfgs), default=220.0)
+                eff_snap_cut = min(float(self.cfg.snapshot_start_elapsed_sec), max(0.0, min_model_start - 5.0))
                 computed = precompute_window_feature_panels(
                     sub_slice,
                     default_stake_usd=self.cfg.flat_extract_stake_usd,
                     max_workers=self.cfg.precompute_workers,
                     warmup_windows=self.cfg.warmup_windows,
                     l2_start_elapsed_sec=self.cfg.l2_start_elapsed_sec,
+                    snapshot_start_elapsed_sec=eff_snap_cut,
                     progress_callback=lambda done, tot: progress.update(
                         completed=min(len(eligible), start_i + max(0, done - skip_n)),
                         total=len(eligible),

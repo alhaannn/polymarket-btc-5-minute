@@ -33,10 +33,27 @@ _PACKED_L2_COLS: Tuple[str, ...] = L2_BOOK_COLUMNS + (
 )
 
 
-def _pack_window_l2_float32(cols: Dict[str, np.ndarray], n_rows: int) -> Optional[np.ndarray]:
+def _pack_window_l2_float32(
+    cols: Dict[str, np.ndarray],
+    n_rows: int,
+    row_indices: Optional[Sequence[int]] = None,
+) -> Optional[np.ndarray]:
     """Pack Top-5 Up/Down L2 book levels + LTP into a single `(n_rows, 42)` float32 array."""
     if n_rows <= 0 or "up_bid_p0" not in cols:
         return None
+    if row_indices is not None:
+        idx_arr = np.asarray(row_indices, dtype=np.int64)
+        out_rows = int(len(idx_arr))
+        if out_rows <= 0:
+            return None
+        out = np.empty((out_rows, len(_PACKED_L2_COLS)), dtype=np.float32)
+        for idx, col_name in enumerate(_PACKED_L2_COLS):
+            arr = cols.get(col_name)
+            if arr is None:
+                out[:, idx] = np.nan if ("_p" in col_name or "price" in col_name) else 0.0
+            else:
+                out[:, idx] = np.asarray(arr, dtype=np.float32)[idx_arr]
+        return out
     out = np.empty((n_rows, len(_PACKED_L2_COLS)), dtype=np.float32)
     for idx, col_name in enumerate(_PACKED_L2_COLS):
         arr = cols.get(col_name)
@@ -141,6 +158,7 @@ def _compute_panels_chunk(
     progress_cb: Optional[Callable[[int], None]] = None,
     progress_queue: Optional[Any] = None,
     l2_start_elapsed_sec: float = 0.0,
+    snapshot_start_elapsed_sec: float = 0.0,
 ) -> Tuple[PrecomputedWindowPanel, ...]:
     """Compute causal feature panels across `eligible_windows`, keeping panels after `skip_first_n` warmup windows."""
     session = SessionContext()
@@ -169,13 +187,17 @@ def _compute_panels_chunk(
         n_rows = len(ts_arr)
 
         l2_cut_ms = int(round(max(0.0, float(l2_start_elapsed_sec)) * 1000.0))
+        snap_cut_ms = int(round(max(0.0, float(snapshot_start_elapsed_sec)) * 1000.0))
         ws_ms = int(m.window_start) * 1000
         up_ask_p0_arr = cols.get("up_ask_p0")
         up_bid_p0_arr = cols.get("up_bid_p0")
+        kept_indices: Optional[List[int]] = [] if snap_cut_ms > 0 else None
 
         for i in range(n_rows):
             ts_ms_i = int(ts_arr[i])
-            if l2_cut_ms > 0 and (ts_ms_i - ws_ms) < l2_cut_ms:
+            dt_ms_i = ts_ms_i - ws_ms
+            want_snap = emit_panel and (snap_cut_ms <= 0 or dt_ms_i >= snap_cut_ms)
+            if not want_snap or (l2_cut_ms > 0 and dt_ms_i < l2_cut_ms):
                 up_b, up_a = (), ()
                 dn_b, dn_a = (), ()
             else:
@@ -198,18 +220,26 @@ def _compute_panels_chunk(
                 up_last_trade_price=up_ltp_val,
                 down_last_trade_price=dn_ltp_val,
                 stake_for_depth_usd=stake_depth,
+                emit_snapshot=want_snap,
             )
             if emit_panel:
-                snaps.append(snap)
-                sp = snap.up_book.get("spread", math.nan)
-                if not math.isfinite(sp) and up_ask_p0_arr is not None and up_bid_p0_arr is not None:
+                if snap is not None:
+                    snaps.append(snap)
+                    if kept_indices is not None:
+                        kept_indices.append(i)
+                    sp = snap.up_book.get("spread", math.nan)
+                    if not math.isfinite(sp) and up_ask_p0_arr is not None and up_bid_p0_arr is not None:
+                        raw_sp = float(up_ask_p0_arr[i]) - float(up_bid_p0_arr[i])
+                        if math.isfinite(raw_sp) and raw_sp > 0:
+                            sp = raw_sp
+                    if math.isfinite(sp) and sp > 0:
+                        spreads.append(sp)
+                    if snap.bn_vol_15s > 0:
+                        last_vol_15s = snap.bn_vol_15s
+                elif up_ask_p0_arr is not None and up_bid_p0_arr is not None:
                     raw_sp = float(up_ask_p0_arr[i]) - float(up_bid_p0_arr[i])
                     if math.isfinite(raw_sp) and raw_sp > 0:
-                        sp = raw_sp
-                if math.isfinite(sp) and sp > 0:
-                    spreads.append(sp)
-                if snap.bn_vol_15s > 0:
-                    last_vol_15s = snap.bn_vol_15s
+                        spreads.append(raw_sp)
 
         if emit_panel:
             avg_sp = float(np.mean(spreads)) if spreads else 0.0
@@ -220,7 +250,7 @@ def _compute_panels_chunk(
                     avg_spread=avg_sp,
                     last_vol_15s=last_vol_15s,
                     default_stake_for_depth_usd=stake_depth,
-                    l2_packed=_pack_window_l2_float32(cols, n_rows),
+                    l2_packed=_pack_window_l2_float32(cols, n_rows, row_indices=kept_indices),
                 )
             )
             if progress_cb is not None:
@@ -239,27 +269,29 @@ _FORK_PROGRESS_QUEUE: Optional[Any] = None
 
 
 def _precompute_chunk_worker(
-    task: Tuple[int, Sequence[ParsedWindowStream], float, int, float],
+    task: Tuple[int, Sequence[ParsedWindowStream], float, int, float, float],
 ) -> Tuple[int, Tuple[PrecomputedWindowPanel, ...]]:
-    chunk_idx, sub_windows, stake_depth, skip_n, l2_cut = task
+    chunk_idx, sub_windows, stake_depth, skip_n, l2_cut, snap_cut = task
     return chunk_idx, _compute_panels_chunk(
         sub_windows,
         stake_depth=stake_depth,
         skip_first_n=skip_n,
         l2_start_elapsed_sec=l2_cut,
+        snapshot_start_elapsed_sec=snap_cut,
     )
 
 
 def _precompute_fork_worker(
-    task: Tuple[int, int, int, float, int, float],
+    task: Tuple[int, int, int, float, int, float, float],
 ) -> Tuple[int, Tuple[PrecomputedWindowPanel, ...]]:
-    chunk_idx, warm_start, end_idx, stake_depth, skip_n, l2_cut = task
+    chunk_idx, warm_start, end_idx, stake_depth, skip_n, l2_cut, snap_cut = task
     return chunk_idx, _compute_panels_chunk(
         _FORK_ELIGIBLE_WINDOWS[warm_start:end_idx],
         stake_depth=stake_depth,
         skip_first_n=skip_n,
         progress_queue=_FORK_PROGRESS_QUEUE,
         l2_start_elapsed_sec=l2_cut,
+        snapshot_start_elapsed_sec=snap_cut,
     )
 
 
@@ -270,6 +302,7 @@ def precompute_window_feature_panels(
     warmup_windows: int = 20,
     progress_callback: Optional[Callable[[int, int], None]] = None,
     l2_start_elapsed_sec: float = 0.0,
+    snapshot_start_elapsed_sec: float = 0.0,
 ) -> Tuple[PrecomputedWindowPanel, ...]:
     """
     Compute causal `FeatureSnapshot` sequences across `windows` in chronological order.
@@ -300,6 +333,7 @@ def precompute_window_feature_panels(
     warmup = max(0, int(warmup_windows))
 
     l2_cut = float(max(0.0, l2_start_elapsed_sec))
+    snap_cut = float(max(0.0, snapshot_start_elapsed_sec))
     if workers <= 1 or n <= max(warmup, workers * 2):
         seq_done = 0
 
@@ -315,6 +349,7 @@ def precompute_window_feature_panels(
             skip_first_n=0,
             progress_cb=_on_seq_win if progress_callback is not None else None,
             l2_start_elapsed_sec=l2_cut,
+            snapshot_start_elapsed_sec=snap_cut,
         )
 
     workers = min(workers, n)
@@ -334,7 +369,7 @@ def precompute_window_feature_panels(
         mp_ctx = multiprocessing.get_context("fork")
         progress_q = mp_ctx.SimpleQueue()
         fork_tasks = [
-            (c_idx, max(0, start_idx - warmup), end_idx, stake_depth, start_idx - max(0, start_idx - warmup), l2_cut)
+            (c_idx, max(0, start_idx - warmup), end_idx, stake_depth, start_idx - max(0, start_idx - warmup), l2_cut, snap_cut)
             for c_idx, (start_idx, end_idx) in enumerate(chunk_bounds)
         ]
         _FORK_ELIGIBLE_WINDOWS = eligible
@@ -382,11 +417,11 @@ def precompute_window_feature_panels(
                 all_panels.extend(cp)
         return tuple(all_panels)
 
-    tasks: List[Tuple[int, Sequence[ParsedWindowStream], float, int, float]] = []
+    tasks: List[Tuple[int, Sequence[ParsedWindowStream], float, int, float, float]] = []
     for c_idx, (start_idx, end_idx) in enumerate(chunk_bounds):
         warm_start = max(0, start_idx - warmup)
         skip_n = start_idx - warm_start
-        tasks.append((c_idx, eligible[warm_start:end_idx], stake_depth, skip_n, l2_cut))
+        tasks.append((c_idx, eligible[warm_start:end_idx], stake_depth, skip_n, l2_cut, snap_cut))
 
     completed_spawn = 0
     with concurrent.futures.ProcessPoolExecutor(max_workers=len(tasks)) as pool:

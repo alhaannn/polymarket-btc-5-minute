@@ -14,6 +14,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict
 
+import pytest
+
 from polybot.research.composer import compose_configuration
 from polybot.research.engine.rule_evaluator import MultiRuleEvaluator, evaluate_post_entry_exits
 from polybot.research.features import precompute_window_feature_panels
@@ -83,18 +85,20 @@ def _write_synth_tar(dest: Path, ws: int, shift_usd: float = 70.0, winner: str =
     dest.parent.mkdir(parents=True, exist_ok=True)
     k = 80000.0
     up_tok, dn_tok = f"up-{ws}", f"dn-{ws}"
-    meta = json.dumps({"window_start": ws, "window_end": ws + 300, "strike_price": k, "outcome_tokens": {"Up": up_tok, "Down": dn_tok}})
-    res = json.dumps({"window_start": ws, "winner": winner})
+    meta = json.dumps({"slug": f"btc-updown-5m-{ws}", "window_start": ws, "window_end": ws + 300, "K": k, "tokens": {"Up": up_tok, "Down": dn_tok}})
+    res = json.dumps({"window_start": ws, "winner": winner, "priceToBeat": k, "finalPrice": k + shift_usd})
     cl_rows, bn_rows, mkt_rows = [], [], []
-    for dt in range(100, 290, 4):
+    for dt in range(0, 298, 2):
         ts_ms = (ws + dt) * 1000
-        px = k + shift_usd * (0.6 + 0.4 * ((dt - 100) / 190.0))
-        twap_px = k + shift_usd * 0.7
+        # Positively autocorrelated smooth drift from k+0.25*shift -> k+shift (gives VR_q4 >= 1.1 & ER ~ 1.0)
+        frac = dt / 296.0
+        px = k + shift_usd * (0.25 + 0.75 * (frac ** 1.35))
+        twap_px = k + shift_usd * max(0.25, 0.25 + 0.75 * (max(0.0, (dt - 30) / 296.0) ** 1.35))
         bid_up = round(ask_up - 0.01, 2)
         cl_rows.append(json.dumps({"timestamp_ms": ts_ms, "feed": "chainlink", "price": px - 1.0}))
         cl_rows.append(json.dumps({"timestamp_ms": ts_ms + 50, "feed": "chainlink_twap", "price": twap_px}))
         bn_rows.append(json.dumps({"timestamp_ms": ts_ms + 10, "price": px, "qty": 1.2, "buy_qty": 0.9, "sell_qty": 0.3, "n": 4}))
-        if dt in (120, 160, 180, 220, 240, 252, 260, 276):
+        if dt in (120, 160, 180, 220, 232, 244, 252, 260, 276, 284):
             mkt_rows.append(json.dumps({"received_at_ms": ts_ms + 20, "raw": {"event_type": "book", "asset_id": up_tok, "bids": [{"price": f"{bid_up:.2f}", "size": "80"}], "asks": [{"price": f"{ask_up:.2f}", "size": "80"}]}}))
             mkt_rows.append(json.dumps({"received_at_ms": ts_ms + 25, "raw": {"event_type": "book", "asset_id": dn_tok, "bids": [{"price": f"{max(0.01, 1.0 - ask_up - 0.01):.2f}", "size": "60"}], "asks": [{"price": f"{max(0.02, 1.0 - bid_up):.2f}", "size": "70"}]}}))
     with tarfile.open(dest, "w:gz") as tar:
@@ -302,8 +306,8 @@ def test_precompute_l2_skip_and_parallel_etl_parity(tmp_path: Path):
     archives = list_raw_archives(s3, "test-bucket", "raw/")
     c1 = tmp_path / "c1"
     c2 = tmp_path / "c2"
-    r1 = run_streaming_etl(c1, s3_client=s3, bucket="test-bucket", s3_archives=archives, batch_size=4, sample_interval_ms=2000, download_workers=1)
-    r2 = run_streaming_etl(c2, s3_client=s3, bucket="test-bucket", s3_archives=archives, batch_size=4, sample_interval_ms=2000, download_workers=4)
+    r1 = run_streaming_etl(c1, s3_client=s3, bucket="test-bucket", s3_archives=archives, batch_size=4, sample_interval_ms=2000, download_workers=1, parse_workers=1)
+    r2 = run_streaming_etl(c2, s3_client=s3, bucket="test-bucket", s3_archives=archives, batch_size=4, sample_interval_ms=2000, download_workers=4, parse_workers=2)
     assert r1.windows_processed == r2.windows_processed == 10
 
     _, w1 = load_windows_from_parquet_cache(c1)
@@ -331,6 +335,19 @@ def test_precompute_l2_skip_and_parallel_etl_parity(tmp_path: Path):
         a_f, a_l = sf.up_book.get("best_ask"), sl.up_book.get("best_ask")
         assert (math.isnan(a_f) and math.isnan(a_l)) or a_f == a_l
 
+    # Verify snapshot_start_elapsed_sec=215.0 produces bit-for-bit identical >=220s snapshots & aligned l2_packed
+    p_snap215 = precompute_window_feature_panels(w1, max_workers=1, warmup_windows=2, l2_start_elapsed_sec=175.0, snapshot_start_elapsed_sec=215.0)
+    assert len(p_snap215[-1].snapshots) == int(p_snap215[-1].l2_packed.shape[0])
+    s220_full = [s for s in p_full[-1].snapshots if s.elapsed_sec >= 220.0]
+    s220_fast = [s for s in p_snap215[-1].snapshots if s.elapsed_sec >= 220.0]
+    assert len(s220_full) == len(s220_fast) > 0
+    for sf, sl in zip(s220_full, s220_fast):
+        assert sf.cl_spot == sl.cl_spot
+        assert sf.kaufman_er_120s == sl.kaufman_er_120s
+        assert sf.variance_ratio_q4 == pytest.approx(sl.variance_ratio_q4, abs=1e-9)
+        a_f, a_l = sf.up_book.get("best_ask"), sl.up_book.get("best_ask")
+        assert (math.isnan(a_f) and math.isnan(a_l)) or a_f == a_l
+
 
 def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
     nb_path = Path("kaggle/notebooks/10_ultra_wr_fast_benchmark.ipynb")
@@ -347,7 +364,7 @@ def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
     for i in range(18):
         ws = 1798200000 + i * 300
         win = "Up" if i % 6 != 0 else "Down"
-        _write_synth_tar(raw_dir / f"w_{i}.tar.gz", ws=ws, shift_usd=70.0, winner=win, ask_up=0.91)
+        _write_synth_tar(raw_dir / f"w_{i}.tar.gz", ws=ws, shift_usd=85.0, winner=win, ask_up=0.91)
     run_streaming_etl(cache_dir, local_tar_paths=sorted(raw_dir.glob("*.tar.gz")), batch_size=18, sample_interval_ms=2000, resume=False)
 
     assert len(build_ultra_stage_a_candidates()) == 33
@@ -362,8 +379,10 @@ def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
             export_root=tmp_path / "exports",
             precompute_workers=1,
             replay_workers=1,
+            etl_parse_workers=1,
             warmup_windows=2,
             stream_chunk_windows=6,
+            snapshot_start_elapsed_sec=215.0,
             stage_b_top_models=2,
             top_fast_mc_candidates=3,
             top_full_mc_candidates=2,
@@ -383,8 +402,10 @@ def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
             export_root=tmp_path / "exports_u",
             precompute_workers=1,
             replay_workers=1,
+            etl_parse_workers=1,
             warmup_windows=2,
             stream_chunk_windows=200,
+            snapshot_start_elapsed_sec=215.0,
             stage_b_top_models=2,
             top_fast_mc_candidates=3,
             top_full_mc_candidates=2,
@@ -395,6 +416,8 @@ def test_notebook10_chunked_parity_and_json_contract(tmp_path: Path):
         )
     ).run()
     assert res.total_windows == 18
+    assert res.m39_baseline_trades >= 2
+    assert any(r["full_trades"] >= 2 and r["full_wr_pct"] > 0 for r in res.stage_a_rows)
     assert len(res.stage_a_rows) == 33
     assert len(res.leaderboard_rows) > 5
     # Verify chunked streaming (stream_chunk_windows=6) matches single-pass unchunked execution identically

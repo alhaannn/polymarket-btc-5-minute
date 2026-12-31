@@ -201,16 +201,30 @@ class DriftTrendTracker:
         return (net / path) if path > 1e-9 else 1.0
 
     def variance_ratio_q4(self, ts_sec: float) -> float:
-        bars = [p for sec, p in self._sec_bars if sec >= int(ts_sec) - 120]
-        if len(bars) < 20:
+        cutoff = int(ts_sec) - 120
+        bars = [p for sec, p in self._sec_bars if sec >= cutoff]
+        m = len(bars)
+        if m < 20:
             return 1.0
-        arr = np.asarray(bars, dtype=np.float64)
-        r1 = np.diff(np.log(np.maximum(arr, 1e-9)))
-        r4 = np.log(np.maximum(arr[4:], 1e-9) / np.maximum(arr[:-4], 1e-9))
-        v1 = float(np.var(r1))
-        v4 = float(np.var(r4))
+        logs = [math.log(p if p > 1e-9 else 1e-9) for p in bars]
+        n1 = m - 1
+        s1 = 0.0
+        s1_sq = 0.0
+        for j in range(n1):
+            d = logs[j + 1] - logs[j]
+            s1 += d
+            s1_sq += d * d
+        v1 = (s1_sq / n1) - (s1 / n1) ** 2
         if v1 <= 1e-16:
             return 1.0
+        n4 = m - 4
+        s4 = 0.0
+        s4_sq = 0.0
+        for j in range(n4):
+            d = logs[j + 4] - logs[j]
+            s4 += d
+            s4_sq += d * d
+        v4 = (s4_sq / n4) - (s4 / n4) ** 2
         return v4 / (4.0 * v1)
 
 

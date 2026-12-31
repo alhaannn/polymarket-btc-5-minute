@@ -144,7 +144,8 @@ class CausalFeaturePipeline:
         up_last_trade_price: float = math.nan,
         down_last_trade_price: float = math.nan,
         stake_for_depth_usd: float = 2.0,
-    ) -> FeatureSnapshot:
+        emit_snapshot: bool = True,
+    ) -> Optional[FeatureSnapshot]:
         ts_sec = timestamp_ms / 1000.0
         elapsed = max(0.0, ts_sec - self._window_start)
         tau = max(0.0, self._window_end - ts_sec)
@@ -207,6 +208,9 @@ class CausalFeaturePipeline:
             self._last_cl_val if math.isfinite(self._last_cl_val) else None,
             ts_sec,
         )
+
+        if not emit_snapshot:
+            return None
 
         vwap_180s, std_180s, sma_60s, std_60s, ou_theta = self.ou.stats()
         ofi_5s, ofi_15s, ofi_30s, bn_vol_15s = self.flow.signed_flows_and_volume(ts_sec)
