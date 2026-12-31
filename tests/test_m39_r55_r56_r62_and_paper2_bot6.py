@@ -227,3 +227,106 @@ def test_paper2_bot6_20_cell_lifecycle_ratchet_1l_stop_and_w35(tmp_path: Path) -
     assert any(e["event"] == "daily_stop" for e in ev2)
     comb_stopped, _ = coord.compute_combined_entry(current_ts=ts0 + 400)
     assert comb_stopped == 0.0
+
+
+def test_paper_execution_engine_async_order_to_cell_coord_lifecycle(tmp_path: Path) -> None:
+    """Ensure delayed PaperExecutionEngine Order->Fill flow works cleanly with LiveCellCoordinator (BUY + early SELL)."""
+    from polybot.execution.base import Order
+    from polybot.execution.ledger import TradeLedger
+    from polybot.execution.paper import PaperExecutionEngine
+
+    db_path = tmp_path / "paper2_async.db"
+    ts0 = 1798709000.0
+    coord = LiveCellCoordinator(db_path, specs=PAPER2_BOT6_20_CELLS)
+    coord.ensure_initialized(total_wallet_usd=20.00, default_paused=False, current_ts=ts0)
+    cfg = StrategyConfig(
+        strategy_name="edge",
+        price_min=0.90,
+        price_max=0.96,
+        min_edge=0.02,
+        latency_ms=200,
+        use_5m_crypto_fee=True,
+        enforce_post_latency_edge=False,
+        max_slippage=0.03,
+    )
+    engine = PaperExecutionEngine(config=cfg, ledger=TradeLedger(db_path=db_path))
+
+    up_book = _make_book(0.91, 0.92, size=80.0)
+    dn_book = _make_book(0.07, 0.08, size=80.0)
+    books = {"Up": up_book, "Down": dn_book}
+
+    comb_b, allocs = coord.compute_combined_entry(current_ts=ts0)
+    assert comb_b >= 6.0 and allocs
+
+    buy_order = Order(
+        order_id="paper-btc-async-1",
+        slug="btc-updown-5m-1798708800",
+        side="Down",
+        action="BUY",
+        order_type="taker",
+        price=0.92,
+        usd_amount=comb_b,
+        shares=round(comb_b / 0.92, 4),
+        created_at_ts=ts0,
+        latency_ms=200,
+        trigger_prob=0.92,
+        model_prob=0.97,
+        min_edge=0.02,
+    )
+    # Use balanced Up/Down book so Down @ 0.92 matches
+    books_dn = {"Up": _make_book(0.07, 0.08, size=80.0), "Down": _make_book(0.91, 0.92, size=80.0)}
+    submitted = engine.submit_order(buy_order)
+    assert submitted is buy_order and not hasattr(submitted, "fee_usd")
+    assert engine.process_pending_orders(ts0 + 0.05, books_dn) == []
+
+    fills = engine.process_pending_orders(ts0 + 0.25, books_dn)
+    assert len(fills) == 1
+    f_buy = fills[0]
+    coord.record_entry_placed(
+        order_id=f_buy.order_id,
+        slug=f_buy.slug,
+        side=f_buy.side,
+        signal_type=f_buy.signal_type,
+        actual_cost_usd=float(f_buy.cost_usd),
+        total_shares=float(f_buy.shares),
+        avg_price=float(f_buy.price),
+        total_fee_usd=float(f_buy.fee_usd),
+        planned_alloc_cents=allocs,
+        exec_ts=float(f_buy.filled_at_ts),
+    )
+
+    # Simulate R62/R46 early exit SELL via PaperExecutionEngine -> settled_positions -> coord.settle_order
+    sell_order = Order(
+        order_id="paper-btc-async-sell-1",
+        slug="btc-updown-5m-1798708800",
+        side="Down",
+        action="SELL",
+        order_type="taker",
+        price=0.45,
+        usd_amount=f_buy.shares * 0.45,
+        shares=f_buy.shares,
+        created_at_ts=ts0 + 10.0,
+        latency_ms=200,
+        signal_type="EARLY_EXIT",
+        linked_order_id=f_buy.order_id,
+        trigger_prob=0.45,
+    )
+    books_sell = {"Up": _make_book(0.54, 0.55, size=80.0), "Down": _make_book(0.45, 0.46, size=80.0)}
+    engine.submit_order(sell_order)
+    sell_fills = engine.process_pending_orders(ts0 + 10.25, books_sell)
+    assert len(sell_fills) == 1
+    closed_pos = next((p for p in reversed(engine.settled_positions) if p.order_id == f_buy.order_id), None)
+    assert closed_pos is not None
+    coord.settle_order(
+        order_id=closed_pos.order_id,
+        slug=sell_fills[0].slug,
+        winner="EXIT_EARLY",
+        total_payout_usd=float(closed_pos.payout_usd),
+        total_pnl_usd=float(closed_pos.realized_pnl_usd),
+        total_fee_usd=float(closed_pos.total_fees_usd),
+        current_ts=ts0 + 10.25,
+    )
+    cell_after = coord.get_cell("paper2_bot6_20")
+    assert cell_after["total_cents"] < 2000
+    assert cell_after["stopped_today"] == 1
+

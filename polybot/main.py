@@ -1326,6 +1326,7 @@ async def run_paper(
     btc_strike_rank: int = -1  # -1=none, 0=spot fallback, 1=near-TWAP, 2=exact t=0 TWAP, 3=official priceToBeat
     last_discovery_attempt_ts = 0.0
     open_trades_to_settle: List[Dict[str, Any]] = list(hydrated_open_trades)
+    pending_paper_cell_allocs: Dict[str, Dict[str, int]] = {}
     # is_paused already determined above from config/args/env
     last_rest_poll_ts = 0.0
     last_balance_poll_ts = 0.0
@@ -1400,6 +1401,7 @@ async def run_paper(
             it for it in open_trades_to_settle
             if it.get("order_id") != rej_order.order_id
         ]
+        pending_paper_cell_allocs.pop(rej_order.order_id, None)
         dash_state.add_log("REJECTED", f"{rej_order.signal_type} fill rejected: {reason}")
         state_msg = (
             "state unlatched"
@@ -1749,16 +1751,34 @@ async def run_paper(
                     f"Paper fill: {f.signal_type} {f.side} {f.shares:.2f}sh @ ${f.price:.3f} (${f.cost_usd:.2f})"
                 )
                 if f.action == "BUY":
-                    dash_cap = _build_capital_dash_payload(
-                        capital_mgr,
-                        engine,
-                        strat,
-                        sizing_mode,
-                        ist_today_str(),
-                        fallback_stake_usd=float(config.strategy.stake_usd),
-                        current_ts=now,
-                    )
-                    dash_state.update_capital(dash_cap)
+                    allocs = pending_paper_cell_allocs.pop(f.order_id, None)
+                    if cell_coord is not None and allocs:
+                        cell_coord.record_entry_placed(
+                            order_id=f.order_id,
+                            slug=f.slug,
+                            side=f.side,
+                            signal_type=f.signal_type,
+                            actual_cost_usd=float(f.cost_usd),
+                            total_shares=float(f.shares),
+                            avg_price=float(f.price),
+                            total_fee_usd=float(f.fee_usd),
+                            planned_alloc_cents=allocs,
+                            exec_ts=float(f.filled_at_ts or now),
+                        )
+                        dash_cap = _sync_capital_mgr_with_cells(
+                            capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
+                        )
+                    else:
+                        dash_cap = _build_capital_dash_payload(
+                            capital_mgr,
+                            engine,
+                            strat,
+                            sizing_mode,
+                            ist_today_str(),
+                            fallback_stake_usd=float(config.strategy.stake_usd),
+                            current_ts=now,
+                        )
+                        dash_state.update_capital(dash_cap)
                 elif f.action == "SELL":
                     open_trades_to_settle = [it for it in open_trades_to_settle if it.get("slug") != f.slug]
                     closed_pos = next((p for p in reversed(engine.settled_positions) if p.order_id == f.linked_order_id or p.slug == f.slug), None)
@@ -1778,6 +1798,27 @@ async def run_paper(
                                 fee_usd=closed_pos.total_fees_usd,
                                 shares=closed_pos.shares,
                             )
+                        if cell_coord is not None:
+                            cell_coord.settle_order(
+                                order_id=closed_pos.order_id,
+                                slug=f.slug,
+                                winner="EXIT_EARLY",
+                                total_payout_usd=float(closed_pos.payout_usd),
+                                total_pnl_usd=float(closed_pos.realized_pnl_usd),
+                                total_fee_usd=float(closed_pos.total_fees_usd),
+                                current_ts=now,
+                            )
+                            last_live_settlement_ts = now
+                            dash_cap = _sync_capital_mgr_with_cells(
+                                capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
+                            )
+                            if float(dash_cap.get("current_initial_budget", 0.0) or 0.0) >= 1.0:
+                                dash_state.stake_usd = float(dash_cap["current_initial_budget"])
+                            dash_state.add_log(
+                                "SETTLED",
+                                f"Early exit {f.slug}: {closed_pos.side} | PnL=${closed_pos.realized_pnl_usd:+.2f} | Balance=${capital_mgr.state.total_equity:.2f}",
+                            )
+                            continue
                         settle_id = f"settle-early-{f.slug}-{closed_pos.order_id}"
                         try:
                             capital_mgr.process_settlement(
@@ -2498,27 +2539,7 @@ async def run_paper(
                                     data_receipt_ts=sig.data_receipt_ts,
                                     token_id=tok_id,
                                 )
-                                sell_fill = engine.submit_order(order)
-                                if sell_fill is not None and cell_coord is not None and a == "btc":
-                                    closed_pos = next(
-                                        (p for p in reversed(engine.closed_positions) if p.slug == sig.slug),
-                                        None,
-                                    )
-                                    if closed_pos is not None:
-                                        cell_coord.settle_order(
-                                            order_id=closed_pos.order_id,
-                                            slug=sig.slug,
-                                            winner="EXIT_EARLY",
-                                            total_payout_usd=float(closed_pos.payout_usd),
-                                            total_pnl_usd=float(closed_pos.realized_pnl_usd),
-                                            total_fee_usd=float(closed_pos.total_fees_usd),
-                                            current_ts=now,
-                                        )
-                                        last_live_settlement_ts = now
-                                        open_trades_to_settle = [it for it in open_trades_to_settle if it.get("slug") != sig.slug]
-                                        _sync_capital_mgr_with_cells(
-                                            capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
-                                        )
+                                engine.submit_order(order)
                                 dash_state.add_log(
                                     "EARLY_EXIT",
                                     f"[{a.upper()}] Early exit sell placed: {order.order_id} ({sig.side} {sig.shares:.2f} shs @ ${sig.price:.3f})"
@@ -2601,8 +2622,8 @@ async def run_paper(
                                 model_prob=sig.model_prob,
                                 min_edge=float(getattr(config.strategy, "min_edge", 0.0) or 0.0),
                             )
-                            paper_fill = engine.submit_order(order)
-                            if cell_coord is not None and paper_fill is None:
+                            submitted_order = engine.submit_order(order)
+                            if cell_coord is not None and submitted_order is None:
                                 multi_orch.arbiter.release(a)
                                 rej_reason = str(getattr(order, "reject_reason", "") or "paper fill rejected")
                                 if hasattr(engine, "is_retryable_entry_miss") and engine.is_retryable_entry_miss(order, rej_reason) and hasattr(strat_a, "on_live_entry_retry_eligible"):
@@ -2612,26 +2633,9 @@ async def run_paper(
                                 dash_state.add_log("REJECTED", f"[{a.upper()}] Paper fill skipped: {rej_reason}")
                                 continue
                             risk.record_trade_placed(sig.cost_usd, current_ts=now)
-                            if cell_coord is not None and paper_cell_allocs and paper_fill is not None:
-                                open_pos = engine.open_positions.get(sig.slug)
-                                fee_val = float(getattr(open_pos, "total_fees_usd", paper_fill.fee_usd) or paper_fill.fee_usd)
-                                actual_cost = float(getattr(open_pos, "total_cost_usd", paper_fill.cost_usd) or paper_fill.cost_usd)
-                                actual_shares = float(getattr(open_pos, "shares", paper_fill.shares) or paper_fill.shares)
-                                cell_coord.record_entry_placed(
-                                    order_id=order.order_id,
-                                    slug=sig.slug,
-                                    side=sig.side,
-                                    signal_type=sig.signal_type,
-                                    actual_cost_usd=actual_cost,
-                                    total_shares=actual_shares,
-                                    avg_price=float(paper_fill.price),
-                                    total_fee_usd=fee_val,
-                                    planned_alloc_cents=paper_cell_allocs,
-                                    exec_ts=now,
-                                )
-                                _sync_capital_mgr_with_cells(
-                                    capital_mgr, cell_coord, viewer_cell_id, dash_state, exec_mode=exec_mode
-                                )
+                            if cell_coord is not None and paper_cell_allocs and submitted_order is not None:
+                                # Defer LiveCellCoordinator entry accounting until process_pending_orders emits Fill
+                                pending_paper_cell_allocs[submitted_order.order_id] = dict(paper_cell_allocs)
                             open_trades_to_settle.append({
                                 "slug": sig.slug,
                                 "order_id": order.order_id,
