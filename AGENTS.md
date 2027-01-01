@@ -5,6 +5,7 @@
 > - Quantitative universe (`M01–M52 × R01–R68 × C01–C11`), Bots 1–6 & Kaggle Notebooks `05–10`: [RESEARCH_GUIDE.md](./RESEARCH_GUIDE.md)
 > - Automated `POLY_SIG_TYPE=3` (`pUSD` → Bridge → Relayer V2 → BSC USDT) withdrawal spec & verified live receipt: [widhrawal.md](./widhrawal.md)
 > - Audited research outputs (`6,501w`, `6,869w`, & `7,067w`): [SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md](./data/research_results/kaggle_six_bots_20261229/SIX_BOTS_WITHDRAWAL_DEEP_AUDIT.md) · [HIGH_WR_DEEP_AUDIT.md](./data/research_results/kaggle_high_wr_20261230/HIGH_WR_DEEP_AUDIT.md) · [PAPER2_UPGRADE_AUDIT.md](./data/research_results/kaggle_ultra_wr_20261231/PAPER2_UPGRADE_AUDIT.md)
+> - Future scaling roadmap (`$150 -> $1,000` equity / `$333` cap + L2 slicing): [FUTURE_SCALING_150_TO_1000.md](./FUTURE_SCALING_150_TO_1000.md)
 > - EC2 SSH, PM2, NGINX, cron & S3 ops: [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md) *(local-only, gitignored — do not modify unless asked)*
 
 ---

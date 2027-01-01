@@ -38,7 +38,7 @@
 
 ## 3. Active Work & Next Priorities
 
-1. **Live Bot 6 Milestone Trajectory (`M39__R55_VR_DeepBook__Hold`, `$20` -> `$150+` Cap):** At Notebook 10 realized `98.01%` WR, `~10` trades/day, and `+6.79%` avg net ROI/win (`5,000`-path Bot 6 MC): **`$30`** (~`3d` median), **`$50`** (~`9d`), **`$75`** (~`15d`), **`$100`** (~`19d`), **`$150` (`$50` Cap)** (~`25d`, `~$116` cumulative BSC USDT withdrawn), **`$200`** (~`30d`).
+1. **Live Bot 6 Milestone Trajectory (`M39__R55_VR_DeepBook__Hold`, `$20` -> `$150+` Cap):** At Notebook 10 realized `98.01%` WR, `~10` trades/day, and `+6.79%` avg net ROI/win (`5,000`-path Bot 6 MC): **`$30`** (~`3d` median), **`$50`** (~`9d`), **`$75`** (~`15d`), **`$100`** (~`19d`), **`$150` (`$50` Cap)** (~`25d`, `~$116` cumulative BSC USDT withdrawn), **`$200`** (~`30d`). Once equity crosses **`$150`**, see [FUTURE_SCALING_150_TO_1000.md](./FUTURE_SCALING_150_TO_1000.md) for the staged **`$100 -> $200 -> $333` (`$1,000` eq)** L2 clip-slicing plan.
 2. **Monitor 4-Model Live vs Paper Matrix (`24/7`):** Compare Live `M39+R66+Hold` against Paper `M49 DualBand+Hold`, Paper 1 `M38+R65+Hold`, and Paper 2 `M39+R62` (`48–72h+` fill parity & slippage audit).
 3. **Keep `1L_MidStop` Mandatory on Bot 6:** Protects the `67%` Vault against multi-loss chop clusters under Pure Hold.
 4. **AWS Account Migration (Before March Expiry):** Sync `s3://alphora-polymarket-btc-archive` (`eu-west-1`) and migrate EC2, `alphora.duckdns.org`, `.env*`, TLS certs, and SQLite DBs (see [AWS_IRELAND_SETUP.md](./AWS_IRELAND_SETUP.md)).
